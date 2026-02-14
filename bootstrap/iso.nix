@@ -84,15 +84,15 @@
   # Enable flakes for nixos-anywhere
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   
-  # Print IP address on boot - poll instead of blocking on network-online
+  # Print IP address and disk info on boot - poll instead of blocking on network-online
   systemd.services.show-ip = {
-    description = "Show IP address on console";
+    description = "Show IP address and disk info on console";
     wantedBy = [ "multi-user.target" ];
     after = [ "network.target" ];
     serviceConfig = {
       Type = "oneshot";
     };
-    path = [ pkgs.iproute2 pkgs.gawk pkgs.coreutils ];
+    path = [ pkgs.iproute2 pkgs.gawk pkgs.coreutils pkgs.util-linux ];
     script = let
       showIpScript = pkgs.writeShellScript "show-ip" ''
         # Poll for IP (max 30 seconds)
@@ -119,6 +119,36 @@
             echo "  No IP yet. Check with: ip addr"
           fi
           echo "  Password: root"
+          echo "=========================================="
+          echo ""
+          echo "  Available disks:"
+          echo "  ----------------"
+          # Show disk info: name, size, model/serial
+          ${pkgs.util-linux}/bin/lsblk -o NAME,SIZE,TYPE,MODEL,SERIAL -d 2>/dev/null | grep -v "loop\|sr\|rom" || true
+          echo ""
+          echo "  Disk IDs (use these in disko config):"
+          echo "  --------------------------------------"
+          # Show by-id paths for whole disks (not partitions), with their target device
+          for id in /dev/disk/by-id/*; do
+            # Skip partitions, wwn entries, and non-existent
+            case "$id" in
+              *-part*|*wwn*) continue ;;
+            esac
+            [ -e "$id" ] || continue
+            target=$(readlink -f "$id" 2>/dev/null)
+            # Only show if target is a whole disk (not partition)
+            case "$target" in
+              /dev/sd[a-z]|/dev/vd[a-z]|/dev/nvme[0-9]n[0-9]|/dev/hd[a-z])
+                name=$(basename "$id")
+                size=$(${pkgs.util-linux}/bin/lsblk -dno SIZE "$target" 2>/dev/null || echo "?")
+                echo "    $name"
+                echo "      -> $target ($size)"
+                ;;
+            esac
+          done
+          echo ""
+          echo "  All partitions:"
+          ${pkgs.util-linux}/bin/lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT 2>/dev/null | grep -v "loop\|sr\|rom" || true
           echo "=========================================="
           echo ""
         } | tee /dev/ttyAMA0 /dev/tty1 2>/dev/null || true
