@@ -217,7 +217,7 @@ LUKS_PASSWORD="nixos-temp-password"
 
 echo ""
 echo "==> Creating LUKS password file on target..."
-ssh_target "echo '$LUKS_PASSWORD' > /tmp/luks-password && chmod 600 /tmp/luks-password"
+ssh_target "printf '%s' '$LUKS_PASSWORD' > /tmp/luks-password && chmod 600 /tmp/luks-password"
 
 echo ""
 echo "==> Deploying $HOST to root@$IP (without reboot)..."
@@ -244,15 +244,32 @@ else
   PARTITIONS="sys"
 fi
 
-# Enroll TPM keys while still in installer (LUKS devices are unlocked and mounted)
+# Enroll TPM keys - need to unmount and close LUKS first
+echo "==> Closing LUKS devices for TPM enrollment..."
+
+# Unmount and export ZFS first (it's on top of LUKS)
+ssh_target "umount -R /mnt 2>/dev/null; zpool export -a 2>/dev/null; true"
+
+# Close LUKS devices
+if [ "$HOST" = "terra" ]; then
+  ssh_target "cryptsetup close data2-crypt; cryptsetup close data1-crypt; cryptsetup close sys-crypt" 2>/dev/null || true
+elif [ "$HOST" = "luna" ]; then
+  ssh_target "cryptsetup close store-crypt; cryptsetup close sys-crypt" 2>/dev/null || true
+fi
+
+# Write password to temp file (no newline - disko uses raw file content)
 TPM_SUCCESS=true
+ssh_target "printf '%s' '$LUKS_PASSWORD' > /tmp/luks-enroll-pass && chmod 600 /tmp/luks-enroll-pass"
+
 for part in $PARTITIONS; do
   echo "Enrolling TPM for /dev/disk/by-partlabel/$part..."
-  if ! ssh_target "echo '$LUKS_PASSWORD' | systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 /dev/disk/by-partlabel/$part 2>&1"; then
+  if ! ssh_target "systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 --unlock-key-file=/tmp/luks-enroll-pass /dev/disk/by-partlabel/$part 2>&1"; then
     echo "  Warning: TPM enrollment failed for $part (TPM may not be available)"
     TPM_SUCCESS=false
   fi
 done
+
+ssh_target "rm -f /tmp/luks-enroll-pass"
 
 echo ""
 echo "==> Rebooting target..."
