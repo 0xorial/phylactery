@@ -22,12 +22,19 @@
     rsync
   ];
 
+  # Show system config info (nixos-version shows this, or use: cat /etc/nixos-config-revision)
+  environment.etc."nixos-config-revision".text = ''
+    Config revision: ${config.system.configurationRevision or "unknown"}
+    NixOS label: ${config.system.nixos.label or "unknown"}
+    Built: ${builtins.toString builtins.currentTime or "unknown"}
+  '';
+
   # SSH
   services.openssh = {
     enable = true;
     settings = {
-      PasswordAuthentication = true;  # Allow password until keys are set up
-      PermitRootLogin = "yes";
+      PasswordAuthentication = false;
+      PermitRootLogin = "prohibit-password";
     };
   };
 

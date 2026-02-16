@@ -1,0 +1,7 @@
+# This directory contains SSH public keys for admin access.
+# Add your public key as admin.pub before deploying.
+#
+# Example:
+#   cp ~/.ssh/id_ed25519.pub keys/admin.pub
+#
+# The admin.pub file is gitignored to avoid committing personal keys.

@@ -1,18 +1,18 @@
 # Luna disk layout:
 # - disk1: boot (ESP) + sys (encrypted root) + store (ZFS)
 #
-# BEFORE DEPLOYING: Boot target from ISO, run `ls -la /dev/disk/by-id/`
-# and replace the device path below with actual disk ID.
+# Disk IDs are read from disks.json (updated by deploy.sh)
 { lib, ... }:
 
+let
+  disks = builtins.fromJSON (builtins.readFile ./disks.json);
+in
 {
   disko.devices = {
     disk = {
       disk1 = {
         type = "disk";
-        # TODO: Replace with actual disk ID, e.g.:
-        # device = "/dev/disk/by-id/ata-Samsung_SSD_850_EVO_S1234567890";
-        device = "/dev/disk/by-id/REPLACE_WITH_DISK_ID";
+        device = "/dev/disk/by-id/${disks.disk1}";
         content = {
           type = "gpt";
           partitions = {

@@ -52,7 +52,7 @@
   #   };
   # };
 
-  users.users.root.openssh.authorizedKeys.keys = [
-    # Add your SSH public key here
+  users.users.root.openssh.authorizedKeys.keyFiles = [
+    ../../keys/admin.pub
   ];
 }

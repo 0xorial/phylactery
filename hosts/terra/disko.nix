@@ -1,14 +1,19 @@
 # Terra disk layout (no encryption):
 # - disk1: boot (512M) + sys (10G) + data1 (20G ZFS)
 # - disk2: data2 (20G ZFS mirror of data1)
+#
+# Disk IDs are read from disks.json (updated by deploy.sh)
 { lib, ... }:
 
+let
+  disks = builtins.fromJSON (builtins.readFile ./disks.json);
+in
 {
   disko.devices = {
     disk = {
       disk1 = {
         type = "disk";
-        device = "/dev/disk/by-id/virtio-15C90D48483E49B491AB";
+        device = "/dev/disk/by-id/${disks.disk1}";
         content = {
           type = "gpt";
           partitions = {
@@ -42,7 +47,7 @@
       };
       disk2 = {
         type = "disk";
-        device = "/dev/disk/by-id/virtio-02E59BC1139C420AB84F";
+        device = "/dev/disk/by-id/${disks.disk2}";
         content = {
           type = "gpt";
           partitions = {

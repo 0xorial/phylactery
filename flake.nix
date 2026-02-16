@@ -34,6 +34,14 @@
         # lanzaboote.nixosModules.lanzaboote  # Disabled - using systemd-boot
         ./hosts/${name}
         ./modules/common.nix
+        # Track flake source revision
+        {
+          system.configurationRevision = self.rev or self.dirtyRev or "unknown";
+          system.nixos.label = 
+            if self ? rev then "git-${builtins.substring 0 7 self.rev}"
+            else if self ? dirtyRev then "dirty-${builtins.substring 0 7 self.dirtyRev}"
+            else "unknown";
+        }
       ];
     };
     
