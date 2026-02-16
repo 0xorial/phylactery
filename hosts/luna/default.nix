@@ -19,14 +19,16 @@
   services.rsyncd = {
     enable = true;
     settings = {
-      global = {
+      globalSection = {
         "use chroot" = true;
         "max connections" = 4;
       };
-      backup = {
-        path = "/data/backup";
-        "read only" = false;
-        "hosts allow" = "terra.local 192.168.0.0/16 10.0.0.0/8";
+      sections = {
+        backup = {
+          path = "/data/backup";
+          "read only" = false;
+          "hosts allow" = "terra.local 192.168.0.0/16 10.0.0.0/8";
+        };
       };
     };
   };

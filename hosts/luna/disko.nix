@@ -28,12 +28,12 @@ in
             };
             sys = {
               size = "100G";
+              label = "sys";
               content = {
                 type = "luks";
                 name = "sys-crypt";
-                settings = {
-                  allowDiscards = true;
-                };
+                passwordFile = "/tmp/luks-password";
+                settings.allowDiscards = true;
                 content = {
                   type = "filesystem";
                   format = "ext4";
@@ -43,12 +43,12 @@ in
             };
             store = {
               size = "100%";
+              label = "store";
               content = {
                 type = "luks";
                 name = "store-crypt";
-                settings = {
-                  allowDiscards = true;
-                };
+                passwordFile = "/tmp/luks-password";
+                settings.allowDiscards = true;
                 content = {
                   type = "zfs";
                   pool = "store";

@@ -214,6 +214,10 @@ if [ "$CONFIRM" != "yes" ]; then
 fi
 
 echo ""
+echo "==> Creating LUKS password file on target..."
+ssh_target "echo 'nixos-temp-password' > /tmp/luks-password && chmod 600 /tmp/luks-password"
+
+echo ""
 echo "==> Deploying $HOST to root@$IP..."
 echo ""
 
@@ -223,3 +227,12 @@ nix run github:nix-community/nixos-anywhere -- \
   --env-password \
   --flake ".#${HOST}-${ARCH}" \
   "root@${IP}"
+
+echo ""
+echo "==> Deployment complete!"
+echo ""
+echo "IMPORTANT: On first boot, you will be prompted for the LUKS password."
+echo "Enter: nixos-temp-password"
+echo ""
+echo "After boot, the TPM key will be automatically enrolled."
+echo "Subsequent boots will unlock automatically via TPM."

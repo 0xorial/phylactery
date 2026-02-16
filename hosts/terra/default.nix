@@ -9,8 +9,12 @@
   networking.hostName = "terra";
   networking.hostId = "a1b2c3d4"; # Required for ZFS - generate with: head -c 8 /etc/machine-id
 
-  # No encryption for now
-  # tpm-unlock.devices = { };
+  # TPM unlock for encrypted partitions
+  tpm-unlock.devices = {
+    sys-crypt = "/dev/disk/by-partlabel/sys";
+    data1-crypt = "/dev/disk/by-partlabel/data1";
+    data2-crypt = "/dev/disk/by-partlabel/data2";
+  };
 
   # Docker with ZFS storage
   virtualisation.docker = {
@@ -51,6 +55,11 @@
   #     monthly = 3;
   #   };
   # };
+
+  # Extra packages for terra
+  environment.systemPackages = with pkgs; [
+    neofetch
+  ];
 
   users.users.root.openssh.authorizedKeys.keyFiles = [
     ../../keys/admin.pub

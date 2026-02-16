@@ -1,6 +1,6 @@
-# Terra disk layout (no encryption):
-# - disk1: boot (512M) + sys (10G) + data1 (20G ZFS)
-# - disk2: data2 (20G ZFS mirror of data1)
+# Terra disk layout (with LUKS encryption):
+# - disk1: boot (512M) + sys (10G, LUKS) + data1 (LUKS + ZFS)
+# - disk2: data2 (LUKS + ZFS mirror of data1)
 #
 # Disk IDs are read from disks.json (updated by deploy.sh)
 { lib, ... }:
@@ -28,18 +28,32 @@ in
               };
             };
             sys = {
-              size = "4G";
+              size = "10G";
+              label = "sys";
               content = {
-                type = "filesystem";
-                format = "ext4";
-                mountpoint = "/";
+                type = "luks";
+                name = "sys-crypt";
+                passwordFile = "/tmp/luks-password";
+                settings.allowDiscards = true;
+                content = {
+                  type = "filesystem";
+                  format = "ext4";
+                  mountpoint = "/";
+                };
               };
             };
             data1 = {
-              size = "100%";  # Use remaining space
+              size = "100%";
+              label = "data1";
               content = {
-                type = "zfs";
-                pool = "tank";
+                type = "luks";
+                name = "data1-crypt";
+                passwordFile = "/tmp/luks-password";
+                settings.allowDiscards = true;
+                content = {
+                  type = "zfs";
+                  pool = "tank";
+                };
               };
             };
           };
@@ -52,10 +66,17 @@ in
           type = "gpt";
           partitions = {
             data2 = {
-              size = "100%";  # Use all space
+              size = "100%";
+              label = "data2";
               content = {
-                type = "zfs";
-                pool = "tank";
+                type = "luks";
+                name = "data2-crypt";
+                passwordFile = "/tmp/luks-password";
+                settings.allowDiscards = true;
+                content = {
+                  type = "zfs";
+                  pool = "tank";
+                };
               };
             };
           };

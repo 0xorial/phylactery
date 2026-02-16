@@ -2,12 +2,12 @@
 
 {
   imports = [
-    # ./secure-boot.nix  # Disabled for now
-    # ./tpm-unlock.nix   # Disabled for now
+    ./secure-boot.nix
+    ./tpm-unlock.nix
   ];
   
-  # Use standard systemd-boot instead of lanzaboote
-  boot.loader.systemd-boot.enable = true;
+  # Note: secure-boot.nix sets boot.loader.systemd-boot.enable = false
+  # and enables lanzaboote instead
   boot.loader.efi.canTouchEfiVariables = true;
 
   # Basic system
@@ -23,10 +23,14 @@
   ];
 
   # Show system config info (nixos-version shows this, or use: cat /etc/nixos-config-revision)
-  environment.etc."nixos-config-revision".text = ''
-    Config revision: ${config.system.configurationRevision or "unknown"}
-    NixOS label: ${config.system.nixos.label or "unknown"}
-    Built: ${builtins.toString builtins.currentTime or "unknown"}
+  environment.etc."nixos-config-revision".text = let
+    rev = if config.system.configurationRevision != null 
+          then config.system.configurationRevision 
+          else "unknown";
+    label = config.system.nixos.label;
+  in ''
+    Config revision: ${rev}
+    NixOS label: ${label}
   '';
 
   # SSH

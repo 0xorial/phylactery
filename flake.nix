@@ -31,7 +31,7 @@
       specialArgs = { inherit inputs; };
       modules = [
         disko.nixosModules.disko
-        # lanzaboote.nixosModules.lanzaboote  # Disabled - using systemd-boot
+        lanzaboote.nixosModules.lanzaboote
         ./hosts/${name}
         ./modules/common.nix
         # Track flake source revision
@@ -69,7 +69,7 @@
 
     # Integration tests (generated for all systems)
     checks = forAllSystems (system: {
-      integration = nixpkgs.legacyPackages.${system}.nixosTest {
+      integration = nixpkgs.legacyPackages.${system}.testers.nixosTest {
         name = "terra-luna-integration";
 
         nodes = {

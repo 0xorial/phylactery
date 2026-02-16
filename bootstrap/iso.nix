@@ -29,6 +29,8 @@
     "usb_storage" "uas" "xhci_pci" "xhci_hcd" "ehci_pci" "ohci_pci"
     # CD-ROM / SCSI for ISO
     "sr_mod" "sd_mod" "cdrom"
+    # TPM support for VMs with virtual TPM
+    "tpm_tis" "tpm_crb"
   ];
   # These MUST be loaded early for live ISO to work
   boot.initrd.kernelModules = lib.mkForce [ "dm_mod" "loop" "usb_storage" "sr_mod" ];

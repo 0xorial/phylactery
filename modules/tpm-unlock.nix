@@ -18,6 +18,7 @@
       availableKernelModules = [ "tpm_tis" "tpm_crb" ];
       
       luks.devices = lib.mapAttrs (name: device: {
+        device = device;
         crypttabExtraOpts = [ "tpm2-device=auto" "token-timeout=10" ];
       }) config.tpm-unlock.devices;
     };
