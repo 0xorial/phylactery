@@ -30,34 +30,28 @@
       tctiEnvironment.enable = true;
     };
 
-    environment.systemPackages = [ pkgs.tpm2-tools ];
-
-    # Auto-enroll TPM keys on boot if not already enrolled
-    systemd.services.tpm-auto-enroll = {
-      description = "Auto-enroll TPM keys for LUKS devices";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "systemd-cryptsetup@.service" ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-      };
-      script = let
-        enrollScript = lib.concatStringsSep "\n" (lib.mapAttrsToList (name: device: ''
-          # Check if TPM token already exists
-          if ! ${pkgs.cryptsetup}/bin/cryptsetup luksDump ${device} | grep -q "tpm2"; then
-            echo "Enrolling TPM key for ${name} (${device})"
-            ${pkgs.systemd}/bin/systemd-cryptenroll \
+    environment.systemPackages = with pkgs; [
+      tpm2-tools
+      # Helper script to enroll TPM keys (run manually if needed)
+      (writeShellScriptBin "tpm-enroll" ''
+        set -euo pipefail
+        echo "TPM enrollment for LUKS devices"
+        echo "You will be prompted for the existing LUKS password for each device."
+        echo ""
+        ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: device: ''
+          if ! ${cryptsetup}/bin/cryptsetup luksDump ${device} | grep -q "tpm2"; then
+            echo "==> Enrolling TPM key for ${name} (${device})"
+            ${systemd}/bin/systemd-cryptenroll \
               --tpm2-device=auto \
               --tpm2-pcrs=0+7 \
-              ${device} || echo "Failed to enroll ${name} - may need manual passphrase"
+              ${device}
           else
-            echo "TPM already enrolled for ${name}"
+            echo "==> TPM already enrolled for ${name}"
           fi
-        '') config.tpm-unlock.devices);
-      in ''
-        set -euo pipefail
-        ${enrollScript}
-      '';
-    };
+        '') config.tpm-unlock.devices)}
+        echo ""
+        echo "Done! Reboot to test automatic TPM unlock."
+      '')
+    ];
   };
 }

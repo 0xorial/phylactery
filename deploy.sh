@@ -213,26 +213,56 @@ if [ "$CONFIRM" != "yes" ]; then
   exit 1
 fi
 
+LUKS_PASSWORD="nixos-temp-password"
+
 echo ""
 echo "==> Creating LUKS password file on target..."
-ssh_target "echo 'nixos-temp-password' > /tmp/luks-password && chmod 600 /tmp/luks-password"
+ssh_target "echo '$LUKS_PASSWORD' > /tmp/luks-password && chmod 600 /tmp/luks-password"
 
 echo ""
-echo "==> Deploying $HOST to root@$IP..."
+echo "==> Deploying $HOST to root@$IP (without reboot)..."
 echo ""
 
-# Run nixos-anywhere with password
+# Run nixos-anywhere WITHOUT reboot phase - we'll enroll TPM first
 export SSHPASS="$SSH_PASS"
 nix run github:nix-community/nixos-anywhere -- \
   --env-password \
+  --phases "kexec,disko,install" \
   --flake ".#${HOST}-${ARCH}" \
   "root@${IP}"
 
 echo ""
+echo "==> Enrolling TPM keys for LUKS devices..."
+echo ""
+
+# Get partition labels based on host
+if [ "$HOST" = "terra" ]; then
+  PARTITIONS="sys data1 data2"
+elif [ "$HOST" = "luna" ]; then
+  PARTITIONS="sys store"
+else
+  PARTITIONS="sys"
+fi
+
+# Enroll TPM keys while still in installer (LUKS devices are unlocked and mounted)
+TPM_SUCCESS=true
+for part in $PARTITIONS; do
+  echo "Enrolling TPM for /dev/disk/by-partlabel/$part..."
+  if ! ssh_target "echo '$LUKS_PASSWORD' | systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 /dev/disk/by-partlabel/$part 2>&1"; then
+    echo "  Warning: TPM enrollment failed for $part (TPM may not be available)"
+    TPM_SUCCESS=false
+  fi
+done
+
+echo ""
+echo "==> Rebooting target..."
+ssh_target "reboot" || true
+
+echo ""
 echo "==> Deployment complete!"
 echo ""
-echo "IMPORTANT: On first boot, you will be prompted for the LUKS password."
-echo "Enter: nixos-temp-password"
-echo ""
-echo "After boot, the TPM key will be automatically enrolled."
-echo "Subsequent boots will unlock automatically via TPM."
+if [ "$TPM_SUCCESS" = true ]; then
+  echo "TPM enrollment succeeded - system should unlock automatically on boot."
+else
+  echo "TPM enrollment failed - use password on boot: $LUKS_PASSWORD"
+fi

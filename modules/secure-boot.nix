@@ -6,13 +6,13 @@
   boot.loader.systemd-boot.enable = lib.mkForce false;
   boot.lanzaboote = {
     enable = true;
-    pkiBundle = "/etc/secureboot";
+    pkiBundle = "/var/lib/sbctl";  # sbctl's default location
   };
   boot.loader.efi.canTouchEfiVariables = true;
 
   # Auto-create secure boot keys on first boot if missing
   system.activationScripts.secureboot-keys = lib.stringAfter [ "users" ] ''
-    if [ ! -d /etc/secureboot ]; then
+    if [ ! -d /var/lib/sbctl/keys ]; then
       ${pkgs.sbctl}/bin/sbctl create-keys
     fi
   '';
