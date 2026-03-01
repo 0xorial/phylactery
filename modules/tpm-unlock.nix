@@ -56,7 +56,7 @@
               ${systemd}/bin/systemd-cryptenroll \
                 --wipe-slot=tpm2 \
                 --tpm2-device=auto \
-                --tpm2-pcrs=0+7 \
+                --tpm2-pcrs=7 \
                 ${device}
             else
               echo "==> TPM already enrolled for ${name} (use --force to re-enroll)"
@@ -65,7 +65,7 @@
             echo "==> Enrolling TPM key for ${name} (${device})"
             ${systemd}/bin/systemd-cryptenroll \
               --tpm2-device=auto \
-              --tpm2-pcrs=0+7 \
+              --tpm2-pcrs=7 \
               ${device}
           fi
         '') config.tpm-unlock.devices)}
@@ -118,14 +118,14 @@
             ${pkgs.systemd}/bin/systemd-cryptenroll \
               --wipe-slot=tpm2 \
               --tpm2-device=auto \
-              --tpm2-pcrs=0+7 \
+              --tpm2-pcrs=7 \
               --unlock-key-file=${passFile} \
               ${device}
           else
             echo "==> Enrolling TPM for ${name}"
             ${pkgs.systemd}/bin/systemd-cryptenroll \
               --tpm2-device=auto \
-              --tpm2-pcrs=0+7 \
+              --tpm2-pcrs=7 \
               --unlock-key-file=${passFile} \
               ${device}
           fi

@@ -258,7 +258,7 @@ ssh_target "printf '%s' '$LUKS_PASSWORD' > /tmp/enroll-pass && chmod 600 /tmp/en
 TPM_SUCCESS=true
 for part in $PARTITIONS; do
   echo "  Enrolling TPM for $part..."
-  if ! ssh_target "systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 --unlock-key-file=/tmp/enroll-pass /dev/disk/by-partlabel/$part"; then
+  if ! ssh_target "systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=7 --unlock-key-file=/tmp/enroll-pass /dev/disk/by-partlabel/$part"; then
     echo "    ERROR: TPM enrollment failed for $part"
     TPM_SUCCESS=false
   fi
