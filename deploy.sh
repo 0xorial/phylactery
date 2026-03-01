@@ -54,7 +54,7 @@ SSH_PASS="${SSH_PASS:-root}"
 
 # Helper function for SSH with password (ignore host key changes since we're reinstalling)
 ssh_target() {
-  sshpass -p "$SSH_PASS" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$IP" "$@" 2>/dev/null
+  sshpass -p "$SSH_PASS" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$IP" "$@"
 }
 
 echo ""
@@ -223,7 +223,7 @@ echo ""
 echo "==> Deploying $HOST to root@$IP (without reboot)..."
 echo ""
 
-# Run nixos-anywhere WITHOUT reboot phase - we'll enroll TPM first
+# Run nixos-anywhere WITHOUT reboot phase - we need to enroll TPM before reboot
 export SSHPASS="$SSH_PASS"
 nix run github:nix-community/nixos-anywhere -- \
   --env-password \
@@ -232,8 +232,7 @@ nix run github:nix-community/nixos-anywhere -- \
   "root@${IP}"
 
 echo ""
-echo "==> Enrolling TPM keys for LUKS devices..."
-echo ""
+echo "==> Enrolling TPM keys before first boot..."
 
 # Get partition labels based on host
 if [ "$HOST" = "terra" ]; then
@@ -244,32 +243,29 @@ else
   PARTITIONS="sys"
 fi
 
-# Enroll TPM keys - need to unmount and close LUKS first
-echo "==> Closing LUKS devices for TPM enrollment..."
-
-# Unmount and export ZFS first (it's on top of LUKS)
-ssh_target "umount -R /mnt 2>/dev/null; zpool export -a 2>/dev/null; true"
-
-# Close LUKS devices
-if [ "$HOST" = "terra" ]; then
-  ssh_target "cryptsetup close data2-crypt; cryptsetup close data1-crypt; cryptsetup close sys-crypt" 2>/dev/null || true
-elif [ "$HOST" = "luna" ]; then
-  ssh_target "cryptsetup close store-crypt; cryptsetup close sys-crypt" 2>/dev/null || true
-fi
-
-# Write password to temp file (no newline - disko uses raw file content)
-TPM_SUCCESS=true
-ssh_target "printf '%s' '$LUKS_PASSWORD' > /tmp/luks-enroll-pass && chmod 600 /tmp/luks-enroll-pass"
-
+# Close LUKS devices first (they're open from install)
+echo "  Unmounting..."
+ssh_target "umount -R /mnt" || echo "  (umount failed, continuing)"
+ssh_target "zpool export -a" || echo "  (zpool export failed, continuing)"
 for part in $PARTITIONS; do
-  echo "Enrolling TPM for /dev/disk/by-partlabel/$part..."
-  if ! ssh_target "systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 --unlock-key-file=/tmp/luks-enroll-pass /dev/disk/by-partlabel/$part 2>&1"; then
-    echo "  Warning: TPM enrollment failed for $part (TPM may not be available)"
+  echo "  Closing ${part}-crypt..."
+  ssh_target "cryptsetup close ${part}-crypt" || echo "  (close failed, continuing)"
+done
+
+# Enroll TPM for each partition using the install password
+ssh_target "printf '%s' '$LUKS_PASSWORD' > /tmp/enroll-pass && chmod 600 /tmp/enroll-pass"
+
+TPM_SUCCESS=true
+for part in $PARTITIONS; do
+  echo "  Enrolling TPM for $part..."
+  if ! ssh_target "systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 --unlock-key-file=/tmp/enroll-pass /dev/disk/by-partlabel/$part"; then
+    echo "    ERROR: TPM enrollment failed for $part"
     TPM_SUCCESS=false
   fi
 done
 
-ssh_target "rm -f /tmp/luks-enroll-pass"
+# Clean up
+ssh_target "rm -f /tmp/enroll-pass"
 
 echo ""
 echo "==> Rebooting target..."
@@ -279,7 +275,14 @@ echo ""
 echo "==> Deployment complete!"
 echo ""
 if [ "$TPM_SUCCESS" = true ]; then
-  echo "TPM enrollment succeeded - system should unlock automatically on boot."
+  echo "TPM: OK"
 else
-  echo "TPM enrollment failed - use password on boot: $LUKS_PASSWORD"
+  echo "TPM: FAILED (will need password on boot)"
 fi
+echo ""
+echo "On first boot:"
+echo "  - TPM will unlock disks automatically"
+echo "  - secureboot-enroll service will enroll Secure Boot keys"
+echo ""
+echo "After first boot, enable Secure Boot in VM/BIOS, then:"
+echo "  - tpm-auto-enroll service will re-enroll TPM with new PCR values"
