@@ -61,10 +61,20 @@
 
     # Packages (generated for all systems)
     packages = forAllSystems (system: {
-      minimalIso = (lib.nixosSystem {
+      # Self-contained installer ISO with embedded flake
+      installerIso = (lib.nixosSystem {
         inherit system;
-        modules = [ ./bootstrap/iso.nix ];
+        modules = [ 
+          ./bootstrap/iso.nix
+          {
+            # Embed the flake source into the ISO
+            environment.etc."nixos-installer".source = ./.;
+          }
+        ];
       }).config.system.build.isoImage;
+      
+      # Alias for backwards compatibility
+      minimalIso = self.packages.${system}.installerIso;
     });
 
     # Integration tests (generated for all systems)
