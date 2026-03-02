@@ -65,32 +65,19 @@
   # Flakes
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   
-  # Show IP on boot
-  systemd.services.installer-prompt = {
-    description = "Show installer prompt";
-    wantedBy = [ "multi-user.target" ];
-    after = [ "network.target" ];
-    serviceConfig.Type = "oneshot";
-    path = [ pkgs.iproute2 pkgs.gawk pkgs.coreutils ];
-    script = ''
-      n=0; myip=""
-      while [ $n -lt 15 ] && [ -z "$myip" ]; do
-        for iface in /sys/class/net/*; do
-          name=$(basename "$iface"); [ "$name" = "lo" ] && continue
-          myip=$(ip -4 addr show "$name" 2>/dev/null | awk '/inet / {split($2,a,"/"); print a[1]}')
-          [ -n "$myip" ] && break
-        done
-        [ -z "$myip" ] && sleep 2; n=$((n + 1))
-      done
-      {
-        echo ""; echo "========================================"
-        echo "  NixOS Terra/Luna Installer"
-        echo "========================================"
-        [ -n "$myip" ] && echo "  SSH: ssh root@$myip (password: root)"
-        echo "  Run 'installer' to start"
-        echo "========================================"; echo ""
-      } | tee /dev/ttyAMA0 /dev/tty1 2>/dev/null || true
-    '';
+  # Auto-login root and run installer via custom agetty on serial console
+  systemd.services."serial-getty@ttyAMA0" = {
+    overrideStrategy = "asDropin";
+    serviceConfig = {
+      ExecStart = [
+        ""
+        "@${pkgs.util-linux}/sbin/agetty agetty --login-program ${pkgs.writeScript "installer-login" ''
+          #!${pkgs.bashInteractive}/bin/bash
+          exec /run/current-system/sw/bin/installer
+        ''} --autologin root --noclear %I $TERM"
+      ];
+      Restart = "no";
+    };
   };
   
   # Disable unnecessary services

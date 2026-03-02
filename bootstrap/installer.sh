@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+export PATH="/run/current-system/sw/bin:$PATH"
+
+# Must run as root
+if [ "$(id -u)" -ne 0 ]; then
+  echo "This installer must be run as root. Use: sudo installer"
+  exit 1
+fi
+
 LUKS_PASSWORD="nixos-temp-password"
 PASS_FILE="/tmp/luks-password"
 
@@ -31,11 +39,14 @@ get_disks() {
 
 show_disks() {
   echo ""
-  echo "Available disks:"
-  echo "----------------"
-  lsblk -o NAME,SIZE,TYPE,MODEL -d 2>/dev/null | grep -v "loop\|sr\|rom\|NAME" || true
+  echo "=========================================="
+  echo "  DISK INFORMATION"
+  echo "=========================================="
+  echo ""
+  lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINT 2>/dev/null || true
   echo ""
   echo "Disk IDs:"
+  echo "---------"
   for id in /dev/disk/by-id/*; do
     case "$id" in
       *-part*|*wwn*) continue ;;
@@ -46,7 +57,8 @@ show_disks() {
       /dev/sd[a-z]|/dev/vd[a-z]|/dev/nvme[0-9]n[0-9]|/dev/hd[a-z])
         name=$(basename "$id")
         size=$(lsblk -dno SIZE "$target" 2>/dev/null || echo "?")
-        echo "  $name ($size)"
+        dev_name=$(basename "$target")
+        echo "  $dev_name -> $name ($size)"
         ;;
     esac
   done
@@ -62,20 +74,21 @@ select_disk() {
     [ "$disk" != "$exclude" ] && disks+=("$disk")
   done < <(get_disks)
   
-  echo "$prompt"
+  echo "$prompt" >&2
   local i=1
   for disk in "${disks[@]}"; do
-    echo "  $i) $disk"
+    echo "  $i) $disk" >&2
     ((i++))
   done
-  echo ""
+  echo "" >&2
   
   local selection
   read -p "Select (1-${#disks[@]}): " selection
   
   if ! [[ "$selection" =~ ^[0-9]+$ ]] || [ "$selection" -lt 1 ] || [ "$selection" -gt ${#disks[@]} ]; then
-    echo_err "Invalid selection"
-    return 1
+    echo_err "Invalid selection (must be 1-${#disks[@]})" >&2
+    select_disk "$prompt" "$exclude"
+    return
   fi
   
   echo "${disks[$((selection-1))]}"
@@ -101,6 +114,7 @@ do_install() {
   echo ""
   
   # Write disk config
+  rm -rf /tmp/config
   mkdir -p /tmp/config
   if [ "$host" = "terra" ]; then
     cat > /tmp/config/disks.json << EOF
@@ -118,12 +132,14 @@ EOF
   fi
   
   # Create LUKS password file
+  rm -f "$PASS_FILE"
   printf '%s' "$LUKS_PASSWORD" > "$PASS_FILE"
   chmod 600 "$PASS_FILE"
   
-  # Create a working copy of the flake
+  # Create a working copy of the flake (dereference symlinks to get actual files)
   FLAKE_DIR="/tmp/nixos-flake"
-  cp -r /etc/nixos-installer "$FLAKE_DIR"
+  rm -rf "$FLAKE_DIR"
+  cp -rL /etc/nixos-installer "$FLAKE_DIR"
   chmod -R u+w "$FLAKE_DIR"
   
   # Copy disk config to flake
@@ -132,9 +148,9 @@ EOF
   # Determine architecture
   ARCH="$(uname -m)-linux"
   
-  # Run disko
+  # Run disko via flake (disko finds config under nixosConfigurations)
   echo_info "Partitioning disks..."
-  disko --mode disko "$FLAKE_DIR/hosts/$host/disko.nix"
+  nix run github:nix-community/disko -- --mode destroy,format,mount --yes-wipe-all-disks --flake "$FLAKE_DIR#$host-$ARCH"
   
   # Install NixOS
   echo_info "Installing NixOS..."
@@ -160,7 +176,8 @@ EOF
 }
 
 main_menu() {
-  clear
+  echo ""
+  echo ""
   echo "========================================"
   echo "  NixOS Terra/Luna Installer"
   echo "========================================"
@@ -182,7 +199,6 @@ main_menu() {
   case "$choice" in
     1)
       echo ""
-      show_disks
       disk1=$(select_disk "Select PRIMARY disk (boot + sys + data):" "")
       [ -z "$disk1" ] && return 1
       echo "Selected: $disk1"
@@ -197,7 +213,6 @@ main_menu() {
       ;;
     2)
       echo ""
-      show_disks
       disk1=$(select_disk "Select disk (boot + sys + store):" "")
       [ -z "$disk1" ] && return 1
       echo "Selected: $disk1"
