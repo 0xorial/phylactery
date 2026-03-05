@@ -3,6 +3,9 @@ set -euo pipefail
 
 export PATH="/run/current-system/sw/bin:$PATH"
 
+# Local cache: set to <gateway>:15959 so VM reaches Mac proxy (pull-through cache.nixos.org)
+LOCAL_CACHE="${LOCAL_CACHE:-}"
+
 # Must run as root
 if [ "$(id -u)" -ne 0 ]; then
   echo "This installer must be run as root. Use: sudo installer"
@@ -28,7 +31,7 @@ get_disks() {
       *-part*|*wwn*) continue ;;
     esac
     [ -e "$id" ] || continue
-    target=$(readlink -f "$id" 2>/dev/null)
+    target=$(readlink -f "$id")
     case "$target" in
       /dev/sd[a-z]|/dev/vd[a-z]|/dev/nvme[0-9]n[0-9]|/dev/hd[a-z])
         basename "$id"
@@ -37,13 +40,38 @@ get_disks() {
   done
 }
 
+get_my_ip() {
+  # Primary address = source IP used to reach the world (respects default route)
+  ip -4 route get 1.1.1.1 | awk '{print $7; exit}'
+}
+
+wait_for_network() {
+  local max=30
+  echo "Waiting for DHCP (up to ${max}s)..."
+  while [ "$max" -gt 0 ]; do
+    [ -n "$(get_my_ip)" ] && return 0
+    sleep 1
+    max=$((max - 1))
+  done
+  echo "Warning: no network after 30s, continuing anyway."
+}
+
 show_disks() {
+  echo ""
+  MY_IP=$(get_my_ip) || MY_IP=""
+  if [ -n "$MY_IP" ]; then
+    echo "  SSH: ssh root@$MY_IP (password: root)"
+  else
+    echo "  SSH: no IP (no default route or DHCP not ready)"
+    echo "  Debug: ip -4 addr:"
+    ip -4 addr show || true
+  fi
   echo ""
   echo "=========================================="
   echo "  DISK INFORMATION"
   echo "=========================================="
   echo ""
-  lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINT 2>/dev/null || true
+  lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINT
   echo ""
   echo "Disk IDs:"
   echo "---------"
@@ -52,11 +80,11 @@ show_disks() {
       *-part*|*wwn*) continue ;;
     esac
     [ -e "$id" ] || continue
-    target=$(readlink -f "$id" 2>/dev/null)
+    target=$(readlink -f "$id")
     case "$target" in
       /dev/sd[a-z]|/dev/vd[a-z]|/dev/nvme[0-9]n[0-9]|/dev/hd[a-z])
         name=$(basename "$id")
-        size=$(lsblk -dno SIZE "$target" 2>/dev/null || echo "?")
+        size=$(lsblk -dno SIZE "$target" || echo "?")
         dev_name=$(basename "$target")
         echo "  $dev_name -> $name ($size)"
         ;;
@@ -148,13 +176,32 @@ EOF
   # Determine architecture
   ARCH="$(uname -m)-linux"
   
-  # Run disko via flake (disko finds config under nixosConfigurations)
+  # Local cache: gateway (Mac) runs nginx proxy on 15959. Set NIX_CONFIG so the daemon sees it.
+  if [ -z "$LOCAL_CACHE" ]; then
+    GATEWAY=$(ip route show default | awk '{print $3}')
+    [ -n "$GATEWAY" ] && LOCAL_CACHE="$GATEWAY:15959"
+  fi
+  NIX_OPTS=()
+  if [ -n "$LOCAL_CACHE" ]; then
+    echo_info "Using local cache first: http://$LOCAL_CACHE"
+    if ! curl -sf --connect-timeout 3 "http://$LOCAL_CACHE/nix-cache-info" >/dev/null; then
+      echo_warn "Proxy at $LOCAL_CACHE not reachable (firewall? Mac nginx running?). Will fall back to cache.nixos.org."
+    fi
+    # substituters with local first (priority=1) so Nix tries proxy before cache.nixos.org
+    SUBSTITUTERS="http://$LOCAL_CACHE?priority=1 https://cache.nixos.org?priority=10"
+    NIX_OPTS=(--option substituters "$SUBSTITUTERS" --option require-sigs false)
+    export NIX_CONFIG="substituters = $SUBSTITUTERS
+require-sigs = false"
+  fi
+
+  # Run disko via flake's disko script
   echo_info "Partitioning disks..."
-  nix run github:nix-community/disko -- --mode destroy,format,mount --yes-wipe-all-disks --flake "$FLAKE_DIR#$host-$ARCH"
-  
-  # Install NixOS
+  DISKO_SCRIPT=$(nix build "$FLAKE_DIR#nixosConfigurations.$host-$ARCH.config.system.build.diskoScript" --no-link --print-out-paths "${NIX_OPTS[@]}")
+  bash "$DISKO_SCRIPT"
+
+  # Install NixOS (NIX_CONFIG ensures daemon uses local cache)
   echo_info "Installing NixOS..."
-  nixos-install --flake "$FLAKE_DIR#$host-$ARCH" --no-root-passwd
+  nixos-install --flake "$FLAKE_DIR#$host-$ARCH" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
   
   # Copy password file for first-boot TPM enrollment
   echo_info "Preparing first-boot TPM enrollment..."
@@ -177,10 +224,23 @@ EOF
 
 main_menu() {
   echo ""
+  wait_for_network
+  # Cache = Mac (default gateway) forwards to Lima
+  if [ -z "$LOCAL_CACHE" ]; then
+    GATEWAY=$(ip route show default | awk '{print $3}')
+    [ -n "$GATEWAY" ] && LOCAL_CACHE="$GATEWAY:15959"
+  fi
   echo ""
   echo "========================================"
   echo "  NixOS Terra/Luna Installer"
   echo "========================================"
+  MY_IP=$(get_my_ip)
+  if [ -n "$MY_IP" ]; then
+    echo "  SSH: ssh root@$MY_IP (password: root)"
+  fi
+  echo "========================================"
+  echo ""
+  [ -n "$LOCAL_CACHE" ] && echo "Using cache: $LOCAL_CACHE"
   echo ""
   
   show_disks
