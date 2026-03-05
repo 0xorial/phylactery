@@ -1,6 +1,10 @@
 { config, lib, pkgs, ... }:
 
 {
+  # Lanzaboote (Secure Boot) has Rust components; use Cachix to avoid building from source
+  nix.settings.extra-substituters = [ "https://lanzaboote.cachix.org" ];
+  nix.settings.trusted-public-keys = [ "lanzaboote.cachix.org-1:Nt9//zGmqkg1k5iu+B3bkj3OmHKjSw9pvf3faffLLNk=" ];
+
   imports = [
     ./secure-boot.nix
     ./tpm-unlock.nix

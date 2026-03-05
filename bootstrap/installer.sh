@@ -187,11 +187,23 @@ EOF
     if ! curl -sf --connect-timeout 3 "http://$LOCAL_CACHE/nix-cache-info" >/dev/null; then
       echo_warn "Proxy at $LOCAL_CACHE not reachable (firewall? Mac nginx running?). Will fall back to cache.nixos.org."
     fi
-    # substituters with local first (priority=1) so Nix tries proxy before cache.nixos.org
-    SUBSTITUTERS="http://$LOCAL_CACHE?priority=1 https://cache.nixos.org?priority=10"
-    NIX_OPTS=(--option substituters "$SUBSTITUTERS" --option require-sigs false)
+    # substituters: local proxy first, then lanzaboote Cachix (avoids compiling Rust), then cache.nixos.org
+    SUBSTITUTERS="http://$LOCAL_CACHE?priority=1 https://lanzaboote.cachix.org?priority=5 https://cache.nixos.org?priority=10"
+    LANZABOOTE_KEY="lanzaboote.cachix.org-1:Nt9//zGmqkg1k5iu+B3bkj3OmHKjSw9pvf3faffLLNk="
+    NIX_OPTS=(--option substituters "$SUBSTITUTERS" --option trusted-public-keys "$LANZABOOTE_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=" --option require-sigs false --option download-buffer-size 67108864)
     export NIX_CONFIG="substituters = $SUBSTITUTERS
-require-sigs = false"
+trusted-public-keys = $LANZABOOTE_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+require-sigs = false
+download-buffer-size = 67108864"
+  else
+    # No local cache: still add lanzaboote Cachix so we don't compile lzbt-systemd
+    SUBSTITUTERS="https://lanzaboote.cachix.org?priority=5 https://cache.nixos.org?priority=10"
+    LANZABOOTE_KEY="lanzaboote.cachix.org-1:Nt9//zGmqkg1k5iu+B3bkj3OmHKjSw9pvf3faffLLNk="
+    NIX_OPTS=(--option substituters "$SUBSTITUTERS" --option trusted-public-keys "$LANZABOOTE_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=" --option require-sigs false --option download-buffer-size 67108864)
+    export NIX_CONFIG="substituters = $SUBSTITUTERS
+trusted-public-keys = $LANZABOOTE_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+require-sigs = false
+download-buffer-size = 67108864"
   fi
 
   # Run disko via flake's disko script
