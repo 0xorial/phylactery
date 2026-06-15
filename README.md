@@ -64,7 +64,9 @@ boot-testing the ISO locally (including an emulated TPM) — see
 1. Add SSH keys to `hosts/*/default.nix`
 2. Generate actual `hardware-configuration.nix` via `nixos-generate-config`
 3. Set real `networking.hostId` (use `head -c 8 /etc/machine-id`)
-4. Enroll secure boot keys in UEFI (one-time): `sbctl enroll-keys --microsoft`
+4. Secure Boot keys are auto-enrolled on first boot (local keys only by default;
+   set `secure-boot.enrollMicrosoftKeys = true` if your hardware needs MS-signed
+   option ROMs). To enroll manually: `sbctl enroll-keys --yes-this-might-brick-my-machine`
 5. Wire up replication: terra's first boot generates an SSH key and prints the
    pubkey (`journalctl -u syncoid-keygen`); put it in `keys/syncoid.pub` and
    rebuild luna

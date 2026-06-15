@@ -65,7 +65,7 @@ in
           machine.succeed("truncate -s 48M /luks.img")
           dev = machine.succeed("losetup -f --show /luks.img").strip()
           machine.succeed("printf firstboot > /run/luks.key")
-          machine.succeed(f"cryptsetup luksFormat --type luks2 --batch-mode {dev} /run/luks.key")
+          machine.succeed(f"cryptsetup luksFormat --type luks2 --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 {dev} /run/luks.key")
           machine.succeed(
               f"systemd-cryptenroll --unlock-key-file=/run/luks.key "
               f"--tpm2-device=auto --tpm2-pcrs=7 {dev}"
@@ -98,6 +98,158 @@ in
       # lanzaboote's stub refuses to hand off to a kernel whose hash no longer
       # matches the signed UKI — the boot must fail loudly instead of running it.
       machine.wait_for_console_text("hash does not match")
+    '';
+  };
+
+  # End-to-end of the repo's actual first-boot enrollment state machine
+  # (modules/tpm-unlock.nix) under enforcing Secure Boot: it must bind the LUKS
+  # key to PCR7, drop the first-boot password, and the TPM must then release it.
+  secureboot-enroll = pkgs.testers.runNixOSTest {
+    name = "terra-luna-secureboot-enroll";
+    globalTimeout = 20 * 60;
+
+    nodes.machine = { pkgs, ... }: {
+      imports = [ baseNode ../modules/tpm-unlock.nix ];
+      virtualisation.tpm.enable = true;
+      virtualisation.memorySize = 2048;
+      environment.systemPackages = [ pkgs.cryptsetup ];
+    };
+
+    testScript = { nodes, ... }: (imageHelper nodes) + ''
+      machine.start()
+      t.assertIn("Secure Boot: enabled (user)", machine.succeed("bootctl status"))
+
+      with subtest("tpm-auto-enroll binds PCR7 and clears the first-boot password"):
+          machine.succeed("truncate -s 48M /luks.img")
+          dev = machine.succeed("losetup -f --show /luks.img").strip()
+          machine.succeed("printf firstboot > /run/firstboot-pass")
+          machine.succeed(f"cryptsetup luksFormat --type luks2 --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 {dev} /run/firstboot-pass")
+
+          # Run the real service tool shipped by modules/tpm-unlock.nix.
+          print(machine.succeed(f"PASS_FILE=/run/firstboot-pass tpm-auto-enroll sys={dev}"))
+
+          # Password file consumed, a TPM2 token now exists, and the TPM releases
+          # the key with no passphrase because PCR7 (Secure Boot) is intact.
+          machine.fail("test -e /run/firstboot-pass")
+          machine.succeed(f"cryptsetup luksDump {dev} | grep -qi tpm2")
+          machine.succeed(f"systemd-cryptsetup attach enrolled {dev} - tpm2-device=auto")
+          machine.succeed("test -e /dev/mapper/enrolled")
+          machine.succeed("systemd-cryptsetup detach enrolled")
+    '';
+  };
+
+  # The critical safety gate: with Secure Boot OFF, tpm-auto-enroll must refuse
+  # to bind the key to the TPM and must keep the first-boot password, so the disk
+  # never auto-unlocks on an untrusted boot chain. Plain (non-SB) VM.
+  tpm-enroll-guard = pkgs.testers.runNixOSTest {
+    name = "terra-luna-tpm-enroll-guard";
+    globalTimeout = 10 * 60;
+
+    nodes.machine = { pkgs, ... }: {
+      imports = [ ../modules/tpm-unlock.nix ];
+      virtualisation.tpm.enable = true;
+      environment.systemPackages = with pkgs; [ cryptsetup sbctl ];
+    };
+
+    testScript = ''
+      machine.wait_for_unit("multi-user.target")
+
+      with subtest("Secure Boot is not enabled in this VM"):
+          machine.succeed("! (sbctl status 2>/dev/null | grep -q 'Secure Boot.*enabled')")
+
+      with subtest("tpm-auto-enroll refuses to enroll and keeps the password"):
+          machine.succeed("truncate -s 48M /luks.img")
+          dev = machine.succeed("losetup -f --show /luks.img").strip()
+          machine.succeed("printf firstboot > /run/firstboot-pass")
+          machine.succeed(f"cryptsetup luksFormat --type luks2 --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 {dev} /run/firstboot-pass")
+
+          out = machine.succeed(f"PASS_FILE=/run/firstboot-pass tpm-auto-enroll sys={dev}")
+          t.assertIn("Secure Boot is disabled", out)
+
+          # Nothing was bound, and the recovery password is still there.
+          machine.succeed("test -e /run/firstboot-pass")
+          machine.fail(f"cryptsetup luksDump {dev} | grep -qi tpm2")
+    '';
+  };
+
+  # Full end-to-end: an encrypted ROOT that the initrd unlocks unattended via a
+  # PCR7-bound TPM key across a real cold boot - i.e. "boots after power loss
+  # with no human". Mirrors nixpkgs' systemd-initrd-luks-tpm2, but binds PCR7 and
+  # uses the same `tpm2-device=auto` crypttab option as modules/tpm-unlock.nix.
+  initrd-tpm-unlock = pkgs.testers.runNixOSTest {
+    name = "terra-luna-initrd-tpm-unlock";
+    globalTimeout = 20 * 60;
+
+    nodes.machine = { lib, pkgs, ... }: {
+      virtualisation = {
+        emptyDiskImages = [ 512 ];     # -> /dev/vdb, persists across the reboot
+        useBootLoader = true;
+        mountHostNixStore = true;      # the fresh encrypted root needs the store
+        useEFIBoot = true;
+        efi.OVMF = pkgs.OVMFFull;      # OVMFFull ships the TCG/TPM stack
+        tpm.enable = true;
+      };
+      boot.loader.systemd-boot.enable = true;
+      boot.initrd.systemd.enable = true;
+      boot.initrd.availableKernelModules = [ "tpm_tis" "tpm_crb" ];
+      environment.systemPackages = [ pkgs.cryptsetup ];
+
+      # A second profile whose root lives on the TPM-unlocked LUKS device.
+      specialisation.boot-luks.configuration = {
+        boot.initrd.luks.devices = lib.mkVMOverride {
+          cryptroot = {
+            device = "/dev/vdb";
+            crypttabExtraOpts = [ "tpm2-device=auto" ];
+          };
+        };
+        virtualisation.rootDevice = "/dev/mapper/cryptroot";
+      };
+    };
+
+    testScript = { nodes, ... }: let
+      bootLuks = nodes.machine.specialisation.boot-luks.configuration.system.build.toplevel;
+    in ''
+      machine.wait_for_unit("multi-user.target")
+
+      with subtest("Encrypt a disk, format it, and bind its key to the TPM (PCR7)"):
+          machine.succeed("echo -n supersecret | cryptsetup luksFormat -q --iter-time=1 /dev/vdb -")
+          machine.succeed("echo -n supersecret | cryptsetup luksOpen -q /dev/vdb cryptroot")
+          machine.succeed("mkfs.ext4 /dev/mapper/cryptroot")
+          # PCR7 = Secure Boot state, the exact PCR modules/tpm-unlock.nix binds to.
+          machine.succeed(
+              "PASSWORD=supersecret systemd-cryptenroll "
+              "--tpm2-device=auto --tpm2-pcrs=7 /dev/vdb"
+          )
+
+      with subtest("Move root onto the encrypted disk and force a cold boot"):
+          machine.succeed("${bootLuks}/bin/switch-to-configuration boot")
+          # A specialisation is never the bootloader default, so select it
+          # explicitly (both the EFI var and loader.conf, since the test's EFI
+          # varstore may be volatile) for an unattended boot.
+          entry = machine.succeed(
+              "ls /boot/loader/entries/ | grep -- '-specialisation-boot-luks.conf$' | sort | tail -1"
+          ).strip()
+          print("specialisation boot entry:", entry)
+          machine.succeed(f"bootctl set-default {entry}")
+          machine.succeed(
+              "sed -i '/^default /d' /boot/loader/loader.conf && "
+              f"echo 'default {entry}' >> /boot/loader/loader.conf"
+          )
+          machine.succeed("sync")
+          machine.crash()
+
+      with subtest("initrd releases the key from the TPM and mounts root - no passphrase"):
+          # Reaching multi-user at all proves it: an unattended cold boot only
+          # gets here if the initrd unlocked the encrypted root without a prompt.
+          machine.wait_for_unit("multi-user.target")
+          print(machine.succeed("mount", "findmnt /", "cryptsetup status cryptroot"))
+
+          # Root is the opened dm-crypt device (shown as /dev/mapper/cryptroot or
+          # its /dev/dm-N alias), the mapping is LUKS, and a TPM2 token unlocked it.
+          machine.succeed("test -b /dev/mapper/cryptroot")
+          machine.succeed("findmnt -no SOURCE / | grep -qE '^/dev/(mapper/cryptroot|dm-[0-9]+)$'")
+          machine.succeed("cryptsetup status cryptroot | grep -qi luks")
+          machine.succeed("cryptsetup luksDump /dev/vdb | grep -qi tpm2")
     '';
   };
 }

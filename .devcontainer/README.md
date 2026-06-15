@@ -70,6 +70,16 @@ nix build .#checks.aarch64-linux.integration
 # Secure Boot: signed-boot enforcement + PCR7 TPM unlock, and tamper rejection
 nix build .#checks.aarch64-linux.secureboot
 nix build .#checks.aarch64-linux.secureboot-tamper
+
+# First-boot enrollment state machine (modules/tpm-unlock.nix):
+#  - secureboot-enroll: SB on  -> binds PCR7, drops firstboot password, unlocks
+#  - tpm-enroll-guard:  SB off -> refuses to bind the TPM, keeps the password
+nix build .#checks.aarch64-linux.secureboot-enroll
+nix build .#checks.aarch64-linux.tpm-enroll-guard
+
+# Full end-to-end: encrypted ROOT, initrd releases a PCR7-bound TPM key and
+# mounts root on an unattended cold boot ("boots after power loss, no human")
+nix build .#checks.aarch64-linux.initrd-tpm-unlock
 ```
 
 The QEMU serial console is on stdio (quit with `Ctrl-A X`). For scripted /
@@ -87,9 +97,14 @@ to get a factory-fresh machine.
 
 - **Secure Boot emulation**: `boot-iso-qemu.sh` uses plain OVMF, which does not
   enforce Secure Boot — that path is for installer/boot smoke tests only. SB is
-  instead covered by the `checks.secureboot{,-tamper}` NixOS tests, which run
-  SB-enforcing OVMF (`OVMFFull`) with auto-enrolled keys (see `test/secure-boot.nix`).
-  The one thing still needing UTM or real hardware is the full SB-enable →
-  TPM-enroll flow against the *real disko layout* (LUKS-on-ZFS, multi-disk).
+  instead covered by the `checks.secureboot*`/`tpm-enroll-guard`/`initrd-tpm-unlock`
+  NixOS tests (see `test/secure-boot.nix`). Coverage now spans the whole chain:
+  SB-enforcing OVMF (`OVMFFull`) signs and boots a UKI, rejects a tampered kernel,
+  the real `tpm-auto-enroll` binds PCR7 (and refuses when SB is off), and finally
+  `initrd-tpm-unlock` boots an *encrypted root* whose key the initrd releases from
+  the TPM (PCR7) on an unattended cold boot — the "after power loss, no human" path.
+- **Real-hardware-only**: enrollment against the *exact disko layout* (LUKS-on-ZFS,
+  multi-disk, by-id devices) and the combined SB-enforced-initrd unlock in one boot
+  still want UTM or real hardware; the pieces are each tested above in isolation.
 - **UTM**: stays on the host as the manual, "real Apple virtualization" smoke
   test (`scripts/rebuild-and-boot.sh`). The container cannot reach it.
