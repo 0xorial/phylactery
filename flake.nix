@@ -89,8 +89,10 @@
     });
 
     # Integration tests (generated for all systems)
-    checks = forAllSystems (system: {
-      integration = nixpkgs.legacyPackages.${system}.testers.nixosTest {
+    checks = forAllSystems (system: let
+      pkgs = nixpkgs.legacyPackages.${system};
+    in {
+      integration = pkgs.testers.nixosTest {
         name = "terra-luna-integration";
 
         nodes = {
@@ -178,7 +180,7 @@
           luna.succeed("zpool status store | grep -q 'No known data errors'")
         '';
       };
-    });
+    } // import ./test/secure-boot.nix { inherit pkgs lanzaboote; });
 
   };
 }

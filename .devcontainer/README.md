@@ -66,6 +66,10 @@ nix develop -c scripts/boot-iso-qemu.sh result/iso/*.iso
 
 # NixOS integration tests (terra + luna VMs, requires KVM for sane speed)
 nix build .#checks.aarch64-linux.integration
+
+# Secure Boot: signed-boot enforcement + PCR7 TPM unlock, and tamper rejection
+nix build .#checks.aarch64-linux.secureboot
+nix build .#checks.aarch64-linux.secureboot-tamper
 ```
 
 The QEMU serial console is on stdio (quit with `Ctrl-A X`). For scripted /
@@ -81,8 +85,11 @@ to get a factory-fresh machine.
 
 ## Known gaps
 
-- **Secure Boot emulation**: the QEMU firmware used here does not yet enforce
-  Secure Boot, so the full SB-enable → TPM-enroll flow still needs UTM or real
-  hardware. Candidate fix: OVMF built with `secureBoot = true` + enrolled keys.
+- **Secure Boot emulation**: `boot-iso-qemu.sh` uses plain OVMF, which does not
+  enforce Secure Boot — that path is for installer/boot smoke tests only. SB is
+  instead covered by the `checks.secureboot{,-tamper}` NixOS tests, which run
+  SB-enforcing OVMF (`OVMFFull`) with auto-enrolled keys (see `test/secure-boot.nix`).
+  The one thing still needing UTM or real hardware is the full SB-enable →
+  TPM-enroll flow against the *real disko layout* (LUKS-on-ZFS, multi-disk).
 - **UTM**: stays on the host as the manual, "real Apple virtualization" smoke
   test (`scripts/rebuild-and-boot.sh`). The container cannot reach it.
