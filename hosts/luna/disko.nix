@@ -76,10 +76,8 @@ in
             type = "zfs_fs";
             mountpoint = "/data/backup";
           };
-          "backup/terra" = {
-            type = "zfs_fs";
-            mountpoint = "/data/backup/terra";
-          };
+          # NOTE: backup/terra is intentionally NOT declared — syncoid creates
+          # it on the first zfs receive, and receive fails if it pre-exists.
         };
       };
     };

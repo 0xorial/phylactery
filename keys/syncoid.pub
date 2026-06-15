@@ -1,0 +1,4 @@
+# Replace this file's contents with terra's syncoid public key, printed on
+# terra's first boot by: journalctl -u syncoid-keygen
+# (sshd treats '#' lines in authorized_keys as comments, so this placeholder
+# is harmless until the real key lands here.)

@@ -1,0 +1,36 @@
+// Dev harness for nix-terra-luna: Linux + nix + QEMU/swtpm, with Claude Code inside.
+// Host setup (colima with nested virtualization) is documented in .devcontainer/README.md.
+{
+  "name": "nix-terra-luna",
+  "image": "mcr.microsoft.com/devcontainers/base:bookworm",
+
+  "features": {
+    // Single-user nix with flakes — no daemon to manage inside a container
+    "ghcr.io/devcontainers/features/nix:1": {
+      "multiUser": false,
+      "extraNixConfig": "experimental-features = nix-command flakes"
+    },
+    "ghcr.io/anthropics/devcontainer-features/claude-code:1.0": {}
+  },
+
+  // KVM passthrough for fast QEMU VM boots — requires the colima backend with
+  // nested virtualization (M3+ Mac, see README.md in this directory).
+  // Docker Desktop's VM has no /dev/kvm (verified 4.41.2): with that backend,
+  // comment this out and QEMU falls back to TCG (slow, and flaky under load;
+  // nix *builds* are full speed either way).
+  "runArgs": ["--device=/dev/kvm"],
+
+  "mounts": [
+    // Persist the nix store across container rebuilds
+    "source=nix-terra-luna-nix,target=/nix,type=volume",
+    // Persist Claude Code auth/config (run /login once in the first session)
+    "source=nix-terra-luna-claude,target=/home/vscode/.claude,type=volume"
+  ],
+
+  "remoteUser": "vscode",
+
+  // KVM device node arrives with host gid; open it up for the dev user.
+  // safe.directory: colima mounts the workspace root-owned, which nix's
+  // libgit2 would otherwise refuse to read.
+  "postCreateCommand": "sudo chmod 666 /dev/kvm 2>/dev/null || true; git config --global --add safe.directory /workspaces/nix-terra-luna"
+}

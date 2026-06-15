@@ -223,13 +223,40 @@ download-buffer-size = 67108864"
   echo ""
   echo_info "Installation complete!"
   echo ""
-  echo "On first boot:"
-  echo "  1. Enter password '$LUKS_PASSWORD' when prompted"
-  echo "  2. System will auto-enroll Secure Boot keys"
-  echo "  3. System will auto-enroll TPM keys"
-  echo "  4. Enable Secure Boot in BIOS"
-  echo "  5. Reboot - TPM will auto-unlock"
+  echo "On first boot from disk:"
+  echo "  1. Enter LUKS password: $LUKS_PASSWORD"
+  echo "  2. System will create and enroll Secure Boot keys into the BIOS"
+  echo "  3. Enable Secure Boot in VM/BIOS if not already enabled"
+  echo "  4. Reboot - on next boot, TPM (PCR7) will be enrolled and the password file removed"
   echo ""
+  # Set next boot to the installed system so we don't boot from the ISO again
+  if command -v efibootmgr &>/dev/null; then
+    CURRENT=$(efibootmgr 2>/dev/null | sed -n 's/^BootCurrent: *0*\([0-9A-Fa-f]*\)/\1/p')
+    # Prefer NixOS or Linux Boot Manager; skip current (often the CD)
+    NEXT=$(efibootmgr 2>/dev/null | grep -E '^Boot[0-9A-Fa-f]+' | while read -r line; do
+      id="${line#Boot}"; id="${id%%\*}"; id="${id%% *}"
+      desc="${line#* }"
+      [ -z "$id" ] && continue
+      [ "$id" = "$CURRENT" ] && continue
+      if echo "$desc" | grep -qE 'NixOS|Linux Boot|systemd-boot'; then
+        echo "$id"
+        break
+      fi
+    done)
+    if [ -z "$NEXT" ]; then
+      # Fallback: first entry in BootOrder that isn't current
+      NEXT=$(efibootmgr 2>/dev/null | sed -n 's/^BootOrder: *//p' | tr ',' '\n' | while read -r id; do
+        id=$(printf '%s' "$id" | sed 's/^0*//'); [ -z "$id" ] && id=0
+        [ "$id" = "$CURRENT" ] && continue
+        printf '%s' "$id"
+        break
+      done)
+    fi
+    if [ -n "$NEXT" ]; then
+      echo_info "Setting next boot to installed system (efibootmgr -n $NEXT)"
+      efibootmgr -n "$NEXT" 2>/dev/null || true
+    fi
+  fi
   read -p "Press Enter to reboot..."
   reboot
 }

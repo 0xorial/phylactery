@@ -54,6 +54,7 @@
     bashInteractive busybox iproute2 gnugrep gawk systemd nix git
     disko nixos-install-tools rsync gnutar gzip curl
     coreutils util-linux parted e2fsprogs dosfstools cryptsetup lvm2 zfs
+    efibootmgr
     (writeShellScriptBin "installer" (builtins.readFile ./installer.sh))
   ]);
   environment.defaultPackages = lib.mkForce [];

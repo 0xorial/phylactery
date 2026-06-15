@@ -15,29 +15,17 @@
     store-crypt = "/dev/disk/by-partlabel/store";
   };
 
-  # Rsync daemon to receive backups from terra
-  services.rsyncd = {
-    enable = true;
-    settings = {
-      globalSection = {
-        "use chroot" = true;
-        "max connections" = 4;
-      };
-      sections = {
-        backup = {
-          path = "/data/backup";
-          "read only" = false;
-          "hosts allow" = "terra.local 192.168.0.0/16 10.0.0.0/8";
-        };
-      };
-    };
-  };
-
-  # ZFS snapshots for backups
+  # Backups arrive as ZFS replication from terra (syncoid pushes over SSH as
+  # root; key authorized below). The store/backup/terra dataset is created by
+  # the first zfs receive — it must not pre-exist.
+  #
+  # Prune-only sanoid: no snapshots of our own (data only changes via receive),
+  # but keep a longer history of terra's received snapshots than terra itself.
   services.sanoid = {
     enable = true;
     datasets."store/backup" = {
-      autosnap = true;
+      recursive = true;
+      autosnap = false;
       autoprune = true;
       hourly = 0;
       daily = 30;
@@ -48,5 +36,6 @@
 
   users.users.root.openssh.authorizedKeys.keyFiles = [
     ../../keys/admin.pub
+    ../../keys/syncoid.pub
   ];
 }

@@ -12,9 +12,12 @@
   };
 
   config = lib.mkIf (config.tpm-unlock.devices != {}) {
-    # systemd initrd for TPM unlock
+    # systemd initrd for TPM unlock (enableTpm2 required so initrd can use TPM to unlock)
     boot.initrd = {
-      systemd.enable = true;
+      systemd = {
+        enable = true;
+        tpm2.enable = true;
+      };
       availableKernelModules = [ "tpm_tis" "tpm_crb" ];
       
       luks.devices = lib.mapAttrs (name: device: {
@@ -101,17 +104,19 @@
           exit 0
         fi
         
-        # Check Secure Boot status
-        SB_ENABLED=false
-        if ${pkgs.sbctl}/bin/sbctl status 2>/dev/null | grep -q "Secure Boot.*enabled"; then
-          SB_ENABLED=true
-          echo "Secure Boot is ENABLED"
-        else
-          echo "Secure Boot is DISABLED"
+        # Check Secure Boot first - only enroll TPM when SB is enabled (PCR7 is then stable)
+        if ! ${pkgs.sbctl}/bin/sbctl status 2>/dev/null | grep -q "Secure Boot.*enabled"; then
+          echo ""
+          echo "Secure Boot is DISABLED. TPM enrollment requires Secure Boot to be enabled."
+          echo "Password file kept at ${passFile}"
+          echo ""
+          echo "Next steps:"
+          echo "  1. Enable Secure Boot in VM/BIOS settings"
+          echo "  2. Reboot - TPM will then be enrolled and password file removed"
+          exit 0
         fi
         
-        echo "Enrolling/re-enrolling TPM keys..."
-        
+        echo "Secure Boot is enabled - enrolling TPM (PCR7) for LUKS unlock..."
         ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: device: ''
           if ${pkgs.cryptsetup}/bin/cryptsetup luksDump ${device} | grep -q "tpm2"; then
             echo "==> Wiping and re-enrolling TPM for ${name}"
@@ -131,20 +136,9 @@
           fi
         '') config.tpm-unlock.devices)}
         
-        # Only remove password file if Secure Boot is enabled
-        if [ "$SB_ENABLED" = true ]; then
-          echo "Secure Boot enabled - removing password file"
-          rm -f ${passFile}
-          echo "TPM enrollment complete! System will auto-unlock on next boot."
-        else
-          echo ""
-          echo "WARNING: Secure Boot is not enabled yet!"
-          echo "Password file kept at ${passFile}"
-          echo ""
-          echo "Next steps:"
-          echo "  1. Enable Secure Boot in VM/BIOS settings"
-          echo "  2. Reboot - TPM will auto-re-enroll with correct PCR values"
-        fi
+        echo "TPM enrollment complete - removing password file"
+        rm -f ${passFile}
+        echo "System will auto-unlock on next boot."
       '';
     };
   };

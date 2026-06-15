@@ -12,7 +12,9 @@
 ### Luna (backup server)
 
 - **Disk 1**: boot + sys + store
-- **Receives**: rsync backup from Terra every 24h
+- **Receives**: ZFS replication (zfs send/receive via syncoid) from Terra every
+  24h — rsync was rejected: it has no end-to-end integrity story and destroys
+  point-in-time history
 
 ## Security
 

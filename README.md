@@ -2,23 +2,30 @@
 
 Two-host NixOS setup with encrypted ZFS and TPM unlock.
 
+## Why
+
+Self-hosting has a gap between resilience and security that commercial platforms solved long ago. Doing it properly needs two things:
+
+- **Disk encryption by default.** Every serious manufacturer ships it out of the box (Apple FileVault, Microsoft BitLocker) — on Linux it's still DIY. This repo reproduces that "it just works" experience: all partitions LUKS-encrypted, Secure Boot with auto-enrolled keys, and TPM-based auto-unlock so the machines boot unattended. A passphrase is only asked for when the TPM or boot chain can't be trusted.
+- **Real backups: 3-2-1.** Two local copies and one remote — and "serious" backups also mean integrity verification and recovery tests, not just copying files. ZFS is the foundation: checksummed blocks, atomic snapshots, and scrubs, with terra's mirror plus replication to luna as the local copies and a remote leg to follow.
+
 ## Hosts
 
 ### Terra (primary)
 - 2 HDDs: sda (boot+sys+data), sdb (data mirror)
 - ZFS mirror pool `tank` for data
 - Docker with storage on ZFS
-- Daily rsync backup to luna
+- Daily ZFS replication to luna (sanoid snapshots + syncoid send/receive)
 
 ### Luna (backup)
 - Single disk: boot+sys+store
 - ZFS pool `store` for backups
-- Rsync daemon receiving terra backups
+- Receives terra's snapshots via `zfs receive` (unmounted, prune-only retention)
 
 ## Features
 - **Secure Boot**: Auto-generated keys, signed boot via lanzaboote
 - **TPM Unlock**: Auto-enrolls on first boot (PCR 0+7), password fallback
-- **ZFS**: Compression, snapshots (sanoid), auto-scrub
+- **ZFS**: Compression, snapshots (sanoid), checksummed replication (syncoid), auto-scrub
 
 ## Installation
 
@@ -42,7 +49,15 @@ nix --extra-experimental-features "nix-command flakes" run nixpkgs#darwin.linux-
 ./test/run-tests.sh
 ```
 
-Tests: boot, SSH, Docker (terra), rsync daemon (luna), network, backup flow.
+Tests: boot, SSH, Docker (terra), network, and the full backup flow — sanoid
+snapshot → syncoid replication to luna → restore-mount and read back the data →
+scrub the backup pool.
+
+### Dev harness (devcontainer)
+
+A containerized Linux environment with nix, QEMU, and swtpm for building and
+boot-testing the ISO locally (including an emulated TPM) — see
+[.devcontainer/README.md](.devcontainer/README.md).
 
 ## Post-install
 
@@ -50,3 +65,6 @@ Tests: boot, SSH, Docker (terra), rsync daemon (luna), network, backup flow.
 2. Generate actual `hardware-configuration.nix` via `nixos-generate-config`
 3. Set real `networking.hostId` (use `head -c 8 /etc/machine-id`)
 4. Enroll secure boot keys in UEFI (one-time): `sbctl enroll-keys --microsoft`
+5. Wire up replication: terra's first boot generates an SSH key and prints the
+   pubkey (`journalctl -u syncoid-keygen`); put it in `keys/syncoid.pub` and
+   rebuild luna

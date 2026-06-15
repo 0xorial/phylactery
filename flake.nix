@@ -77,6 +77,17 @@
       minimalIso = self.packages.${system}.installerIso;
     });
 
+    # Dev shell for the devcontainer/QEMU harness (see .devcontainer/README.md)
+    devShells = forAllSystems (system: let
+      pkgs = nixpkgs.legacyPackages.${system};
+    in {
+      default = pkgs.mkShell {
+        packages = with pkgs; [ qemu swtpm ];
+        # EFI firmware for scripts/boot-iso-qemu.sh
+        QEMU_FW = pkgs.OVMF.fd;
+      };
+    });
+
     # Integration tests (generated for all systems)
     checks = forAllSystems (system: {
       integration = nixpkgs.legacyPackages.${system}.testers.nixosTest {
@@ -126,26 +137,45 @@
 
         testScript = ''
           start_all()
-          
+
           terra.wait_for_unit("multi-user.target")
           luna.wait_for_unit("multi-user.target")
-          
+
           terra.wait_for_unit("sshd.service")
           luna.wait_for_unit("sshd.service")
-          
+
           terra.wait_for_unit("docker.service")
           terra.succeed("docker info")
-          
-          luna.wait_for_unit("rsyncd.service")
-          
+
           terra.succeed("ping -c 1 luna")
           luna.succeed("ping -c 1 terra")
-          
-          terra.succeed("mkdir -p /data/docker/test")
-          terra.succeed("echo 'test' > /data/docker/test/file.txt")
-          luna.succeed("mkdir -p /data/backup/terra")
-          terra.succeed("rsync -avz /data/docker/ luna:/data/backup/terra/")
-          luna.succeed("test -f /data/backup/terra/test/file.txt")
+
+          # File-backed pools: the test VMs have no real data disks
+          terra.succeed("truncate -s 512M /root/tank.img && zpool create tank /root/tank.img && zfs create tank/docker")
+          luna.succeed("truncate -s 512M /root/store.img && zpool create store /root/store.img && zfs create store/backup")
+
+          terra.succeed("echo 'integrity matters' > /tank/docker/file.txt")
+
+          # sanoid takes the point-in-time snapshots (--wait: the unit is
+          # Type=simple, so plain start returns before snapshots exist)
+          terra.succeed("systemctl start --wait sanoid.service")
+          terra.succeed("zfs list -t snapshot -o name | grep 'tank/docker@autosnap'")
+
+          # One-time key exchange (mirrors the syncoid-keygen + keys/syncoid.pub flow)
+          terra.succeed("systemctl start syncoid-keygen.service")
+          pubkey = terra.succeed("cat /var/lib/syncoid/id_ed25519.pub").strip()
+          luna.succeed(f"mkdir -p /root/.ssh && echo '{pubkey}' >> /root/.ssh/authorized_keys")
+
+          # Replicate through the real systemd unit (--wait, same reason)
+          terra.succeed("systemctl start --wait syncoid-tank-docker.service")
+
+          # Verify: snapshots arrived, data restores readable, pool scrubs clean
+          luna.succeed("zfs list -t snapshot -o name | grep 'store/backup/terra@'")
+          luna.succeed("zfs set mountpoint=/mnt/restore store/backup/terra")
+          luna.succeed("zfs mount store/backup/terra")
+          luna.succeed("grep -q 'integrity matters' /mnt/restore/file.txt")
+          luna.succeed("zpool scrub -w store")
+          luna.succeed("zpool status store | grep -q 'No known data errors'")
         '';
       };
     });

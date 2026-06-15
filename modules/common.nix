@@ -23,7 +23,6 @@
     vim
     git
     htop
-    rsync
   ];
 
   # Show system config info (nixos-version shows this, or use: cat /etc/nixos-config-revision)
