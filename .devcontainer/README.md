@@ -77,9 +77,9 @@ nix build .#checks.aarch64-linux.secureboot-tamper
 nix build .#checks.aarch64-linux.secureboot-enroll
 nix build .#checks.aarch64-linux.tpm-enroll-guard
 
-# Full end-to-end: encrypted ROOT, initrd releases a PCR7-bound TPM key and
-# mounts root on an unattended cold boot ("boots after power loss, no human")
-nix build .#checks.aarch64-linux.initrd-tpm-unlock
+# Full lifecycle (docs/install-enrollment-flow.md): temp-password install ->
+# first boot types the password -> enroll PCR7 -> reboot auto-unlocks, no human
+nix build .#checks.aarch64-linux.disk-encryption-lifecycle
 ```
 
 The QEMU serial console is on stdio (quit with `Ctrl-A X`). For scripted /
@@ -97,14 +97,15 @@ to get a factory-fresh machine.
 
 - **Secure Boot emulation**: `boot-iso-qemu.sh` uses plain OVMF, which does not
   enforce Secure Boot — that path is for installer/boot smoke tests only. SB is
-  instead covered by the `checks.secureboot*`/`tpm-enroll-guard`/`initrd-tpm-unlock`
+  instead covered by the `checks.secureboot*`/`tpm-enroll-guard`/`disk-encryption-lifecycle`
   NixOS tests (see `test/secure-boot.nix`). Coverage now spans the whole chain:
   SB-enforcing OVMF (`OVMFFull`) signs and boots a UKI, rejects a tampered kernel,
-  the real `tpm-auto-enroll` binds PCR7 (and refuses when SB is off), and finally
-  `initrd-tpm-unlock` boots an *encrypted root* whose key the initrd releases from
-  the TPM (PCR7) on an unattended cold boot — the "after power loss, no human" path.
-- **Real-hardware-only**: enrollment against the *exact disko layout* (LUKS-on-ZFS,
-  multi-disk, by-id devices) and the combined SB-enforced-initrd unlock in one boot
-  still want UTM or real hardware; the pieces are each tested above in isolation.
+  the real `tpm-auto-enroll` binds PCR7 (and refuses when SB is off), and
+  `disk-encryption-lifecycle` runs the full documented flow across three boots —
+  temp-password install, a first boot where the harness types the password, TPM
+  PCR7 enrollment, then an unattended reboot that auto-unlocks the encrypted root.
+- **Real-hardware-only**: the *exact disko layout* (LUKS-on-ZFS, multi-disk, by-id
+  devices) and the combined SB-enforced-initrd unlock in one boot still want UTM or
+  real hardware; the pieces are each tested above in isolation.
 - **UTM**: stays on the host as the manual, "real Apple virtualization" smoke
   test (`scripts/rebuild-and-boot.sh`). The container cannot reach it.

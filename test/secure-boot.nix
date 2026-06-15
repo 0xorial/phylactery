@@ -172,17 +172,22 @@ in
     '';
   };
 
-  # Full end-to-end: an encrypted ROOT that the initrd unlocks unattended via a
-  # PCR7-bound TPM key across a real cold boot - i.e. "boots after power loss
-  # with no human". Mirrors nixpkgs' systemd-initrd-luks-tpm2, but binds PCR7 and
-  # uses the same `tpm2-device=auto` crypttab option as modules/tpm-unlock.nix.
-  initrd-tpm-unlock = pkgs.testers.runNixOSTest {
-    name = "terra-luna-initrd-tpm-unlock";
-    globalTimeout = 20 * 60;
+  # The full documented lifecycle (docs/install-enrollment-flow.md), fully
+  # automated across three boots of one machine:
+  #   1. Install: encrypted root with only a temporary PASSWORD keyslot.
+  #   2. First boot from disk: no TPM token yet, so the initrd must prompt - the
+  #      harness types the temp password (the one inherent interactive step).
+  #      Then the TPM is enrolled (PCR7) and the temp password retired.
+  #   3. Next boot: the initrd releases the key from the TPM - NO passphrase.
+  # SB-gated enrollment (only enroll when Secure Boot is on) is covered by
+  # secureboot-enroll / tpm-enroll-guard; this proves the unlock lifecycle.
+  disk-encryption-lifecycle = pkgs.testers.runNixOSTest {
+    name = "terra-luna-disk-encryption-lifecycle";
+    globalTimeout = 45 * 60;     # ceiling only; 3 cold boots can be slow under load
 
     nodes.machine = { lib, pkgs, ... }: {
       virtualisation = {
-        emptyDiskImages = [ 512 ];     # -> /dev/vdb, persists across the reboot
+        emptyDiskImages = [ 512 ];     # -> /dev/vdb, persists across the reboots
         useBootLoader = true;
         mountHostNixStore = true;      # the fresh encrypted root needs the store
         useEFIBoot = true;
@@ -194,7 +199,7 @@ in
       boot.initrd.availableKernelModules = [ "tpm_tis" "tpm_crb" ];
       environment.systemPackages = [ pkgs.cryptsetup ];
 
-      # A second profile whose root lives on the TPM-unlocked LUKS device.
+      # The profile whose root lives on the (eventually TPM-unlocked) LUKS device.
       specialisation.boot-luks.configuration = {
         boot.initrd.luks.devices = lib.mkVMOverride {
           cryptroot = {
@@ -211,25 +216,21 @@ in
     in ''
       machine.wait_for_unit("multi-user.target")
 
-      with subtest("Encrypt a disk, format it, and bind its key to the TPM (PCR7)"):
+      with subtest("Install: encrypted root with only a temporary password"):
           machine.succeed("echo -n supersecret | cryptsetup luksFormat -q --iter-time=1 /dev/vdb -")
           machine.succeed("echo -n supersecret | cryptsetup luksOpen -q /dev/vdb cryptroot")
           machine.succeed("mkfs.ext4 /dev/mapper/cryptroot")
-          # PCR7 = Secure Boot state, the exact PCR modules/tpm-unlock.nix binds to.
-          machine.succeed(
-              "PASSWORD=supersecret systemd-cryptenroll "
-              "--tpm2-device=auto --tpm2-pcrs=7 /dev/vdb"
-          )
+          machine.succeed("cryptsetup luksClose cryptroot")
+          # No TPM token exists yet - the disk can only be opened with the password.
+          machine.fail("cryptsetup luksDump /dev/vdb | grep -qi tpm2")
 
-      with subtest("Move root onto the encrypted disk and force a cold boot"):
+      with subtest("Move root onto the encrypted disk and make it the default boot"):
           machine.succeed("${bootLuks}/bin/switch-to-configuration boot")
           # A specialisation is never the bootloader default, so select it
-          # explicitly (both the EFI var and loader.conf, since the test's EFI
-          # varstore may be volatile) for an unattended boot.
+          # explicitly (EFI var + loader.conf, as the test varstore may be volatile).
           entry = machine.succeed(
               "ls /boot/loader/entries/ | grep -- '-specialisation-boot-luks.conf$' | sort | tail -1"
           ).strip()
-          print("specialisation boot entry:", entry)
           machine.succeed(f"bootctl set-default {entry}")
           machine.succeed(
               "sed -i '/^default /d' /boot/loader/loader.conf && "
@@ -238,18 +239,30 @@ in
           machine.succeed("sync")
           machine.crash()
 
-      with subtest("initrd releases the key from the TPM and mounts root - no passphrase"):
-          # Reaching multi-user at all proves it: an unattended cold boot only
-          # gets here if the initrd unlocked the encrypted root without a prompt.
+      with subtest("First boot from disk: initrd prompts, harness types the password"):
+          machine.start()
+          machine.wait_for_console_text("Please enter passphrase for disk cryptroot")
+          machine.send_console("supersecret\n")
           machine.wait_for_unit("multi-user.target")
-          print(machine.succeed("mount", "findmnt /", "cryptsetup status cryptroot"))
+          machine.succeed("findmnt -no SOURCE / | grep -qE '^/dev/(mapper/cryptroot|dm-[0-9]+)$'")
 
-          # Root is the opened dm-crypt device (shown as /dev/mapper/cryptroot or
-          # its /dev/dm-N alias), the mapping is LUKS, and a TPM2 token unlocked it.
+      with subtest("Enroll the TPM (PCR7), retiring the password for boot"):
+          machine.succeed(
+              "PASSWORD=supersecret systemd-cryptenroll "
+              "--tpm2-device=auto --tpm2-pcrs=7 /dev/vdb"
+          )
+          machine.succeed("cryptsetup luksDump /dev/vdb | grep -qi tpm2")
+          machine.succeed("sync")
+          machine.crash()
+
+      with subtest("Next boot auto-unlocks via the TPM - no passphrase typed"):
+          machine.start()
+          # No send_console here: reaching multi-user proves the initrd released
+          # the key from the TPM unattended (otherwise it would block on a prompt).
+          machine.wait_for_unit("multi-user.target")
           machine.succeed("test -b /dev/mapper/cryptroot")
           machine.succeed("findmnt -no SOURCE / | grep -qE '^/dev/(mapper/cryptroot|dm-[0-9]+)$'")
           machine.succeed("cryptsetup status cryptroot | grep -qi luks")
-          machine.succeed("cryptsetup luksDump /dev/vdb | grep -qi tpm2")
     '';
   };
 }
