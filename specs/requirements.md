@@ -21,8 +21,12 @@
 ### Encryption
 
 - All partitions encrypted with LUKS (except boot)
+- Unattended boot via two profiles: a `firstboot` specialisation (initrd unlocks
+  via an ESP key file) until the TPM is bound, then a clean default profile
+  (TPM-only crypttab) - a key file in the crypttab breaks the TPM2 unseal, so the
+  steady state must be clean
 - TPM auto-unlock on boot (bound to PCR7 only - Secure Boot state)
-- Password fallback if TPM fails
+- Recovery passphrase fallback if TPM fails
 
 ### Secure Boot
 
@@ -31,11 +35,14 @@
 
 ### TPM enrollment sequence
 
-1. Install with temporary LUKS password
-2. Reboot into installed system (password prompt)
+1. Install with a strong random LUKS key, staged on the ESP as `LUKSKEY.BIN`;
+   select the `firstboot` profile as the boot default
+2. Reboot into installed system — unattended (firstboot profile unlocks via the ESP key file)
 3. Enroll Secure Boot keys into firmware
-4. Enroll TPM with PCR7
-5. Done - subsequent boots unlock via TPM
+4. Once Secure Boot is enforcing, bind the TPM (PCR7), wipe `LUKSKEY.BIN`, and
+   clear the `firstboot` boot-entry override
+5. Done - subsequent boots use the clean default profile and unlock via TPM
+   (recovery passphrase as fallback)
 
 ## Deployment
 

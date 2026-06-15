@@ -68,7 +68,7 @@ in
           machine.succeed(f"cryptsetup luksFormat --type luks2 --batch-mode --pbkdf pbkdf2 --pbkdf-force-iterations 1000 {dev} /run/luks.key")
           machine.succeed(
               f"systemd-cryptenroll --unlock-key-file=/run/luks.key "
-              f"--tpm2-device=auto --tpm2-pcrs=7 {dev}"
+              f"--tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7 {dev}"
           )
           # '-' = no key file: the TPM must hand over the key on its own.
           machine.succeed(f"systemd-cryptsetup attach sbtest {dev} - tpm2-device=auto")
@@ -173,14 +173,22 @@ in
   };
 
   # The full documented lifecycle (docs/install-enrollment-flow.md), fully
-  # automated across three boots of one machine:
-  #   1. Install: encrypted root with only a temporary PASSWORD keyslot.
-  #   2. First boot from disk: no TPM token yet, so the initrd must prompt - the
-  #      harness types the temp password (the one inherent interactive step).
-  #      Then the TPM is enrolled (PCR7) and the temp password retired.
-  #   3. Next boot: the initrd releases the key from the TPM - NO passphrase.
-  # SB-gated enrollment (only enroll when Secure Boot is on) is covered by
-  # secureboot-enroll / tpm-enroll-guard; this proves the unlock lifecycle.
+  # automated and FULLY UNATTENDED across three boots of one machine - no human
+  # ever types a passphrase. It uses the two boot profiles from
+  # modules/tpm-unlock.nix, because a key file in the crypttab breaks the TPM2
+  # unseal (proven below), so the key-file profile can only be used until the TPM
+  # is bound:
+  #   1. Install: encrypted root, key staged as a plain file on the ESP; the
+  #      "firstboot" entry (key file + ESP mount) is made the boot default.
+  #   2. First boot (firstboot profile): the initrd mounts the ESP and unlocks
+  #      with the key file (no prompt). The TPM is then bound (PCR7), the ESP key
+  #      wiped, and the boot default switched to the clean "steady" profile.
+  #   3. Next boot (steady profile): a CLEAN crypttab (tpm2-device=auto only) -
+  #      the initrd releases the key from the TPM, still no prompt. A key file in
+  #      the crypttab here would fail the unseal with "Invalid argument".
+  # The qemu-vm framework forces boot.initrd.luks.devices via mkVMOverride, so
+  # both profiles are replicated here at the same priority as the module. The
+  # SB-gating of enrollment is covered by secureboot-enroll / tpm-enroll-guard.
   disk-encryption-lifecycle = pkgs.testers.runNixOSTest {
     name = "terra-luna-disk-encryption-lifecycle";
     globalTimeout = 45 * 60;     # ceiling only; 3 cold boots can be slow under load
@@ -199,8 +207,28 @@ in
       boot.initrd.availableKernelModules = [ "tpm_tis" "tpm_crb" ];
       environment.systemPackages = [ pkgs.cryptsetup ];
 
-      # The profile whose root lives on the (eventually TPM-unlocked) LUKS device.
-      specialisation.boot-luks.configuration = {
+      # firstboot: the only profile with a key file - unlocks unattended from the
+      # ESP before any TPM token exists. Abandoned once the TPM is bound.
+      specialisation.firstboot.configuration = {
+        boot.initrd.luks.devices = lib.mkVMOverride {
+          cryptroot = {
+            device = "/dev/vdb";
+            keyFile = "/firstboot-key/LUKSKEY.BIN";
+            crypttabExtraOpts = [ "tpm2-device=auto" ];
+          };
+        };
+        boot.initrd.systemd.mounts = [{
+          where = "/firstboot-key";
+          what = "/dev/disk/by-label/ESP";
+          type = "vfat";
+          options = "ro";
+        }];
+        boot.initrd.availableKernelModules = [ "vfat" "nls_cp437" "nls_iso8859-1" ];
+        virtualisation.rootDevice = "/dev/mapper/cryptroot";
+      };
+
+      # steady: the clean steady-state profile - TPM-only, no key file.
+      specialisation.steady.configuration = {
         boot.initrd.luks.devices = lib.mkVMOverride {
           cryptroot = {
             device = "/dev/vdb";
@@ -211,58 +239,76 @@ in
       };
     };
 
-    testScript = { nodes, ... }: let
-      bootLuks = nodes.machine.specialisation.boot-luks.configuration.system.build.toplevel;
-    in ''
+    testScript = ''
       machine.wait_for_unit("multi-user.target")
 
-      with subtest("Install: encrypted root with only a temporary password"):
-          machine.succeed("echo -n supersecret | cryptsetup luksFormat -q --iter-time=1 /dev/vdb -")
-          machine.succeed("echo -n supersecret | cryptsetup luksOpen -q /dev/vdb cryptroot")
+      with subtest("Install: encrypted root, key staged as a plain file on the ESP"):
+          # A strong random key file (whatever bytes the installer stages) is the
+          # keyslot AND the first-boot key - only byte-for-byte consistency matters.
+          machine.succeed("dd if=/dev/urandom of=/tmp/key bs=64 count=1 status=none")
+          machine.succeed("cryptsetup luksFormat -q --type luks2 --pbkdf pbkdf2 --pbkdf-force-iterations 1000 /dev/vdb /tmp/key")
+          machine.succeed("cryptsetup luksOpen -q -d /tmp/key /dev/vdb cryptroot")
           machine.succeed("mkfs.ext4 /dev/mapper/cryptroot")
           machine.succeed("cryptsetup luksClose cryptroot")
-          # No TPM token exists yet - the disk can only be opened with the password.
+          # Stage the key on the ESP, exactly as bootstrap/installer.sh does.
+          machine.succeed("install -Dm600 /tmp/key /boot/LUKSKEY.BIN")
+          # No TPM token yet - the disk only opens with the key (file/passphrase).
           machine.fail("cryptsetup luksDump /dev/vdb | grep -qi tpm2")
 
-      with subtest("Move root onto the encrypted disk and make it the default boot"):
-          machine.succeed("${bootLuks}/bin/switch-to-configuration boot")
-          # A specialisation is never the bootloader default, so select it
-          # explicitly (EFI var + loader.conf, as the test varstore may be volatile).
+      def boot_into(spec):
+          # Select a specialisation's boot entry as the default (EFI var +
+          # loader.conf, since the test varstore may be volatile).
           entry = machine.succeed(
-              "ls /boot/loader/entries/ | grep -- '-specialisation-boot-luks.conf$' | sort | tail -1"
+              f"ls /boot/loader/entries/ | grep -- '-specialisation-{spec}.conf$' | sort | tail -1"
           ).strip()
           machine.succeed(f"bootctl set-default {entry}")
           machine.succeed(
               "sed -i '/^default /d' /boot/loader/loader.conf && "
               f"echo 'default {entry}' >> /boot/loader/loader.conf"
           )
+
+      with subtest("Move root onto the encrypted disk; boot the firstboot profile"):
+          # Install from the BASE system so entries for BOTH specialisations exist.
+          machine.succeed("/run/current-system/bin/switch-to-configuration boot")
+          boot_into("firstboot")
           machine.succeed("sync")
           machine.crash()
 
-      with subtest("First boot from disk: initrd prompts, harness types the password"):
+      with subtest("First boot (firstboot profile) is UNATTENDED - unlocks via the ESP key"):
           machine.start()
-          machine.wait_for_console_text("Please enter passphrase for disk cryptroot")
-          machine.send_console("supersecret\n")
+          # No send_console: reaching multi-user proves the initrd mounted the ESP
+          # and unlocked with the key file (otherwise it would block on a prompt).
           machine.wait_for_unit("multi-user.target")
           machine.succeed("findmnt -no SOURCE / | grep -qE '^/dev/(mapper/cryptroot|dm-[0-9]+)$'")
+          # The cleartext key is still on the ESP, and no TPM token exists yet.
+          machine.succeed("test -e /boot/LUKSKEY.BIN")
+          machine.fail("cryptsetup luksDump /dev/vdb | grep -qi tpm2")
 
-      with subtest("Enroll the TPM (PCR7), retiring the password for boot"):
+      with subtest("Bind the TPM (PCR7), wipe the ESP key, switch to the steady profile"):
+          # Mirrors tpm-auto-enroll's effect once Secure Boot is enforcing.
+          # --tpm2-pcrlock= disables systemd's automatic pcrlock policy (v256+);
+          # without it the token is bound to /var/lib/systemd/pcrlock.json, which
+          # the initrd cannot read, so the unseal fails with "Invalid argument"
+          # even though PCR7 matches. We want a plain PCR7 binding.
           machine.succeed(
-              "PASSWORD=supersecret systemd-cryptenroll "
-              "--tpm2-device=auto --tpm2-pcrs=7 /dev/vdb"
+              "systemd-cryptenroll --unlock-key-file=/boot/LUKSKEY.BIN "
+              "--tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7 /dev/vdb"
           )
           machine.succeed("cryptsetup luksDump /dev/vdb | grep -qi tpm2")
+          machine.succeed("rm -f /boot/LUKSKEY.BIN")
+          # Leave the key-file profile (it would break the TPM unseal): switch the
+          # boot default to the clean steady profile, as tpm-auto-enroll does.
+          boot_into("steady")
           machine.succeed("sync")
           machine.crash()
 
-      with subtest("Next boot auto-unlocks via the TPM - no passphrase typed"):
+      with subtest("Next boot (steady profile, clean crypttab) auto-unlocks via the TPM - no prompt"):
           machine.start()
-          # No send_console here: reaching multi-user proves the initrd released
-          # the key from the TPM unattended (otherwise it would block on a prompt).
           machine.wait_for_unit("multi-user.target")
           machine.succeed("test -b /dev/mapper/cryptroot")
           machine.succeed("findmnt -no SOURCE / | grep -qE '^/dev/(mapper/cryptroot|dm-[0-9]+)$'")
           machine.succeed("cryptsetup status cryptroot | grep -qi luks")
+          machine.fail("test -e /boot/LUKSKEY.BIN")
     '';
   };
 }

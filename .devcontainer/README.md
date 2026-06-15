@@ -77,8 +77,9 @@ nix build .#checks.aarch64-linux.secureboot-tamper
 nix build .#checks.aarch64-linux.secureboot-enroll
 nix build .#checks.aarch64-linux.tpm-enroll-guard
 
-# Full lifecycle (docs/install-enrollment-flow.md): temp-password install ->
-# first boot types the password -> enroll PCR7 -> reboot auto-unlocks, no human
+# Full lifecycle (docs/install-enrollment-flow.md), fully unattended: random-key
+# install -> first boot unlocks via the ESP key file -> bind PCR7 + wipe the key
+# -> reboot auto-unlocks via the TPM. No passphrase is ever typed.
 nix build .#checks.aarch64-linux.disk-encryption-lifecycle
 ```
 
@@ -101,9 +102,10 @@ to get a factory-fresh machine.
   NixOS tests (see `test/secure-boot.nix`). Coverage now spans the whole chain:
   SB-enforcing OVMF (`OVMFFull`) signs and boots a UKI, rejects a tampered kernel,
   the real `tpm-auto-enroll` binds PCR7 (and refuses when SB is off), and
-  `disk-encryption-lifecycle` runs the full documented flow across three boots —
-  temp-password install, a first boot where the harness types the password, TPM
-  PCR7 enrollment, then an unattended reboot that auto-unlocks the encrypted root.
+  `disk-encryption-lifecycle` runs the full documented flow across three boots,
+  fully unattended — the initrd unlocks the encrypted root from the ESP key file
+  on first boot, PCR7 is bound and the cleartext key wiped, then the next boot
+  auto-unlocks via the TPM with no passphrase typed at any point.
 - **Real-hardware-only**: the *exact disko layout* (LUKS-on-ZFS, multi-disk, by-id
   devices) and the combined SB-enforced-initrd unlock in one boot still want UTM or
   real hardware; the pieces are each tested above in isolation.

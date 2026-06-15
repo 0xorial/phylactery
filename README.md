@@ -24,7 +24,7 @@ Self-hosting has a gap between resilience and security that commercial platforms
 
 ## Features
 - **Secure Boot**: Auto-generated keys, signed boot via lanzaboote
-- **TPM Unlock**: Auto-enrolls on first boot (PCR 0+7), password fallback
+- **TPM Unlock**: Unattended boot — a `firstboot` profile unlocks via an ESP key file until the TPM is bound (PCR7), then the cleartext key is wiped and boot switches to a clean TPM-only profile; recovery passphrase as fallback
 - **ZFS**: Compression, snapshots (sanoid), checksummed replication (syncoid), auto-scrub
 
 ## Installation
@@ -35,9 +35,9 @@ nix run github:nix-community/disko -- --mode disko ./hosts/terra/disko.nix
 nixos-install --flake .#terra
 ```
 
-First boot will automatically:
-1. Create secure boot keys (`/etc/secureboot`)
-2. Enroll TPM keys for all LUKS devices
+First boot is unattended (the `firstboot` profile unlocks via the ESP key file) and will automatically:
+1. Create and enroll Secure Boot keys
+2. Once Secure Boot is enforcing, bind the LUKS key to the TPM (PCR7), wipe the ESP key file, and switch the boot default to the clean TPM-only profile
 
 ## Testing
 

@@ -1,38 +1,76 @@
 # Installation and enrollment flow
 
+The whole lifecycle is **unattended** - no human ever types a passphrase on a
+healthy machine. A strong random key is generated at install time; it is the
+LUKS keyslot (and the recovery passphrase) and the first-boot key, and it is
+retired into the TPM once Secure Boot is enforcing.
+
 ## Intended behaviour
 
 ### 1) Boot from ISO (install session)
 
-- Run installer: partition (disko), create LUKS with a **known temporary password**, install NixOS.
-- Optionally: **enroll Secure Boot keys into the BIOS** in this same session (so the firmware has our keys before we ever boot from disk). *Not yet implemented; see below.*
-- LUKS is in place with that temporary password (functional equivalent of "empty passphrase" for one-time use).
-- Copy the temporary password to `/boot/.luks-firstboot-pass` for use on first boot from disk.
-- Reboot; next boot should be from disk (efibootmgr BootNext).
+- Run installer: partition (disko), create LUKS with a **strong random key**, install NixOS.
+- Stage that key on the (unencrypted) ESP as `/boot/LUKSKEY.BIN` so the initrd can
+  read it on first boot. It is shown once as the **recovery passphrase** - write it down.
+- Select the **`firstboot` profile** as the boot default (`bootctl set-default`)
+  so the next boot uses the key-file crypttab, not the clean default profile.
+- Reboot; next boot is from disk.
 
-### 2) First boot from disk (2nd boot overall)
+### 2) First boot from disk (2nd boot overall) - UNATTENDED
 
-- User enters LUKS password (the temp password).
-- **Secure Boot:** If keys are not yet in the BIOS, create them and enroll (activation script + `secureboot-enroll` service). User should enable Secure Boot in BIOS if not already.
-- **TPM:**
-  - **If Secure Boot is disabled** → do **not** enroll TPM. Tell the user: "Enable Secure Boot in BIOS, then reboot."
-  - **If Secure Boot is enabled** → enroll TPM (PCR7) for LUKS using the password file, then remove the password file. Later boots auto-unlock via TPM.
+- The machine boots the **`firstboot` profile**: its initrd mounts the ESP
+  read-only and unlocks every LUKS volume with `/boot/LUKSKEY.BIN` - no prompt
+  (`modules/tpm-unlock.nix`).
+- **Secure Boot:** if keys are not yet in the firmware, create and enroll them
+  (activation script + `secureboot-enroll` service). Enable Secure Boot in the
+  firmware if it is not already on.
+- **TPM (`tpm-auto-enroll`):**
+  - **Secure Boot disabled** → do **not** bind the TPM; keep `LUKSKEY.BIN` and
+    the `firstboot` default. The machine still boots unattended via that key.
+    Tells the user to enable SB and reboot.
+  - **Secure Boot enabled** → bind the key to the TPM (PCR7), **wipe
+    `/boot/LUKSKEY.BIN`**, and **clear the `firstboot` boot-entry override** so
+    the next boot falls back to the clean default profile.
 
-So: LUKS has a temp password; SB keys are created and enrolled on first boot from disk; TPM is enrolled only when Secure Boot is already enabled.
+### 3) Every later boot - UNATTENDED
+
+- The default (clean) profile boots: no `LUKSKEY.BIN`, no key file in the
+  crypttab, so the initrd releases the key from the TPM (PCR7).
+- The passphrase keyslot (the recovery key from step 1) stays as the only manual fallback.
 
 ---
 
-## Current implementation
+## Two boot profiles (and why the steady state must be clean)
 
-| Step | Behaviour |
-|------|-----------|
-| **From ISO** | Install only. LUKS with `nixos-temp-password`. Password copied to `/boot/.luks-firstboot-pass`. SB keys are **not** enrolled from ISO (would require sbctl on ISO + creating keys on installed root + signing ESP + enroll). |
-| **1st boot from disk** | 1) User enters LUKS password. 2) Activation creates `/var/lib/sbctl/keys` if missing. 3) `secureboot-enroll` enrolls those keys into the BIOS. 4) `tpm-auto-enroll`: **if Secure Boot is disabled** → do not enroll TPM, tell user to enable SB and reboot; **if Secure Boot is enabled** → enroll TPM (PCR7), remove password file. |
+A `keyFile=` entry in the same crypttab line as `tpm2-device=auto` **breaks**
+systemd-cryptsetup's TPM2 unseal - it returns `Invalid argument` whenever a key
+file is configured, even after the file is deleted. So the key-file path can only
+ever be used *before* the TPM is bound; the steady state must be a clean,
+TPM-only crypttab. That is why `modules/tpm-unlock.nix` ships two profiles:
+
+- **Default profile (steady state):** clean crypttab, `tpm2-device=auto` only, no
+  key file. Unlocks via the TPM (PCR7).
+- **`firstboot` specialisation:** the default profile *plus* the ESP key file and
+  an initrd ESP mount, used only for the unattended boots before any TPM token
+  exists. The installer makes it the boot default; `tpm-auto-enroll` clears that
+  override after binding the TPM and wiping the key, so it is never used again.
+
+## Why a key file on the ESP (and not `boot.initrd.secrets`)
+
+`boot.initrd.secrets` bakes the key into the Nix store and the signed UKI, so it
+could never be truly "wiped on first boot", and lanzaboote is removing it. The
+ESP key file lives only on the ESP: deleting it genuinely removes the cleartext
+key. The filename is an uppercase 8.3 name so the initrd's vfat driver reads it
+from the short directory entry (FAT stores long/lowercase/dotted names only as a
+long-filename entry the initrd may not resolve).
 
 ---
 
-## Summary
+## Safety invariants (tested)
 
-- **LUKS:** Temporary password during install; same password in `/boot/.luks-firstboot-pass` for one-time TPM enrollment.
-- **Secure Boot:** Keys are created and enrolled on **first boot from disk** (not from ISO).
-- **TPM:** Enrolled only when Secure Boot is enabled; otherwise user is told to enable SB and reboot.
+- TPM is bound **only** when Secure Boot is enforcing - never on an untrusted
+  boot chain (`checks.secureboot-enroll`, `checks.tpm-enroll-guard`).
+- PCR7 binding survives kernel updates but rejects a tampered/disabled SB state
+  (`checks.secureboot`, `checks.secureboot-tamper`).
+- The full unattended lifecycle - ESP-key first boot → TPM bind + key wipe →
+  TPM-only boot - is exercised end to end (`checks.disk-encryption-lifecycle`).

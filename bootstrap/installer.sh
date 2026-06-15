@@ -12,7 +12,11 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-LUKS_PASSWORD="nixos-temp-password"
+# Strong random LUKS key. It is staged on the ESP as the first-boot key (the
+# initrd unlocks with it, unattended) and doubles as the lasting recovery
+# passphrase shown at the end. tpm-auto-enroll wipes the staged copy once the
+# TPM is bound, so the cleartext key stops existing on disk.
+LUKS_PASSWORD="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
 PASS_FILE="/tmp/luks-password"
 
 # Colors
@@ -215,19 +219,42 @@ download-buffer-size = 67108864"
   echo_info "Installing NixOS..."
   nixos-install --flake "$FLAKE_DIR#$host-$ARCH" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
   
-  # Copy password file for first-boot TPM enrollment
-  echo_info "Preparing first-boot TPM enrollment..."
-  cp "$PASS_FILE" /mnt/boot/.luks-firstboot-pass
-  chmod 600 /mnt/boot/.luks-firstboot-pass
-  
+  # Stage the first-boot key on the (unencrypted) ESP. The initrd reads it from
+  # there to unlock unattended; tpm-auto-enroll wipes it after binding the TPM.
+  # Uppercase 8.3 name so the initrd's vfat driver reads it via the short entry.
+  echo_info "Staging first-boot LUKS key on the ESP..."
+  install -Dm600 "$PASS_FILE" /mnt/boot/LUKSKEY.BIN
+
+  # Make the "firstboot" profile the boot default so the first boots unlock
+  # unattended via the ESP key (the default profile has a clean, TPM-only
+  # crypttab and no key file). tpm-auto-enroll clears this override after it
+  # binds the TPM and wipes the key, so the key-file profile never persists.
+  echo_info "Selecting the first-boot profile as the boot default..."
+  FIRSTBOOT_ENTRY=$(ls /mnt/boot/loader/entries/ 2>/dev/null \
+    | grep -- '-specialisation-firstboot.conf$' | sort -V | tail -1)
+  if [ -n "$FIRSTBOOT_ENTRY" ] && bootctl --esp-path=/mnt/boot set-default "$FIRSTBOOT_ENTRY" 2>/dev/null; then
+    echo_info "First boot will use the unattended key-file profile."
+  else
+    echo_warn "Could not preselect the first-boot profile (efivars read-only?)."
+    echo_warn "First boot may prompt once for the recovery passphrase below; TPM enrollment still proceeds."
+  fi
+
   echo ""
   echo_info "Installation complete!"
   echo ""
-  echo "On first boot from disk:"
-  echo "  1. Enter LUKS password: $LUKS_PASSWORD"
-  echo "  2. System will create and enroll Secure Boot keys into the BIOS"
-  echo "  3. Enable Secure Boot in VM/BIOS if not already enabled"
-  echo "  4. Reboot - on next boot, TPM (PCR7) will be enrolled and the password file removed"
+  echo "=============================================================="
+  echo "  RECOVERY PASSPHRASE (write it down, store it safely):"
+  echo "      $LUKS_PASSWORD"
+  echo "  This is the only way back in if the TPM or board is replaced."
+  echo "=============================================================="
+  echo ""
+  echo "First boot from disk is UNATTENDED - the initrd unlocks via the staged key."
+  echo "Then:"
+  echo "  1. The system creates and enrolls Secure Boot keys into the firmware."
+  echo "  2. Enable Secure Boot in the firmware if it is not already on."
+  echo "  3. Reboot - tpm-auto-enroll binds the TPM (PCR7), wipes the cleartext"
+  echo "     key, and switches the boot default to the clean TPM-only profile;"
+  echo "     every later boot auto-unlocks via the TPM, no password needed."
   echo ""
   # Set next boot to the installed system so we don't boot from the ISO again
   if command -v efibootmgr &>/dev/null; then

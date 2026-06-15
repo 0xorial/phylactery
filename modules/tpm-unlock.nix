@@ -1,19 +1,49 @@
-# Declarative TPM-based LUKS unlock with automatic enrollment
+# Declarative TPM-based LUKS unlock with unattended first boot + auto-enrollment.
+#
+# Two boot profiles, because `keyFile=` in a crypttab entry breaks
+# systemd-cryptsetup's TPM2 unseal (it returns "Invalid argument" whenever a key
+# file is configured alongside tpm2-device=auto, even after the file is deleted -
+# verified by isolation in test/secure-boot.nix). So the key-file profile can
+# only ever be used BEFORE the TPM is bound; the steady state must be clean.
+#
+#   * Default profile (steady state): a CLEAN crypttab - tpm2-device=auto only,
+#     no key file. The initrd releases the LUKS key from the TPM (PCR7).
+#   * `firstboot` specialisation: the default profile PLUS the ESP key file and an
+#     initrd ESP mount, so the very first boots unlock unattended before any TPM
+#     token exists. The installer selects this entry as the boot default.
+#
+# Boot story (no human ever types a password on a healthy machine):
+#   * Install drops the LUKS key as a plain file on the unencrypted ESP and makes
+#     the `firstboot` entry the boot default.
+#   * First boots: the firstboot initrd mounts the ESP read-only and unlocks with
+#     the key file - fully unattended.
+#   * Once Secure Boot is enforcing, tpm-auto-enroll binds the key to the TPM
+#     (PCR7), WIPES the key file, and clears the firstboot boot-entry override so
+#     the next boot uses the clean default profile and unlocks via the TPM.
+#   * The original passphrase keyslot is left intact as the recovery path.
+#
+# The key file lives only on the ESP (never in the Nix store or the signed UKI),
+# so deleting it genuinely removes the cleartext key - which boot.initrd.secrets
+# could not do (it bakes the key into the store/UKI; also unsupported by lanzaboote).
 { config, lib, pkgs, ... }:
 
 let
   cfg = config.tpm-unlock;
 
-  # The first-boot enrollment state machine, as a standalone (testable) tool.
+  # Where the initrd mounts the ESP to read the first-boot key, and the file's
+  # basename (the same file is at cfg.firstBootKeyFile once /boot is mounted).
+  keyMount = "/firstboot-key";
+  keyName = baseNameOf cfg.firstBootKeyFile;
+  initrdKeyFile = "${keyMount}/${keyName}";
+
+  # First-boot enrollment state machine, as a standalone (testable) tool.
   # Usage: tpm-auto-enroll NAME=DEVICE [NAME=DEVICE...]
-  #   env: PASS_FILE (default /boot/.luks-firstboot-pass), PCRS (default cfg.pcrs)
-  # It only binds the LUKS key to the TPM once Secure Boot is actually enforcing,
-  # so the key can never be released on an untrusted boot chain.
+  #   env: KEY_FILE (default cfg.firstBootKeyFile), PCRS (default cfg.pcrs)
   tpmAutoEnroll = pkgs.writeShellApplication {
     name = "tpm-auto-enroll";
     runtimeInputs = with pkgs; [ cryptsetup systemd coreutils ];
     text = ''
-      pass_file="''${PASS_FILE:-/boot/.luks-firstboot-pass}"
+      key_file="''${KEY_FILE:-''${PASS_FILE:-${cfg.firstBootKeyFile}}}"
       pcrs="''${PCRS:-${cfg.pcrs}}"
 
       # Read the canonical EFI SecureBoot variable directly (1 = enforcing).
@@ -23,49 +53,75 @@ let
         [ -e "$var" ] || return 1
         [ "$(od -An -tu1 -j4 "$var" 2>/dev/null | tr -d '[:space:]')" = "1" ]
       }
+      has_tpm2_token() { cryptsetup luksDump "$1" | grep -qi tpm2; }
 
       if [ "$#" -eq 0 ]; then
         echo "usage: tpm-auto-enroll NAME=DEVICE [NAME=DEVICE...]" >&2
         exit 2
       fi
-
-      if [ ! -f "$pass_file" ]; then
-        echo "No first-boot password file at $pass_file; nothing to enroll."
-        exit 0
-      fi
-
-      if [ ! -e /dev/tpm0 ]; then
+      if [ ! -e /dev/tpm0 ] && [ ! -e /dev/tpmrm0 ]; then
         echo "No TPM device found; skipping."
         exit 0
       fi
 
-      # Gate on Secure Boot: PCR7 only reflects a trusted boot chain once SB is
-      # enforcing. Binding the key with SB off would let it be released on an
-      # unprotected boot, defeating the point.
-      if ! secure_boot_enabled; then
-        echo "Secure Boot is disabled - keeping $pass_file and NOT enrolling the TPM."
-        echo "Enable Secure Boot in the firmware, then reboot to finish enrollment."
-        exit 0
-      fi
-
-      echo "Secure Boot is enabled - enrolling TPM (PCR $pcrs) for LUKS unlock..."
+      all_bound=1
       for pair in "$@"; do
         name="''${pair%%=*}"
         dev="''${pair#*=}"
-        if cryptsetup luksDump "$dev" | grep -q tpm2; then
-          echo "==> Re-enrolling TPM for $name ($dev)"
-          systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto \
-            --tpm2-pcrs="$pcrs" --unlock-key-file="$pass_file" "$dev"
-        else
-          echo "==> Enrolling TPM for $name ($dev)"
-          systemd-cryptenroll --tpm2-device=auto \
-            --tpm2-pcrs="$pcrs" --unlock-key-file="$pass_file" "$dev"
+
+        if has_tpm2_token "$dev"; then
+          continue   # already bound to the TPM
         fi
+
+        # Gate on Secure Boot: PCR7 only reflects a trusted boot chain once SB is
+        # enforcing. Binding with SB off would let the key be released on an
+        # untrusted boot, defeating the point - so keep the key file and wait.
+        if ! secure_boot_enabled; then
+          echo "Secure Boot is disabled - not enrolling $name yet (keeping $key_file)."
+          echo "Enable Secure Boot in the firmware, then reboot to finish enrollment."
+          all_bound=0
+          continue
+        fi
+
+        if [ ! -f "$key_file" ]; then
+          echo "No key file at $key_file - cannot enroll $name." >&2
+          all_bound=0
+          continue
+        fi
+
+        echo "==> Binding $name ($dev) to the TPM (PCR $pcrs)"
+        # --tpm2-pcrlock= (empty) disables systemd's automatic pcrlock policy:
+        # since v256 cryptenroll auto-binds to /var/lib/systemd/pcrlock.json if it
+        # exists, but that file is not in the initrd, so the volume would fail to
+        # unseal at boot (Invalid argument) even though PCR7 matches. We want a
+        # plain PCR7 binding, which survives kernel updates and needs no extra file.
+        systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= \
+          --tpm2-pcrs="$pcrs" --unlock-key-file="$key_file" "$dev"
       done
 
-      echo "TPM enrollment complete - removing $pass_file"
-      rm -f "$pass_file"
-      echo "System will auto-unlock on next boot."
+      # Once every device releases its key from the TPM, the cleartext first-boot
+      # key has done its job - wipe it from the (unencrypted) ESP. The passphrase
+      # keyslot stays as the recovery path.
+      if [ "$all_bound" = 1 ] && [ -f "$key_file" ]; then
+        echo "All devices bound to the TPM - removing cleartext key $key_file"
+        rm -f "$key_file"
+
+        # Leave the first-boot profile behind: clear the boot-entry override so the
+        # next boot uses the clean default profile (key file in the crypttab would
+        # otherwise break the TPM unseal). Prefer removing the override entirely so
+        # later nixos-rebuilds aren't pinned to a stale generation; fall back to
+        # pinning the newest clean (non-specialisation) entry if that is rejected.
+        if ! bootctl set-default "" 2>/dev/null; then
+          # Glob (not ls|grep) the generation entries, drop specialisations, and
+          # version-sort to pick the newest clean profile.
+          base="$(printf '%s\n' /boot/loader/entries/nixos-generation-*.conf \
+            | grep -v -- '-specialisation-' | sort -V | tail -n1)"
+          base="''${base##*/}"
+          case "$base" in
+            nixos-generation-[0-9]*.conf) bootctl set-default "$base" 2>/dev/null || true ;;
+          esac
+        fi
+      fi
     '';
   };
 
@@ -93,6 +149,22 @@ in
       '';
       example = "7+11";
     };
+
+    firstBootKeyFile = lib.mkOption {
+      type = lib.types.str;
+      default = "/boot/LUKSKEY.BIN";
+      description = ''
+        Path on the (unencrypted) FAT ESP where the installer leaves the LUKS key.
+        The initrd mounts the ESP and uses it to unlock unattended from the very
+        first boot; tpm-auto-enroll wipes it once the TPM is bound, so the
+        cleartext key stops existing on disk. It never enters the Nix store or
+        the signed UKI (unlike boot.initrd.secrets).
+
+        Must be an all-UPPERCASE 8.3 name: the initrd's vfat driver reads only the
+        short directory entry, and FAT stores anything else (lowercase / long /
+        dot-prefixed) solely as a long-filename entry the initrd may not resolve.
+      '';
+    };
   };
 
   config = lib.mkMerge [
@@ -101,20 +173,45 @@ in
     { environment.systemPackages = [ tpmAutoEnroll ]; }
 
     (lib.mkIf (cfg.devices != {}) {
-      # systemd initrd for TPM unlock (enableTpm2 required so initrd can use TPM to unlock)
+      # Steady state (the default boot entry): a CLEAN crypttab. The initrd
+      # releases the LUKS key from the TPM (PCR7). NO key file here - a key file
+      # in the crypttab breaks systemd-cryptsetup's TPM2 unseal.
       boot.initrd = {
         systemd = {
           enable = true;
           tpm2.enable = true;
         };
         availableKernelModules = [ "tpm_tis" "tpm_crb" ];
-
         luks.devices = lib.mapAttrs (name: device: {
-          device = device;
-          # TPM unlock - systemd will prompt for password if TPM fails
-          crypttabExtraOpts = [ "tpm2-device=auto" "token-timeout=10" ];
+          inherit device;
+          crypttabExtraOpts = [ "tpm2-device=auto" ];
           allowDiscards = true;
         }) cfg.devices;
+      };
+
+      # First-boot profile: the steady-state config PLUS the ESP key file and an
+      # initrd ESP mount, used for the unattended boots before the TPM is bound.
+      # The installer makes this the default boot entry; tpm-auto-enroll clears
+      # that override after binding the TPM and wiping the key.
+      specialisation.firstboot.configuration = {
+        boot.initrd = {
+          # Mount the ESP read-only so the key file is readable in the initrd;
+          # systemd-cryptsetup orders itself after it via RequiresMountsFor=.
+          systemd.mounts = [{
+            where = keyMount;
+            what = config.fileSystems."/boot".device;
+            type = "vfat";
+            options = "ro";
+          }];
+          # vfat + nls to mount the FAT ESP in the initrd (tpm_* inherited).
+          availableKernelModules = [ "vfat" "nls_cp437" "nls_iso8859-1" ];
+          # Add only the key file to each device (device/opts inherited). After
+          # the TPM is bound this profile is abandoned, so the key file in the
+          # crypttab never poisons a steady-state TPM unseal.
+          luks.devices = lib.mapAttrs (name: _device: {
+            keyFile = initrdKeyFile;
+          }) cfg.devices;
+        };
       };
 
       # TPM2 support
@@ -147,6 +244,7 @@ in
                 ${systemd}/bin/systemd-cryptenroll \
                   --wipe-slot=tpm2 \
                   --tpm2-device=auto \
+                  --tpm2-pcrlock= \
                   --tpm2-pcrs=${cfg.pcrs} \
                   ${device}
               else
@@ -156,6 +254,7 @@ in
               echo "==> Enrolling TPM key for ${name} (${device})"
               ${systemd}/bin/systemd-cryptenroll \
                 --tpm2-device=auto \
+                --tpm2-pcrlock= \
                 --tpm2-pcrs=${cfg.pcrs} \
                 ${device}
             fi
@@ -165,17 +264,17 @@ in
         '')
       ];
 
-      # Auto-enroll TPM on first boot once Secure Boot is enabled; keeps the
-      # first-boot password file until then (see tpm-auto-enroll above).
+      # Auto-enroll the TPM once Secure Boot is enforcing; until then the system
+      # still boots unattended via the ESP key file (see boot.initrd above).
       systemd.services.tpm-auto-enroll = {
-        description = "Auto-enroll TPM keys for LUKS";
+        description = "Bind LUKS keys to the TPM and retire the first-boot key";
         wantedBy = [ "multi-user.target" ];
         after = [ "local-fs.target" ];
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;
         };
-        environment.PASS_FILE = "/boot/.luks-firstboot-pass";
+        environment.KEY_FILE = cfg.firstBootKeyFile;
         script = "${tpmAutoEnroll}/bin/tpm-auto-enroll ${deviceArgs}";
       };
     })
