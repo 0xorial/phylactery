@@ -13,7 +13,7 @@ set -euo pipefail
 vm="${LIMA_VM:-mynixos}"
 arch="${E2E_ARCH:-aarch64-linux}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-out="${1:-$HOME/Downloads/nixos-installer.iso}"
+out="${1:-./result.iso}"
 dest="/tmp/nix-terra-luna"
 
 echo "==> Syncing $repo -> $vm:$dest"
