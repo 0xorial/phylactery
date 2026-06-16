@@ -432,12 +432,16 @@ def main() -> int:
         # ---- Phase 2: first disk boot, unattended unlock via the ESP key ---- #
         log("waiting for unattended first boot (must NOT prompt for a passphrase)")
         i = child.expect(
-            [r"login:", r"(?i)enter passphrase", r"(?i)passphrase for"],
+            [r"login:", r"(?i)enter passphrase", r"(?i)passphrase for",
+             r"(?i)emergency mode", r"(?i)root account is locked"],
             timeout=420,
         )
-        if i != 0:
+        if i in (1, 2):
             raise RuntimeError("first boot prompted for a passphrase "
                                "-> firstboot profile was not selected")
+        if i in (3, 4):
+            raise RuntimeError("first boot dropped to EMERGENCY mode (no sshd) "
+                               "-> a required mount/unlock failed; check the serial log")
         log("reached login prompt with no passphrase prompt -> ESP-key unlock OK")
         wait_installed_ssh()
         # The pool import is the exact thing that broke terra: disko creates it
@@ -446,6 +450,12 @@ def main() -> int:
         r = ssh_installed(
             "findmnt -no SOURCE / ; test -e /boot/LUKSKEY.BIN && echo KEY_PRESENT ; "
             "zpool list -Ho name,health || echo NO_POOLS ; "
+            # The ZFS datasets must actually be MOUNTED, not just imported: a
+            # disko/zfs-mount vs systemd .mount race left tank imported but /data
+            # unmounted -> local-fs.target failed -> emergency. Print each target
+            # mount so a regression is obvious and asserted below.
+            "for m in /data /data/docker; do findmnt -no TARGET \"$m\" "
+            "|| echo \"UNMOUNTED:$m\"; done ; "
             "ls /var/lib/sbctl/keys >/dev/null 2>&1 && echo SBKEYS_CREATED ; "
             "systemctl is-active secureboot-enroll || true ; "
             "journalctl -u secureboot-enroll --no-pager | tail -5"
@@ -456,6 +466,10 @@ def main() -> int:
         if not any(p and p[1] == "ONLINE" for p in pools):
             raise RuntimeError("phase2: no ZFS pool imported ONLINE "
                                "-> installer did not export the pool (emergency-mode bug)")
+        if TWO_DISKS and "UNMOUNTED:" in r:
+            raise RuntimeError("phase2: a ZFS dataset imported but did not MOUNT "
+                               "-> disko/zfs-mount vs systemd .mount race (use "
+                               "mountpoint=legacy)")
 
         if STOP_AFTER == "firstboot":
             return 0

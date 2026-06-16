@@ -92,6 +92,11 @@ in
           compression = "zstd";
           acltype = "posixacl";
           xattr = "sa";
+          # legacy => ZFS does NOT auto-mount this; the systemd .mount unit that
+          # disko generates from `mountpoint` owns it. Without this, both
+          # zfs-mount.service and data.mount race to mount tank at /data; the
+          # loser fails, local-fs.target fails, and the box drops to emergency.
+          mountpoint = "legacy";
         };
         mountpoint = "/data";
         
@@ -99,6 +104,8 @@ in
           docker = {
             type = "zfs_fs";
             mountpoint = "/data/docker";
+            # Same reason as the pool root: mount via systemd only, no race.
+            options.mountpoint = "legacy";
           };
         };
       };
