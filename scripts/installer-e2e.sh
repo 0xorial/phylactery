@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Host-side launcher for the REAL installer end-to-end test.
+#
+#   ./scripts/installer-e2e.sh                 # full lifecycle
+#   E2E_STOP_AFTER=install ./scripts/installer-e2e.sh   # stop after nixos-install
+#
+# Syncs the working tree into the Lima VM (where qemu/kvm + swtpm live) and runs
+# scripts/installer_e2e.py there: it boots the real installer ISO in QEMU with
+# SB-capable firmware + an emulated TPM, drives the interactive installer over
+# the serial console, and watches the unattended boot lifecycle.
+#
+# Stop points (E2E_STOP_AFTER): install | firstboot | sb-enroll | tpm-bind.
+set -euo pipefail
+
+vm="${LIMA_VM:-mynixos}"
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+dest="/tmp/nix-terra-luna"
+stop="${E2E_STOP_AFTER:-}"
+host="${E2E_HOST:-luna}"
+
+sh() { limactl shell --workdir /tmp "$vm" -- bash -lc "$1"; }
+
+echo "==> Syncing $repo -> $vm:$dest"
+COPYFILE_DISABLE=1 tar --no-xattrs --no-fflags --no-mac-metadata -czf - -C "$repo" \
+  --exclude=.git --exclude=result --exclude='result.iso' \
+  --exclude=.qemu-state --exclude=.e2e-state --exclude=test/.vm . \
+| sh "rm -rf '$dest' && mkdir -p '$dest' && tar --warning=no-unknown-keyword -xzf - -C '$dest'"
+
+echo "==> Running installer e2e in $vm (host=$host stop_after=${stop:-<full>})"
+sh "cd '$dest' \
+  && ovmf=\$(nix --extra-experimental-features 'nix-command flakes' build nixpkgs#OVMFFull.fd --no-link --print-out-paths) \
+  && E2E_OVMF=\"\$ovmf\" E2E_STOP_AFTER='$stop' E2E_HOST='$host' \
+     nix-shell -p qemu swtpm sshpass openssh 'python3.withPackages(ps:[ps.pexpect])' \
+     --run 'python3 scripts/installer_e2e.py'"

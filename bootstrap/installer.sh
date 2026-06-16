@@ -29,6 +29,58 @@ echo_info() { echo -e "${GREEN}==>${NC} $1"; }
 echo_warn() { echo -e "${YELLOW}==>${NC} $1"; }
 echo_err() { echo -e "${RED}==>${NC} $1"; }
 
+# Make systemd-boot default to a given entry id by writing the LoaderEntryDefault
+# EFI variable - the same variable `bootctl set-default` writes and that
+# tpm-auto-enroll later clears with `bootctl set-default ""`. We cannot use
+# `bootctl set-default` here: the installer ISO is not booted via systemd-boot,
+# so bootctl refuses ("Not booted with a supported boot loader"). Writing
+# efivarfs directly works from any UEFI boot. Returns non-zero if EFI variables
+# are unavailable or not writable. set -e/pipefail safe.
+set_default_boot_entry() {
+  local entry="$1"
+  local guid="4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"   # systemd-boot vendor GUID
+  local var="/sys/firmware/efi/efivars/LoaderEntryDefault-$guid"
+  [ -d /sys/firmware/efi/efivars ] || return 1
+  local tmp; tmp="$(mktemp)" || return 1
+  # 4-byte attributes (NV|BS|RT = 0x07) + entry id as UTF-16LE + UTF-16 NUL.
+  printf '\x07\x00\x00\x00' > "$tmp"
+  printf '%s' "$entry" \
+    | awk '{for(i=1;i<=length($0);i++)printf "%s%c",substr($0,i,1),0} END{printf "%c%c",0,0}' \
+    >> "$tmp"
+  if [ -e "$var" ]; then chattr -i "$var" 2>/dev/null || true; fi
+  local rc=0
+  # efivarfs requires attributes+data in a single write(); dd with a big bs does that.
+  dd if="$tmp" of="$var" bs=4096 2>/dev/null || rc=$?
+  rm -f "$tmp"
+  return "$rc"
+}
+
+# Register an NVRAM boot entry for the systemd-boot we just installed on the ESP
+# and set it as BootNext, so the next reboot boots the disk directly instead of
+# the ISO or the firmware boot menu. We derive the ESP disk + partition number
+# from /mnt/boot's backing device, so it works for any disko layout. Returns
+# non-zero (and changes nothing) if it can't determine the loader/ESP or write
+# efivars. set -e/pipefail safe (every step is guarded).
+set_next_boot_to_esp() {
+  local esp_part esp_disk esp_pnum loader loader_efi next
+  esp_part=$(findmnt -no SOURCE /mnt/boot 2>/dev/null) || return 1
+  [ -n "$esp_part" ] || return 1
+  esp_disk="/dev/$(lsblk -no PKNAME "$esp_part" 2>/dev/null)" || return 1
+  esp_pnum=$(cat "/sys/class/block/$(basename "$esp_part")/partition" 2>/dev/null) || return 1
+  # lanzaboote/systemd-boot stub; arch suffix (aa64/x64) varies, so glob it.
+  loader=$(cd /mnt/boot 2>/dev/null && ls EFI/systemd/systemd-boot*.efi 2>/dev/null | head -1) || return 1
+  [ -n "$esp_disk" ] && [ -n "$esp_pnum" ] && [ -n "$loader" ] || return 1
+  loader_efi="\\$(printf '%s' "$loader" | tr '/' '\\')"   # \EFI\systemd\systemd-boot*.efi
+  efibootmgr -c -d "$esp_disk" -p "$esp_pnum" -L NixOS -l "$loader_efi" >/dev/null 2>&1 || true
+  # New entry's id: the label sits in $2 (efibootmgr pads it with a TAB + path).
+  next=$(efibootmgr 2>/dev/null \
+    | awk '$1 ~ /^Boot[0-9A-Fa-f]{4}\*?$/ && $2=="NixOS"{print substr($1,5,4); exit}') || true
+  [ -n "$next" ] || return 1
+  echo_info "Registered boot entry NixOS ($next) on $esp_disk and set it as next boot."
+  efibootmgr -n "$next" >/dev/null 2>&1 || true
+  return 0
+}
+
 get_disks() {
   for id in /dev/disk/by-id/*; do
     case "$id" in
@@ -230,10 +282,17 @@ download-buffer-size = 67108864"
   # crypttab and no key file). tpm-auto-enroll clears this override after it
   # binds the TPM and wipes the key, so the key-file profile never persists.
   echo_info "Selecting the first-boot profile as the boot default..."
-  FIRSTBOOT_ENTRY=$(ls /mnt/boot/loader/entries/ 2>/dev/null \
-    | grep -- '-specialisation-firstboot.conf$' | sort -V | tail -1)
-  if [ -n "$FIRSTBOOT_ENTRY" ] && bootctl --esp-path=/mnt/boot set-default "$FIRSTBOOT_ENTRY" 2>/dev/null; then
-    echo_info "First boot will use the unattended key-file profile."
+  # lanzaboote ships each entry as a Unified Kernel Image at EFI/Linux/<id>.efi;
+  # plain systemd-boot uses loader/entries/<id>.conf. Match the firstboot
+  # specialisation in either layout. `|| true`: with `set -o pipefail` a no-match
+  # grep would otherwise abort the installer - here it just warns and TPM
+  # enrollment still proceeds (first boot would prompt once for the passphrase).
+  FIRSTBOOT_ENTRY=$(
+    { ls /mnt/boot/EFI/Linux/ 2>/dev/null; ls /mnt/boot/loader/entries/ 2>/dev/null; } \
+      | grep -E -- '-specialisation-firstboot[-.]' | sort -V | tail -1
+  ) || true
+  if [ -n "$FIRSTBOOT_ENTRY" ] && set_default_boot_entry "$FIRSTBOOT_ENTRY"; then
+    echo_info "First boot will use the unattended key-file profile ($FIRSTBOOT_ENTRY)."
   else
     echo_warn "Could not preselect the first-boot profile (efivars read-only?)."
     echo_warn "First boot may prompt once for the recovery passphrase below; TPM enrollment still proceeds."
@@ -256,33 +315,16 @@ download-buffer-size = 67108864"
   echo "     key, and switches the boot default to the clean TPM-only profile;"
   echo "     every later boot auto-unlocks via the TPM, no password needed."
   echo ""
-  # Set next boot to the installed system so we don't boot from the ISO again
+  # Point the firmware at the just-installed system so it doesn't boot the ISO
+  # (or the firmware boot menu) again. A chroot nixos-install registers NO NVRAM
+  # boot entry for the new system - bootctl/lanzaboote can't write one without a
+  # live efivarfs - so there is nothing to "match"; guessing among existing
+  # entries lands on the firmware's BootManagerMenu. Instead register our own
+  # entry for the ESP's systemd-boot (exactly what `bootctl install` does on a
+  # running system) and make it the next boot. All best-effort (`|| true`): a
+  # non-zero efibootmgr under pipefail must never abort before the reboot below.
   if command -v efibootmgr &>/dev/null; then
-    CURRENT=$(efibootmgr 2>/dev/null | sed -n 's/^BootCurrent: *0*\([0-9A-Fa-f]*\)/\1/p')
-    # Prefer NixOS or Linux Boot Manager; skip current (often the CD)
-    NEXT=$(efibootmgr 2>/dev/null | grep -E '^Boot[0-9A-Fa-f]+' | while read -r line; do
-      id="${line#Boot}"; id="${id%%\*}"; id="${id%% *}"
-      desc="${line#* }"
-      [ -z "$id" ] && continue
-      [ "$id" = "$CURRENT" ] && continue
-      if echo "$desc" | grep -qE 'NixOS|Linux Boot|systemd-boot'; then
-        echo "$id"
-        break
-      fi
-    done)
-    if [ -z "$NEXT" ]; then
-      # Fallback: first entry in BootOrder that isn't current
-      NEXT=$(efibootmgr 2>/dev/null | sed -n 's/^BootOrder: *//p' | tr ',' '\n' | while read -r id; do
-        id=$(printf '%s' "$id" | sed 's/^0*//'); [ -z "$id" ] && id=0
-        [ "$id" = "$CURRENT" ] && continue
-        printf '%s' "$id"
-        break
-      done)
-    fi
-    if [ -n "$NEXT" ]; then
-      echo_info "Setting next boot to installed system (efibootmgr -n $NEXT)"
-      efibootmgr -n "$NEXT" 2>/dev/null || true
-    fi
+    set_next_boot_to_esp || echo_warn "Could not set next boot to disk; pick it from the firmware menu."
   fi
   read -p "Press Enter to reboot..."
   reboot

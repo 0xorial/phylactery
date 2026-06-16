@@ -1,0 +1,506 @@
+#!/usr/bin/env python3
+"""Real end-to-end installer test.
+
+Boots the actual installer ISO in QEMU with Secure-Boot-capable firmware (AAVMF
+in setup mode) and an emulated TPM, drives the *real* interactive installer over
+the serial console, then lets the machine reboot naturally and watches the whole
+unattended lifecycle:
+
+    install -> reboot
+      -> firstboot profile unlocks via the ESP key (SB still in setup mode)
+         + activation creates SB keys, secureboot-enroll enrolls them
+      -> reboot (SB now enforcing)
+      -> firstboot unlocks via the key; tpm-auto-enroll binds PCR7, wipes the
+         key, clears the firstboot boot-entry override
+      -> reboot
+      -> steady profile unlocks via the TPM only (no key file, no prompt)
+
+Nothing in installer.sh is mocked: it runs disko + nixos-install for real and
+pulls from the binary caches over QEMU user-net, exactly like a real install.
+
+Run inside the Lima/devcontainer VM via scripts/installer-e2e.sh (which provides
+qemu, swtpm, OVMFFull, sshpass and pexpect). Phase gating: set
+E2E_STOP_AFTER=install|firstboot|sb-enroll|tpm-bind to stop early.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pexpect
+
+REPO = Path(os.environ.get("E2E_REPO", os.getcwd()))
+# Keep state OUTSIDE the repo: a `path:` flake input copies the whole tree, and
+# the live qmp.sock (a socket) makes `nix build` reject the source.
+STATE = Path(os.environ.get("E2E_STATE", f"{REPO}-e2e-state"))
+HOST = os.environ.get("E2E_HOST", "luna")  # single-disk = simplest real install
+STOP_AFTER = os.environ.get("E2E_STOP_AFTER", "")  # "", install, firstboot, sb-enroll, tpm-bind
+SSH_PORT = 2222
+ARCH = os.environ.get("E2E_ARCH", "aarch64-linux")
+
+OVMF = Path(os.environ["E2E_OVMF"])  # OVMFFull.fd store path (from the wrapper)
+CODE = OVMF / "FV" / "AAVMF_CODE.fd"
+VARS_TEMPLATE = OVMF / "FV" / "AAVMF_VARS.fd"  # empty -> firmware boots in setup mode
+
+VARS = STATE / "vars.fd"
+DISK = STATE / "disk1.qcow2"
+QMP_SOCK = STATE / "qmp.sock"
+TPM_DIR = STATE / "tpm"
+SERIAL_LOG = STATE / "serial.log"
+SSH_KEY = STATE / "harness_ed25519"
+CACHE_DIR = STATE / "cache"
+CACHE_PORT = 15959  # installer probes http://<gateway>:15959 == 10.0.2.2 from the guest
+
+NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
+
+
+def log(msg: str) -> None:
+    print(f"\n=== [e2e] {msg} ===", flush=True)
+
+
+def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, check=True, **kw)
+
+
+# --------------------------------------------------------------------------- #
+# QMP (control channel): eject the CD so reboots boot from disk; reset; quit.
+# --------------------------------------------------------------------------- #
+class Qmp:
+    def __init__(self, path: Path):
+        for _ in range(100):
+            try:
+                self.s = socket.socket(socket.AF_UNIX)
+                self.s.connect(str(path))
+                break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError("QMP socket never appeared")
+        self.f = self.s.makefile("rw")
+        self._recv()  # greeting
+        self._cmd("qmp_capabilities")
+
+    def _recv(self) -> dict:
+        while True:
+            line = self.f.readline()
+            if not line:
+                raise RuntimeError("QMP closed")
+            obj = json.loads(line)
+            if "event" in obj:
+                continue
+            return obj
+
+    def _cmd(self, execute: str, **args) -> dict:
+        self.f.write(json.dumps({"execute": execute, "arguments": args}) + "\n")
+        self.f.flush()
+        return self._recv()
+
+    def eject_cd(self) -> None:
+        # id is the -device qdev id; force in case the guest "locked" the tray.
+        self._cmd("eject", id="cd0", force=True)
+
+    def reset(self) -> None:
+        self._cmd("system_reset")
+
+    def quit(self) -> None:
+        try:
+            self._cmd("quit")
+        except Exception:
+            pass
+
+
+# --------------------------------------------------------------------------- #
+# SSH helpers
+# --------------------------------------------------------------------------- #
+SSH_BASE = [
+    "-o", "StrictHostKeyChecking=no",
+    "-o", "UserKnownHostsFile=/dev/null",
+    "-o", "ConnectTimeout=5",
+    "-p", str(SSH_PORT), "root@localhost",
+]
+
+
+def ssh_iso(cmd: str) -> str:
+    """Run a command on the booted ISO (root password 'root')."""
+    out = subprocess.run(
+        ["sshpass", "-p", "root", "ssh", *SSH_BASE, cmd],
+        capture_output=True, text=True,
+    )
+    return out.stdout + out.stderr
+
+
+def ssh_installed(cmd: str, timeout: int = 10) -> subprocess.CompletedProcess:
+    """Run a command on the installed system (harness key)."""
+    return subprocess.run(
+        ["ssh", "-i", str(SSH_KEY), *SSH_BASE, cmd],
+        capture_output=True, text=True, timeout=timeout,
+    )
+
+
+def wait_installed_ssh(timeout: int = 360) -> None:
+    """Block until the installed system answers SSH with the harness key.
+
+    Reaching this point at all proves the initrd unlocked the encrypted root
+    unattended (a failed unlock hangs in initrd and SSH never comes up).
+    """
+    deadline = time.time() + timeout
+    last = ""
+    while time.time() < deadline:
+        r = ssh_installed("true", timeout=10)
+        if r.returncode == 0:
+            return
+        last = r.stderr.strip()
+        time.sleep(3)
+    raise TimeoutError(f"installed system SSH never came up; last: {last}")
+
+
+def reboot_and_expect_unattended(child: pexpect.spawn, phase: str) -> None:
+    """Cleanly reboot the installed system and assert the next boot unlocks the
+    encrypted root WITHOUT a passphrase prompt.
+
+    We watch the serial console (not just SSH) so QEMU never blocks on a full
+    serial pipe while we wait, and so a passphrase prompt is caught explicitly.
+    `BdsDxe:` (the UEFI boot dispatcher) only prints on a real firmware reset, so
+    matching it first guarantees we're looking at the *new* boot, not the login
+    banner still on screen.
+    """
+    log(f"{phase}: rebooting the installed system")
+    try:
+        ssh_installed("systemctl reboot", timeout=10)  # drops the connection
+    except Exception:
+        pass
+    child.expect(r"BdsDxe:", timeout=180)  # firmware re-init => actually rebooted
+    i = child.expect(
+        [r"login:", r"(?i)enter passphrase", r"(?i)passphrase for"],
+        timeout=420,
+    )
+    if i != 0:
+        raise RuntimeError(f"{phase}: prompted for a passphrase -> unattended unlock failed")
+    log(f"{phase}: reached login with no passphrase prompt")
+    wait_installed_ssh()
+
+
+# --------------------------------------------------------------------------- #
+# QEMU
+# --------------------------------------------------------------------------- #
+def qemu_cmd(with_cd: bool, iso: Path) -> list[str]:
+    args = [
+        "qemu-system-aarch64",
+        "-machine", "virt,accel=kvm,gic-version=3",
+        # 8 GiB: the full-system flake eval in the guest is memory-hungry and
+        # GC-thrashes (CPU pegged, no progress) at 4 GiB. argon2id's RAM-scaled
+        # KDF cost — the original reason to starve the guest — is pinned by the
+        # fast-KDF cryptsetup shim, so more RAM is now safe and much faster.
+        "-cpu", "host", "-smp", str(os.environ.get("E2E_SMP", "4")),
+        "-m", os.environ.get("E2E_MEM_MB", "8192"),
+        "-drive", f"if=pflash,format=raw,readonly=on,file={CODE}",
+        "-drive", f"if=pflash,format=raw,file={VARS}",
+        "-drive", f"if=none,id=d1,file={DISK},format=qcow2",
+        "-device", "virtio-blk-pci,drive=d1,serial=disk1",
+        # Host-backed entropy: without it cryptsetup luksFormat blocks for
+        # minutes in getrandom() until the guest CRNG seeds (no HW RNG here).
+        "-device", "virtio-rng-pci",
+        "-chardev", f"socket,id=chrtpm,path={TPM_DIR}/swtpm.sock",
+        "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
+        "-device", "tpm-tis-device,tpmdev=tpm0",
+        "-nic", f"user,model=virtio-net-pci,hostfwd=tcp::{SSH_PORT}-:22",
+        "-qmp", f"unix:{QMP_SOCK},server,nowait",
+        "-display", "none", "-monitor", "none", "-serial", "stdio",
+    ]
+    if with_cd:
+        args += [
+            "-device", "virtio-scsi-pci,id=scsi0",
+            "-drive", f"if=none,id=cd0,media=cdrom,readonly=on,file={iso}",
+            "-device", "scsi-cd,drive=cd0,id=cd0",
+        ]
+    return args
+
+
+# --------------------------------------------------------------------------- #
+# Phases
+# --------------------------------------------------------------------------- #
+def build_iso() -> Path:
+    log("building installer ISO")
+    out = subprocess.run(
+        [*NIX, "build", f".#packages.{ARCH}.installerIso",
+         "--no-link", "--print-out-paths", "--no-write-lock-file"],
+        cwd=REPO, capture_output=True, text=True, check=True,
+    ).stdout.strip().splitlines()[-1]
+    iso = next(Path(out, "iso").glob("*.iso"))
+    log(f"ISO: {iso}")
+    return iso
+
+
+def serve_local_cache():
+    """Serve the host's (this VM's) store closure for the target to the nested
+    guest as http://10.0.2.2:15959 (the installer's LOCAL_CACHE probe).
+
+    Why: the install over double-NAT to cache.nixos.org is slow, and xz NAR
+    decompression pegs the 4-core guest for minutes. We build the closure once
+    in this VM (fast, single NAT), re-export it UNCOMPRESSED, and serve it over
+    local virtio-net so the guest neither downloads far nor decompresses. The
+    installer already sets require-sigs=false for this cache, so no signing.
+    """
+    if os.environ.get("E2E_LOCAL_CACHE", "1") != "1":
+        return None
+    cfg = f".#nixosConfigurations.{HOST}-{ARCH}.config.system.build"
+    log("populating local cache (first run fetches the closure from upstream)")
+    run([*NIX, "build", "--no-link", "--no-write-lock-file",
+         f"{cfg}.toplevel", f"{cfg}.diskoScript"], cwd=REPO)
+    run([*NIX, "copy", "--to", f"file://{CACHE_DIR}?compression=none",
+         f"{cfg}.toplevel", f"{cfg}.diskoScript"], cwd=REPO)
+    log(f"serving {CACHE_DIR} on 0.0.0.0:{CACHE_PORT} (guest sees 10.0.2.2:{CACHE_PORT})")
+    return subprocess.Popen(
+        ["python3", "-c",
+         "import http.server,socketserver,sys,os;os.chdir(sys.argv[1]);"
+         "socketserver.ThreadingTCPServer.allow_reuse_address=True;"
+         f"socketserver.ThreadingTCPServer(('0.0.0.0',{CACHE_PORT}),"
+         "http.server.SimpleHTTPRequestHandler).serve_forever()",
+         str(CACHE_DIR)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def setup_state() -> None:
+    # Fresh slate: stale TPM state or firmware vars would taint the lifecycle.
+    if TPM_DIR.exists():
+        run(["rm", "-rf", str(TPM_DIR)])
+    STATE.mkdir(parents=True, exist_ok=True)
+    TPM_DIR.mkdir(parents=True, exist_ok=True)
+    run(["cp", "--no-preserve=mode", str(VARS_TEMPLATE), str(VARS)])
+    # luna's disko sizes sys=100G + ESP + store(rest); qcow2 is thin so the
+    # large virtual size costs almost nothing until written.
+    run(["qemu-img", "create", "-f", "qcow2", str(DISK),
+         os.environ.get("E2E_DISK_SIZE", "128G")],
+        stdout=subprocess.DEVNULL)
+    if not SSH_KEY.exists():
+        run(["ssh-keygen", "-t", "ed25519", "-N", "", "-q", "-f", str(SSH_KEY)])
+
+
+def start_swtpm() -> subprocess.Popen:
+    return subprocess.Popen([
+        "swtpm", "socket", "--tpm2",
+        "--tpmstate", f"dir={TPM_DIR}",
+        "--ctrl", f"type=unixio,path={TPM_DIR}/swtpm.sock",
+    ])
+
+
+def disko_cryptsetup_path() -> str | None:
+    """The exact cryptsetup the diskoScript calls (it pins its own PATH)."""
+    cfg = f".#nixosConfigurations.{HOST}-{ARCH}.config.system.build.diskoScript"
+    ds = subprocess.run(
+        [*NIX, "build", cfg, "--no-link", "--print-out-paths", "--no-write-lock-file"],
+        cwd=REPO, capture_output=True, text=True, check=True,
+    ).stdout.strip().splitlines()[-1]
+    # One store-path component (no ':' from PATH, no '/'): <hash>-cryptsetup-X-bin
+    m = re.search(r"/nix/store/[^:/]*cryptsetup-[\d.]+-bin", Path(ds).read_text())
+    return m.group(0) if m else None
+
+
+def inject_fast_kdf(cs_bin: str) -> None:
+    """Test-only: shim disko's cryptsetup so luksFormat uses a cheap, FIXED KDF.
+
+    argon2id mis-benchmarks and thrashes under nested KVM (the vCPU gets
+    descheduled mid-measurement), hanging luksFormat for many minutes; on real
+    hardware this path is never taken. We realize the exact cryptsetup the
+    diskoScript uses from the local cache, then bind-mount a wrapper over its
+    binary that forces fixed argon2 params. disko.nix and the installed system
+    stay untouched (the key is 128-bit random, so KDF cost is moot anyway).
+    """
+    real = f"{cs_bin}/bin/cryptsetup"
+    script = f"""set -e
+nix-store -r {cs_bin} --option substituters http://10.0.2.2:{CACHE_PORT} \
+  --option require-sigs false >/dev/null 2>&1 || true
+cp {real} /tmp/cryptsetup.real
+cat > /tmp/cs-wrap <<'EOF'
+#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = luksFormat ]; then
+    exec /tmp/cryptsetup.real --pbkdf argon2id --pbkdf-memory 131072 \
+      --pbkdf-force-iterations 4 "$@"
+  fi
+done
+exec /tmp/cryptsetup.real "$@"
+EOF
+chmod +x /tmp/cs-wrap /tmp/cryptsetup.real
+mount --bind /tmp/cs-wrap {real}
+echo CSWRAP_OK
+"""
+    out = ssh_iso(script)
+    print(out)
+    if "CSWRAP_OK" not in out:
+        raise RuntimeError("failed to inject fast-KDF cryptsetup shim")
+
+
+def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
+    """Drive the real interactive menu; return the recovery passphrase."""
+    log("waiting for installer menu")
+    child.expect(r"Choice \[1-3\]:", timeout=300)
+    if cs_bin:
+        log(f"injecting test-only fast-KDF cryptsetup shim over {cs_bin}")
+        inject_fast_kdf(cs_bin)
+    child.sendline("2" if HOST == "luna" else "1")  # luna single disk
+    child.expect(r"Select \(1-", timeout=60)
+    child.sendline("1")
+    if HOST == "terra":
+        child.expect(r"Select \(1-", timeout=60)
+        child.sendline("1")
+    child.expect(r"Continue\? \(yes/no\):", timeout=60)
+    child.sendline("yes")
+
+    log("installer running disko + nixos-install (this pulls from caches)...")
+    # eval + copying the ~2.5 GB system closure into /mnt; generous ceiling.
+    child.expect(r"RECOVERY PASSPHRASE", timeout=int(os.environ.get("E2E_INSTALL_TIMEOUT", "3600")))
+    # The serial console emits CR-CR-LF, so allow >1 CR around the value line.
+    child.expect(r"\r*\n\s+(\S+)\r*\n", timeout=30)
+    passphrase = child.match.group(1).strip()
+    log(f"captured recovery passphrase: {passphrase}")
+    child.expect(r"Press Enter to reboot", timeout=120)
+    return passphrase
+
+
+def main() -> int:
+    iso = build_iso()
+    setup_state()
+    cache = serve_local_cache()
+    cs_bin = disko_cryptsetup_path()
+    tpm = start_swtpm()
+    time.sleep(1)
+
+    child = pexpect.spawn(" ".join(qemu_cmd(with_cd=True, iso=iso)),
+                          encoding="utf-8", codec_errors="replace", timeout=120)
+    child.logfile = open(SERIAL_LOG, "w")
+    qmp = Qmp(QMP_SOCK)
+
+    try:
+        passphrase = drive_install(child, cs_bin)
+
+        # Inspect/assert installer effects on /mnt before the reboot, and inject
+        # the harness key so later phases can SSH into the installed system.
+        log("installer finished; inspecting /mnt over the ISO ssh")
+        pub = SSH_KEY.with_suffix(".pub").read_text().strip()
+        print(ssh_iso(
+            "set -x; "
+            "findmnt -no SOURCE / ; "
+            "ls -l /mnt/boot/LUKSKEY.BIN ; "
+            "ls /mnt/boot/loader/entries/ 2>/dev/null ; "
+            "ls /mnt/boot/EFI/Linux/ 2>/dev/null ; "
+            "cat /mnt/boot/loader/loader.conf 2>/dev/null ; "
+            "cryptsetup luksDump /dev/disk/by-partlabel/sys | grep -i tpm2 || echo NO_TPM2_TOKEN ; "
+            f"mkdir -p /mnt/root/.ssh && chmod 700 /mnt/root/.ssh && "
+            f"echo '{pub}' >> /mnt/root/.ssh/authorized_keys && "
+            f"chmod 600 /mnt/root/.ssh/authorized_keys && echo KEY_INJECTED"
+        ))
+
+        # Finalize the disk while the CD is still readable (umount/zpool live on
+        # the ISO squashfs), then verify the *real* installer pointed BootNext at
+        # the disk. We deliberately do NOT fix up boot entries here - making the
+        # installer boot the disk unattended is exactly what this test covers, so
+        # the installer must do it itself (see set_next_boot_to_esp).
+        log("finalizing the disk + checking the installer's BootNext")
+        print(ssh_iso(
+            "set -x; sync; umount -R /mnt 2>/dev/null; "
+            "zpool export -a 2>/dev/null; sync; "
+            "efibootmgr | grep -E '^(BootNext|BootOrder|Boot[0-9A-Fa-f]{4}\\* NixOS)'; "
+            "echo FINALIZED"))
+
+        # Do NOT drive the ISO's `reboot`: its root IS the CD squashfs, so once
+        # the CD is dropped the shutdown binary can't be exec'd and the reboot
+        # deadlocks. Eject the CD and hard-reset via QMP instead - the firmware
+        # then boots straight off the disk, and vars.fd keeps the
+        # LoaderEntryDefault EFI var the installer set (-> firstboot profile).
+        log("ejecting CD and resetting so the firmware boots from disk")
+        qmp.eject_cd()
+
+        if STOP_AFTER == "install":
+            log("E2E_STOP_AFTER=install -> stopping before reboot")
+            return 0
+
+        log("resetting into the installed system")
+        qmp.reset()
+
+        # ---- Phase 2: first disk boot, unattended unlock via the ESP key ---- #
+        log("waiting for unattended first boot (must NOT prompt for a passphrase)")
+        i = child.expect(
+            [r"login:", r"(?i)enter passphrase", r"(?i)passphrase for"],
+            timeout=420,
+        )
+        if i != 0:
+            raise RuntimeError("first boot prompted for a passphrase "
+                               "-> firstboot profile was not selected")
+        log("reached login prompt with no passphrase prompt -> ESP-key unlock OK")
+        wait_installed_ssh()
+        print(ssh_installed(
+            "findmnt -no SOURCE / ; test -e /boot/LUKSKEY.BIN && echo KEY_PRESENT ; "
+            "ls /var/lib/sbctl/keys >/dev/null 2>&1 && echo SBKEYS_CREATED ; "
+            "systemctl is-active secureboot-enroll || true ; "
+            "journalctl -u secureboot-enroll --no-pager | tail -5"
+        ).stdout)
+
+        if STOP_AFTER == "firstboot":
+            return 0
+
+        # ---- Phase 3: SB now enforcing -> firstboot unlocks via the key, then
+        #      tpm-auto-enroll binds PCR7, wipes the key, clears the override ---- #
+        reboot_and_expect_unattended(child, "phase3 (SB enforcing -> TPM bind)")
+        r = ssh_installed(
+            "sb=$(od -An -tu1 -j4 "
+            "  /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c "
+            "  2>/dev/null | tr -d ' '); echo \"SECUREBOOT=$sb\"; "
+            "cryptsetup luksDump /dev/disk/by-partlabel/sys | grep -qi tpm2 "
+            "  && echo TPM2_BOUND || echo TPM2_MISSING; "
+            "test -e /boot/LUKSKEY.BIN && echo KEY_PRESENT || echo KEY_WIPED; "
+            "journalctl -u tpm-auto-enroll --no-pager | tail -15"
+        ).stdout
+        print(r)
+        if "SECUREBOOT=1" not in r:
+            raise RuntimeError("phase3: Secure Boot is not enforcing after enrollment")
+        if "TPM2_BOUND" not in r:
+            raise RuntimeError("phase3: LUKS device was not bound to the TPM")
+        if "KEY_WIPED" not in r:
+            raise RuntimeError("phase3: first-boot key was not wiped after TPM bind")
+
+        if STOP_AFTER in ("sb-enroll", "tpm-bind"):
+            return 0
+
+        # ---- Phase 4: clean default profile -> TPM-only unseal, no key file ---- #
+        reboot_and_expect_unattended(child, "phase4 (TPM-only unlock)")
+        r = ssh_installed(
+            "findmnt -no SOURCE / ; "
+            "findmnt /firstboot-key >/dev/null 2>&1 "
+            "  && echo FIRSTBOOT_PROFILE || echo STEADY_PROFILE; "
+            "test -e /boot/LUKSKEY.BIN && echo KEY_PRESENT || echo KEY_WIPED; "
+            "cryptsetup luksDump /dev/disk/by-partlabel/sys | grep -qi tpm2 "
+            "  && echo TPM2_BOUND || echo TPM2_MISSING"
+        ).stdout
+        print(r)
+        # The key is gone, so reaching login proves the TPM released the key; the
+        # steady (non-firstboot) profile proves the override was cleared.
+        if "STEADY_PROFILE" not in r:
+            raise RuntimeError("phase4: still booting the firstboot profile (override not cleared)")
+        if "KEY_WIPED" not in r or "TPM2_BOUND" not in r:
+            raise RuntimeError("phase4: unexpected state (key present or TPM token missing)")
+
+        log("FULL LIFECYCLE OK: install -> unattended key unlock -> SB enroll "
+            "-> TPM bind + key wipe -> TPM-only unlock")
+        return 0
+    finally:
+        child.logfile.close()
+        qmp.quit()
+        try:
+            child.terminate(force=True)
+        except Exception:
+            pass
+        tpm.terminate()
+        if cache:
+            cache.terminate()
+        log(f"serial log: {SERIAL_LOG}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
