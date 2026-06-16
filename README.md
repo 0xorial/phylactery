@@ -29,15 +29,32 @@ Self-hosting has a gap between resilience and security that commercial platforms
 
 ## Installation
 
+**Prerequisites:** copy `keys/admin.pub` from your SSH public key and create
+`hosts/<host>/disks.json` from `disks.json.example` (or let the installer detect
+disk IDs — it writes `disks.json` automatically).
+
 ```bash
-# Boot NixOS installer, then:
-nix run github:nix-community/disko -- --mode disko ./hosts/terra/disko.nix
-nixos-install --flake .#terra
+cp ~/.ssh/id_ed25519.pub keys/admin.pub
+cp hosts/terra/disks.json.example hosts/terra/disks.json   # optional before install
+
+# Build ISO (Linux builder / Lima), create UTM VM, boot installer
+./scripts/build-iso.sh
+./scripts/utm-new-vm.sh terra
+# Attach result.iso, boot with Secure Boot in setup mode, then in the live env:
+./bootstrap/installer.sh terra
 ```
+
+Optional: run `./scripts/serve-cache.sh terra` on the host before booting the
+installer to serve the closure locally.
 
 First boot is unattended (the `firstboot` profile unlocks via the ESP key file) and will automatically:
 1. Create and enroll Secure Boot keys
 2. Once Secure Boot is enforcing, bind the LUKS key to the TPM (PCR7), wipe the ESP key file, and switch the boot default to the clean TPM-only profile
+
+See [docs/install-enrollment-flow.md](docs/install-enrollment-flow.md) for the full boot-by-boot timeline.
+
+**Lab-only:** initrd emergency access is enabled without a password for debuggability.
+Set a yescrypt hash in `modules/common.nix` before any real deployment.
 
 ## Testing
 
@@ -61,7 +78,7 @@ boot-testing the ISO locally (including an emulated TPM) — see
 
 ## Post-install
 
-1. Add SSH keys to `hosts/*/default.nix`
+1. Add SSH keys to `keys/admin.pub` (used at install time for root access)
 2. Generate actual `hardware-configuration.nix` via `nixos-generate-config`
 3. Set real `networking.hostId` (use `head -c 8 /etc/machine-id`)
 4. Secure Boot keys are auto-enrolled on first boot (local keys only by default;

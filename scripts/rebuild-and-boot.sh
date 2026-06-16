@@ -5,7 +5,7 @@ set -euo pipefail
 # Usage: ./scripts/rebuild-and-boot.sh [vm-name]
 #
 # ONE-TIME SETUP: In UTM, set the VM's CD drive to point to:
-#   /Users/timurseitosmanov/repos/nix-terra-luna/result.iso
+#   $REPO_DIR/result.iso  (default: repo root)
 # This script overwrites that file each time, so no manual ISO swapping needed.
 
 VM_NAME="${1:-terra-test}"

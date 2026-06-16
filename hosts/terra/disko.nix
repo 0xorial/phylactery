@@ -2,7 +2,7 @@
 # - disk1: boot (512M) + sys (10G, LUKS) + data1 (LUKS + ZFS)
 # - disk2: data2 (LUKS + ZFS mirror of data1)
 #
-# Disk IDs are read from disks.json (updated by deploy.sh)
+# Disk IDs are read from disks.json (see disks.json.example; installer.sh writes it)
 { lib, ... }:
 
 let

@@ -1,7 +1,7 @@
 # Luna disk layout:
 # - disk1: boot (ESP) + sys (encrypted root) + store (ZFS)
 #
-# Disk IDs are read from disks.json (updated by deploy.sh)
+# Disk IDs are read from disks.json (see disks.json.example; installer.sh writes it)
 { lib, ... }:
 
 let

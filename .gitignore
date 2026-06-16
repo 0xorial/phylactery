@@ -3,3 +3,8 @@ __pycache__/
 /result
 result.iso
 .qemu-state/
+.e2e-state/
+test/.vm/
+
+keys/admin.pub
+hosts/*/disks.json

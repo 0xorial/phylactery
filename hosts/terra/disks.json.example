@@ -1,0 +1,4 @@
+{
+  "disk1": "virtio-XXXXXXXXXXXXXXXX",
+  "disk2": "virtio-YYYYYYYYYYYYYYYY"
+}

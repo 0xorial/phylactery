@@ -45,7 +45,8 @@ what each "profile" means.
   PCR7**, so a key sealed to the old PCR7 will not release. This is correct TPM
   behaviour, not nondeterministic firmware noise.
 - **Fix:** leave SB/UEFI alone after enrollment. Use a fresh VM in setup mode for
-  reinstalls. Diagnose with `cat /var/lib/pcr-watch/boots.log` (module `pcr-watch.nix`).
+  reinstalls. Check `journalctl -u tpm-auto-enroll -u secureboot-enroll` and
+  `tpm-unlock-status` when diagnosing PCR7-related failures.
 - **Note:** the e2e test passed while UTM installs failed when users toggled SB between
   boots; e2e also used different firmware (AAVMF) until aligned with UTM's edk2.
 

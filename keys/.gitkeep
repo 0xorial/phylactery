@@ -1,7 +1,9 @@
-# This directory contains SSH public keys for admin access.
-# Add your public key as admin.pub before deploying.
+# SSH public keys for admin access (install-time root login).
 #
-# Example:
 #   cp ~/.ssh/id_ed25519.pub keys/admin.pub
 #
-# The admin.pub file is gitignored to avoid committing personal keys.
+# admin.pub is gitignored — do not commit personal keys.
+#
+# Disk IDs for disko (per host):
+#   cp hosts/terra/disks.json.example hosts/terra/disks.json
+# The installer detects and writes disks.json automatically during install.

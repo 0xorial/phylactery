@@ -560,9 +560,6 @@ def main() -> int:
         if bind and unlock:
             print(f"    phase3==phase4 ? "
                   f"{'YES - PCR7 stable across boots' if bind == unlock else 'NO - PCR7 CHURNED (firmware)'}")
-        print(ssh_installed(
-            "echo '--- firmware pcr-watch log (PCR7 + SB vars per boot) ---'; "
-            "cat /var/lib/pcr-watch/boots.log 2>/dev/null || echo '(no pcr-watch log)'").stdout)
 
         log("FULL LIFECYCLE OK: install -> unattended key unlock -> SB enroll "
             "-> TPM bind + key wipe -> TPM-only unlock")

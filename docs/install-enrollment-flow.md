@@ -54,7 +54,6 @@ TPM binding (see `docs/technical-challenges.md`).
   it default to plain **`Generation N`** (no `-firstboot` suffix).
 - **`tpm-unlock-status`:** FAILED on boot 1 is normal. FAILED on boot 2 means
   enrollment did not complete — check `journalctl -u secureboot-enroll -u tpm-auto-enroll`.
-- **Diagnostics:** `cat /var/lib/pcr-watch/boots.log` records PCR7 + SB vars each boot.
 
 ### User actions required
 
