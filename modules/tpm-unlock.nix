@@ -277,6 +277,54 @@ in
         environment.KEY_FILE = cfg.firstBootKeyFile;
         script = "${tpmAutoEnroll}/bin/tpm-auto-enroll ${deviceArgs}";
       };
+
+      # Loudly flag a system that has NOT reached the secure end-state. Key
+      # enrollment only succeeds when the firmware is in setup mode; if it isn't
+      # (UTM and many machines ship in user mode), secureboot-enroll silently
+      # skips, the TPM never binds, and the box keeps booting on the first-boot
+      # profile with the CLEARTEXT key still on the ESP - unattended but NOT
+      # secured. This service makes that impossible to miss: it FAILS (shows up
+      # in `systemctl status`/`--failed` and as a degraded system) and logs a
+      # banner until Secure Boot is enforcing, every device is TPM-bound, and the
+      # first-boot key is gone. Mask it only if you deliberately accept that risk.
+      systemd.services.tpm-unlock-status = {
+        description = "Assert LUKS reached the TPM + Secure Boot secured end-state";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "tpm-auto-enroll.service" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          sb=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+          missing=""
+          if ! { [ -e "$sb" ] && [ "$(${pkgs.coreutils}/bin/od -An -tu1 -j4 "$sb" 2>/dev/null | tr -d '[:space:]')" = 1 ]; }; then
+            missing="$missing\n  - Secure Boot is NOT enforcing (put the firmware in setup mode so keys can enroll, then reboot)."
+          fi
+          if [ -f "${cfg.firstBootKeyFile}" ]; then
+            missing="$missing\n  - the cleartext first-boot key ${cfg.firstBootKeyFile} is STILL on the ESP."
+          fi
+          ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: dev: ''
+            if ! ${pkgs.cryptsetup}/bin/cryptsetup luksDump ${dev} | grep -qi tpm2; then
+              missing="$missing\n  - ${name} (${dev}) is NOT bound to the TPM."
+            fi
+          '') cfg.devices)}
+
+          if [ -z "$missing" ]; then
+            echo "LUKS secured: Secure Boot enforcing, all devices TPM-bound, first-boot key wiped."
+            exit 0
+          fi
+
+          echo "############################################################" >&2
+          echo "## INSECURE: disk unlock is NOT yet TPM/Secure-Boot bound ##" >&2
+          echo "############################################################" >&2
+          printf '%b\n' "$missing" >&2
+          echo "The system still boots unattended via the cleartext ESP key. Reach the" >&2
+          echo "secure end-state so tpm-auto-enroll can bind the TPM and wipe that key." >&2
+          echo "See docs/install-enrollment-flow.md." >&2
+          exit 1
+        '';
+      };
     })
   ];
 }
