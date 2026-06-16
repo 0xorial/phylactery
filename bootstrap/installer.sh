@@ -232,35 +232,28 @@ EOF
   # Determine architecture
   ARCH="$(uname -m)-linux"
   
-  # Local cache: gateway (Mac) runs nginx proxy on 15959. Set NIX_CONFIG so the daemon sees it.
+  # Local cache: in the dev setup the default gateway (the Mac) runs an nginx
+  # pull-through cache on 15959. Use it as the top-priority substituter ONLY when
+  # it actually answers - otherwise every fetch waits ~15s for it to time out
+  # before falling back (e.g. a plain UTM/QEMU VM where nothing listens there).
   if [ -z "$LOCAL_CACHE" ]; then
     GATEWAY=$(ip route show default | awk '{print $3}')
     [ -n "$GATEWAY" ] && LOCAL_CACHE="$GATEWAY:15959"
   fi
-  NIX_OPTS=()
-  if [ -n "$LOCAL_CACHE" ]; then
+  if [ -n "$LOCAL_CACHE" ] && curl -sf --connect-timeout 3 "http://$LOCAL_CACHE/nix-cache-info" >/dev/null; then
     echo_info "Using local cache first: http://$LOCAL_CACHE"
-    if ! curl -sf --connect-timeout 3 "http://$LOCAL_CACHE/nix-cache-info" >/dev/null; then
-      echo_warn "Proxy at $LOCAL_CACHE not reachable (firewall? Mac nginx running?). Will fall back to cache.nixos.org."
-    fi
-    # substituters: local proxy first, then lanzaboote Cachix (avoids compiling Rust), then cache.nixos.org
     SUBSTITUTERS="http://$LOCAL_CACHE?priority=1 https://lanzaboote.cachix.org?priority=5 https://cache.nixos.org?priority=10"
-    LANZABOOTE_KEY="lanzaboote.cachix.org-1:Nt9//zGmqkg1k5iu+B3bkj3OmHKjSw9pvf3faffLLNk="
-    NIX_OPTS=(--option substituters "$SUBSTITUTERS" --option trusted-public-keys "$LANZABOOTE_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=" --option require-sigs false --option download-buffer-size 67108864)
-    export NIX_CONFIG="substituters = $SUBSTITUTERS
-trusted-public-keys = $LANZABOOTE_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
-require-sigs = false
-download-buffer-size = 67108864"
   else
-    # No local cache: still add lanzaboote Cachix so we don't compile lzbt-systemd
+    [ -n "$LOCAL_CACHE" ] && echo_warn "Local cache http://$LOCAL_CACHE not reachable - using cache.nixos.org."
+    # lanzaboote Cachix still avoids compiling the lzbt-systemd Rust tool.
     SUBSTITUTERS="https://lanzaboote.cachix.org?priority=5 https://cache.nixos.org?priority=10"
-    LANZABOOTE_KEY="lanzaboote.cachix.org-1:Nt9//zGmqkg1k5iu+B3bkj3OmHKjSw9pvf3faffLLNk="
-    NIX_OPTS=(--option substituters "$SUBSTITUTERS" --option trusted-public-keys "$LANZABOOTE_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=" --option require-sigs false --option download-buffer-size 67108864)
-    export NIX_CONFIG="substituters = $SUBSTITUTERS
-trusted-public-keys = $LANZABOOTE_KEY cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY=
+  fi
+  TRUSTED_KEYS="lanzaboote.cachix.org-1:Nt9//zGmqkg1k5iu+B3bkj3OmHKjSw9pvf3faffLLNk= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+  NIX_OPTS=(--option substituters "$SUBSTITUTERS" --option trusted-public-keys "$TRUSTED_KEYS" --option require-sigs false --option download-buffer-size 67108864)
+  export NIX_CONFIG="substituters = $SUBSTITUTERS
+trusted-public-keys = $TRUSTED_KEYS
 require-sigs = false
 download-buffer-size = 67108864"
-  fi
 
   # Run disko via flake's disko script
   echo_info "Partitioning disks..."
@@ -333,11 +326,6 @@ download-buffer-size = 67108864"
 main_menu() {
   echo ""
   wait_for_network
-  # Cache = Mac (default gateway) forwards to Lima
-  if [ -z "$LOCAL_CACHE" ]; then
-    GATEWAY=$(ip route show default | awk '{print $3}')
-    [ -n "$GATEWAY" ] && LOCAL_CACHE="$GATEWAY:15959"
-  fi
   echo ""
   echo "========================================"
   echo "  NixOS Terra/Luna Installer"
@@ -348,8 +336,7 @@ main_menu() {
   fi
   echo "========================================"
   echo ""
-  [ -n "$LOCAL_CACHE" ] && echo "Using cache: $LOCAL_CACHE"
-  echo ""
+  # The cache to use (local proxy vs cache.nixos.org) is probed in do_install.
   
   show_disks
   
