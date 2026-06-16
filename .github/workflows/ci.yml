@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flake-check:
+    name: nix flake check (${{ matrix.system }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            system: aarch64-linux
+          - runner: ubuntu-latest
+            system: x86_64-linux
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+
+      - name: Prepare gitignored config files
+        run: ./scripts/ci-prep.sh
+
+      - name: nix flake check
+        run: nix flake check -L --print-build-logs --system ${{ matrix.system }}
+
+  installer-e2e:
+    name: installer e2e (luna, aarch64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    needs: flake-check
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@v27
+        with:
+          nix_path: nixpkgs=channel:nixos-unstable
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+
+      - name: Installer lifecycle e2e
+        env:
+          E2E_ARCH: aarch64-linux
+          E2E_HOST: luna
+        run: ./scripts/ci-installer-e2e.sh

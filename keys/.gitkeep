@@ -1,9 +1,8 @@
 # SSH public keys for admin access (install-time root login).
 #
+# After cloning, run once:
+#   ./scripts/bootstrap-local.sh
+#
+# Or manually:
 #   cp ~/.ssh/id_ed25519.pub keys/admin.pub
-#
-# admin.pub is gitignored — do not commit personal keys.
-#
-# Disk IDs for disko (per host):
 #   cp hosts/terra/disks.json.example hosts/terra/disks.json
-# The installer detects and writes disks.json automatically during install.

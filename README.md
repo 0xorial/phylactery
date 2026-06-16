@@ -2,6 +2,38 @@
 
 Two-host NixOS setup with encrypted ZFS and TPM unlock.
 
+## Quick start
+
+**Goal:** boot the installer in a UTM VM and install `terra` (2-disk) or `luna` (1-disk).
+
+```bash
+git clone <your-fork> nix-terra-luna && cd nix-terra-luna
+./scripts/bootstrap-local.sh          # creates keys/admin.pub + disks.json stubs
+
+./scripts/build-iso.sh                # needs Lima — see Prerequisites
+./scripts/utm-new-vm.sh my-terra ./result.iso
+# Boot the VM. In the installer shell:
+./bootstrap/installer.sh terra
+```
+
+Then **reboot three times** (no passphrase at the console):
+
+| Boot | What happens |
+|------|----------------|
+| 0 | Installer partitions, installs, reboots |
+| 1 | SB keys enrolled (`tpm-unlock-status` FAILED is normal) → reboot |
+| 2 | TPM bound, ESP key wiped → reboot |
+| 3+ | Steady state — TPM-only unlock |
+
+Full timeline: [docs/install-enrollment-flow.md](docs/install-enrollment-flow.md).  
+Gotchas: [docs/technical-challenges.md](docs/technical-challenges.md).
+
+For **luna** (single disk): `DISK_COUNT=1 ./scripts/utm-new-vm.sh my-luna ./result.iso` then `./bootstrap/installer.sh luna`.
+
+**Faster installs:** run `./scripts/serve-cache.sh terra` on the Mac before booting the installer.
+
+---
+
 ## Why
 
 Self-hosting has a gap between resilience and security that commercial platforms solved long ago. Doing it properly needs two things:
@@ -12,7 +44,7 @@ Self-hosting has a gap between resilience and security that commercial platforms
 ## Hosts
 
 ### Terra (primary)
-- 2 HDDs: sda (boot+sys+data), sdb (data mirror)
+- 2 HDDs: boot+sys+data, data mirror
 - ZFS mirror pool `tank` for data
 - Docker with storage on ZFS
 - Daily ZFS replication to luna (sanoid snapshots + syncoid send/receive)
@@ -27,31 +59,19 @@ Self-hosting has a gap between resilience and security that commercial platforms
 - **TPM Unlock**: Unattended boot — a `firstboot` profile unlocks via an ESP key file until the TPM is bound (PCR7), then the cleartext key is wiped and boot switches to a clean TPM-only profile; recovery passphrase as fallback
 - **ZFS**: Compression, snapshots (sanoid), checksummed replication (syncoid), auto-scrub
 
-## Installation
+## Prerequisites
 
-**Prerequisites:** copy `keys/admin.pub` from your SSH public key and create
-`hosts/<host>/disks.json` from `disks.json.example` (or let the installer detect
-disk IDs — it writes `disks.json` automatically).
+| Tool | Why |
+|------|-----|
+| [Nix](https://nixos.org/download) with flakes | Build and test |
+| [UTM](https://mac.getutm.app) | VM for install trials (Mac) |
+| [Lima](https://lima-vm.io) VM named **`mynixos`** with Nix | Mac can't build `aarch64-linux` ISOs natively — `build-iso.sh` uses Lima |
+| **8 GB+ RAM** for the VM | Installer eval OOMs at 4 GB |
+| Firmware in **Secure Boot setup mode** | Installer refuses otherwise; `utm-new-vm.sh` seeds this |
 
-```bash
-cp ~/.ssh/id_ed25519.pub keys/admin.pub
-cp hosts/terra/disks.json.example hosts/terra/disks.json   # optional before install
-
-# Build ISO (Linux builder / Lima), create UTM VM, boot installer
-./scripts/build-iso.sh
-./scripts/utm-new-vm.sh terra
-# Attach result.iso, boot with Secure Boot in setup mode, then in the live env:
-./bootstrap/installer.sh terra
-```
-
-Optional: run `./scripts/serve-cache.sh terra` on the host before booting the
-installer to serve the closure locally.
-
-First boot is unattended (the `firstboot` profile unlocks via the ESP key file) and will automatically:
-1. Create and enroll Secure Boot keys
-2. Once Secure Boot is enforcing, bind the LUKS key to the TPM (PCR7), wipe the ESP key file, and switch the boot default to the clean TPM-only profile
-
-See [docs/install-enrollment-flow.md](docs/install-enrollment-flow.md) for the full boot-by-boot timeline.
+After cloning, run `./scripts/bootstrap-local.sh` once — it creates `keys/admin.pub`
+(your SSH key, or a throwaway for trials) and `hosts/*/disks.json` from the examples.
+The installer also auto-detects disk IDs and rewrites `disks.json` during install.
 
 **Lab-only:** initrd emergency access is enabled without a password for debuggability.
 Set a yescrypt hash in `modules/common.nix` before any real deployment.
@@ -59,31 +79,28 @@ Set a yescrypt hash in `modules/common.nix` before any real deployment.
 ## Testing
 
 ```bash
-# One-time: start linux-builder in background
-nix --extra-experimental-features "nix-command flakes" run nixpkgs#darwin.linux-builder &
+./scripts/bootstrap-local.sh    # if you haven't already
 
-# Run tests
+# Mac + Lima — NixOS VM tests (~8 min)
 ./test/run-tests.sh
+
+# Mac + Lima — full installer lifecycle (~15 min)
+./scripts/installer-e2e.sh
+E2E_HOST=terra ./scripts/installer-e2e.sh   # 2-disk layout
+
+# Linux / devcontainer
+nix flake check -L
+./scripts/ci-installer-e2e.sh
 ```
 
-Tests: boot, SSH, Docker (terra), network, and the full backup flow — sanoid
-snapshot → syncoid replication to luna → restore-mount and read back the data →
-scrub the backup pool.
+**CI (GitHub Actions):** `nix flake check` on both arches + installer e2e on `aarch64-linux`.
 
-### Dev harness (devcontainer)
-
-A containerized Linux environment with nix, QEMU, and swtpm for building and
-boot-testing the ISO locally (including an emulated TPM) — see
-[.devcontainer/README.md](.devcontainer/README.md).
+Devcontainer (Colima/Docker + optional KVM): [.devcontainer/README.md](.devcontainer/README.md).
 
 ## Post-install
 
-1. Add SSH keys to `keys/admin.pub` (used at install time for root access)
-2. Generate actual `hardware-configuration.nix` via `nixos-generate-config`
-3. Set real `networking.hostId` (use `head -c 8 /etc/machine-id`)
-4. Secure Boot keys are auto-enrolled on first boot (local keys only by default;
-   set `secure-boot.enrollMicrosoftKeys = true` if your hardware needs MS-signed
-   option ROMs). To enroll manually: `sbctl enroll-keys --yes-this-might-brick-my-machine`
-5. Wire up replication: terra's first boot generates an SSH key and prints the
-   pubkey (`journalctl -u syncoid-keygen`); put it in `keys/syncoid.pub` and
-   rebuild luna
+1. **Save the recovery passphrase** printed once at install time
+2. Replace placeholder `hosts/*/hardware-configuration.nix` via `nixos-generate-config`
+3. Set real `networking.hostId` (`head -c 8 /etc/machine-id`)
+4. Wire up replication: terra prints a syncoid pubkey on first boot (`journalctl -u syncoid-keygen`) → add to `keys/syncoid.pub` → rebuild luna
+5. For bare metal: set `secure-boot.enrollMicrosoftKeys = true` if firmware needs MS-signed option ROMs

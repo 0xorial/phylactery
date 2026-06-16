@@ -7,4 +7,5 @@ result.iso
 test/.vm/
 
 keys/admin.pub
+keys/admin
 hosts/*/disks.json
