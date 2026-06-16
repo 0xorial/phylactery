@@ -26,6 +26,12 @@ the installer could even run).
 Nothing in installer.sh is mocked: it runs disko + nixos-install for real and
 pulls from the binary caches over QEMU user-net, exactly like a real install.
 
+PCR7 (the Secure Boot register the LUKS key is sealed to) is read and logged on
+every boot, and the run prints whether it stays identical between the TPM-bind
+boot and the TPM-unlock boot - the concrete proof of whether PCR7 is stable or
+"churns". Firmware is overridable (E2E_CODE/E2E_VARS) so the harness can run
+UTM's own edk2 build instead of AAVMF and reproduce UTM's exact behavior.
+
 Run inside the Lima/devcontainer VM via scripts/installer-e2e.sh (which provides
 qemu, swtpm, OVMFFull, sshpass and pexpect). Phase gating: set
 E2E_STOP_AFTER=install|firstboot|sb-enroll|tpm-bind to stop early.
@@ -53,8 +59,11 @@ SSH_PORT = 2222
 ARCH = os.environ.get("E2E_ARCH", "aarch64-linux")
 
 OVMF = Path(os.environ["E2E_OVMF"])  # OVMFFull.fd store path (from the wrapper)
-CODE = OVMF / "FV" / "AAVMF_CODE.fd"
-VARS_TEMPLATE = OVMF / "FV" / "AAVMF_VARS.fd"  # empty -> firmware boots in setup mode
+# CODE/VARS default to the OVMFFull/AAVMF build but can each be overridden so the
+# e2e can run UTM's exact firmware (E2E_CODE=.../edk2-aarch64-secure-code.fd, 64
+# MiB like AAVMF) and reproduce its Secure Boot / TPM PCR7 behavior, not AAVMF's.
+CODE = Path(os.environ.get("E2E_CODE", OVMF / "FV" / "AAVMF_CODE.fd"))
+VARS_TEMPLATE = Path(os.environ.get("E2E_VARS", OVMF / "FV" / "AAVMF_VARS.fd"))  # empty -> setup mode
 
 VARS = STATE / "vars.fd"
 DISK = STATE / "disk1.qcow2"
@@ -76,6 +85,28 @@ def log(msg: str) -> None:
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=True, **kw)
+
+
+# PCR7 (the Secure Boot policy register the LUKS key is sealed to) read on each
+# boot, so the run can PROVE whether it actually moves - no hand-waving about
+# "firmware churn". The bind boot (phase3) and the TPM-unlock boot (phase4) MUST
+# report the same PCR7 or the TPM can't unseal; phase2 (SB still in setup mode)
+# legitimately differs because that boot unlocks via the key file, not the TPM.
+PCR7_BY_PHASE: dict[str, str] = {}
+_EFI_GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+
+
+def record_pcr7(phase: str) -> None:
+    out = ssh_installed(
+        "pcr7=$(tpm2_pcrread sha256:7 2>/dev/null | sed -n 's/.*7 *: 0x//p' | tr -d '[:space:]'); "
+        f"sb=$(od -An -tu1 -j4 /sys/firmware/efi/efivars/SecureBoot-{_EFI_GUID} 2>/dev/null | tr -d '[:space:]'); "
+        f"su=$(od -An -tu1 -j4 /sys/firmware/efi/efivars/SetupMode-{_EFI_GUID} 2>/dev/null | tr -d '[:space:]'); "
+        'echo "PCR7=${pcr7:-NONE} SecureBoot=${sb:-?} SetupMode=${su:-?}"'
+    ).stdout.strip()
+    log(f"[{phase}] {out}")
+    m = re.search(r"PCR7=(\S+)", out)
+    if m:
+        PCR7_BY_PHASE[phase] = m.group(1)
 
 
 # --------------------------------------------------------------------------- #
@@ -470,6 +501,7 @@ def main() -> int:
             raise RuntimeError("phase2: a ZFS dataset imported but did not MOUNT "
                                "-> disko/zfs-mount vs systemd .mount race (use "
                                "mountpoint=legacy)")
+        record_pcr7("phase2")  # SB still in setup mode; unlock is via the key file
 
         if STOP_AFTER == "firstboot":
             return 0
@@ -493,6 +525,7 @@ def main() -> int:
             raise RuntimeError("phase3: LUKS device was not bound to the TPM")
         if "KEY_WIPED" not in r:
             raise RuntimeError("phase3: first-boot key was not wiped after TPM bind")
+        record_pcr7("phase3")  # SB enforcing, TPM just bound to THIS PCR7
 
         if STOP_AFTER in ("sb-enroll", "tpm-bind"):
             return 0
@@ -514,6 +547,22 @@ def main() -> int:
             raise RuntimeError("phase4: still booting the firstboot profile (override not cleared)")
         if "KEY_WIPED" not in r or "TPM2_BOUND" not in r:
             raise RuntimeError("phase4: unexpected state (key present or TPM token missing)")
+        record_pcr7("phase4")  # SB enforcing, unsealed via the TPM only
+
+        # Hard evidence: did PCR7 actually move? The bind boot (phase3) and the
+        # TPM-unlock boot (phase4) must report the SAME PCR7 or the unseal in
+        # phase4 could not have happened. Print all of them + the firmware's own
+        # per-boot log so there's nothing to argue about.
+        log("PCR7 per boot (phase3==phase4 is what TPM-only unlock requires):")
+        for ph, v in PCR7_BY_PHASE.items():
+            print(f"    {ph}: {v}")
+        bind, unlock = PCR7_BY_PHASE.get("phase3"), PCR7_BY_PHASE.get("phase4")
+        if bind and unlock:
+            print(f"    phase3==phase4 ? "
+                  f"{'YES - PCR7 stable across boots' if bind == unlock else 'NO - PCR7 CHURNED (firmware)'}")
+        print(ssh_installed(
+            "echo '--- firmware pcr-watch log (PCR7 + SB vars per boot) ---'; "
+            "cat /var/lib/pcr-watch/boots.log 2>/dev/null || echo '(no pcr-watch log)'").stdout)
 
         log("FULL LIFECYCLE OK: install -> unattended key unlock -> SB enroll "
             "-> TPM bind + key wipe -> TPM-only unlock")
