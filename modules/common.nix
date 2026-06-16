@@ -14,6 +14,15 @@
   # and enables lanzaboote instead
   boot.loader.efi.canTouchEfiVariables = true;
 
+  # Recoverability: if the initrd can't unlock a volume (e.g. a TPM unseal fails
+  # after PCR7 changes, or a passphrase is mistyped), systemd would otherwise drop
+  # to an emergency shell with a LOCKED root account - completely undebuggable. Let
+  # root in there so a failed unlock can be diagnosed/recovered from the console.
+  # Pre-unlock there is no decrypted data to leak; tampering with the boot chain
+  # is still caught by Secure Boot + PCR7. Replace `true` with a `mkpasswd -m
+  # yescrypt` hash to gate this shell behind a password.
+  boot.initrd.systemd.emergencyAccess = true;
+
   # Basic system
   time.timeZone = "UTC";
   i18n.defaultLocale = "en_US.UTF-8";
