@@ -8,6 +8,7 @@
   imports = [
     ./secure-boot.nix
     ./tpm-unlock.nix
+    ./pcr-watch.nix # DIAGNOSTIC: logs PCR7 + SB vars per boot; remove when done
   ];
   
   # Note: secure-boot.nix sets boot.loader.systemd-boot.enable = false
