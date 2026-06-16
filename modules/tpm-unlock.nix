@@ -176,11 +176,9 @@ in
       # Steady state (the default boot entry): a CLEAN crypttab. The initrd
       # releases the LUKS key from the TPM (PCR7). NO key file here - a key file
       # in the crypttab breaks systemd-cryptsetup's TPM2 unseal.
+      boot.initrd.systemd.enable = true;
+      boot.initrd.systemd.tpm2.enable = true;
       boot.initrd = {
-        systemd = {
-          enable = true;
-          tpm2.enable = true;
-        };
         availableKernelModules = [ "tpm_tis" "tpm_crb" ];
         luks.devices = lib.mapAttrs (name: device: {
           inherit device;

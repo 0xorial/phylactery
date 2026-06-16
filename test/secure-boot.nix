@@ -35,7 +35,8 @@ in
       imports = [ baseNode ];
 
       # Mirror terra/luna's boot stack: systemd in initrd with TPM2 support.
-      boot.initrd.systemd = { enable = true; tpm2.enable = true; };
+      boot.initrd.systemd = { enable = true; };
+      boot.initrd.systemd.tpm2.enable = true;
       security.tpm2.enable = true;
 
       # Emulated TPM 2.0 so PCR7 (Secure Boot state) is actually measured.
