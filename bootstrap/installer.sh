@@ -6,11 +6,12 @@ export PATH="/run/current-system/sw/bin:$PATH"
 # Local cache: set to <gateway>:15959 so VM reaches Mac proxy (pull-through cache.nixos.org)
 LOCAL_CACHE="${LOCAL_CACHE:-}"
 
-# Must run as root
-if [ "$(id -u)" -ne 0 ]; then
-  echo "This installer must be run as root. Use: sudo installer"
-  exit 1
-fi
+# Where UEFI variables live. Overridable so the Secure Boot setup-mode guard can
+# be unit-tested against a fake efivars dir (scripts/test_setupmode_guard.sh)
+# without real firmware. The root check + menu only run when this file is
+# executed directly (see the entry point at the bottom), so sourcing it for a
+# test does not partition anything.
+EFIVARS_DIR="${EFIVARS_DIR:-/sys/firmware/efi/efivars}"
 
 # Strong random LUKS key. It is staged on the ESP as the first-boot key (the
 # initrd unlocks with it, unattended) and doubles as the lasting recovery
@@ -28,6 +29,51 @@ NC='\033[0m'
 echo_info() { echo -e "${GREEN}==>${NC} $1"; }
 echo_warn() { echo -e "${YELLOW}==>${NC} $1"; }
 echo_err() { echo -e "${RED}==>${NC} $1"; }
+
+# HARD REQUIREMENT: the firmware must expose Secure Boot AND be in SETUP MODE.
+# Only in setup mode can the installed system enroll its own keys on first boot,
+# flip SB to enforcing, and bind the LUKS key to the TPM (PCR7). Without it the
+# disk could only ever boot via the cleartext key staged on the ESP - which
+# never gets wiped - so we refuse to install rather than hand over a box that
+# can never reach the secured end-state. Reads byte 5 of the efivar (4-byte attr
+# header + 1-byte value). Override only if you knowingly accept an unsecurable
+# install: INSTALLER_ALLOW_NO_SECUREBOOT=1.
+require_secureboot_setup_mode() {
+  local g=8be4df61-93ca-11d2-aa0d-00e098032b8c
+  local sm="$EFIVARS_DIR/SetupMode-$g"
+  local sb="$EFIVARS_DIR/SecureBoot-$g"
+  local setup secure
+
+  if [ "${INSTALLER_ALLOW_NO_SECUREBOOT:-0}" = "1" ]; then
+    echo_warn "INSTALLER_ALLOW_NO_SECUREBOOT=1 - skipping the Secure Boot setup-mode check (UNSECURED install)."
+    return 0
+  fi
+
+  setup=$(od -An -tu1 -j4 "$sm" 2>/dev/null | tr -d '[:space:]' || true)
+  secure=$(od -An -tu1 -j4 "$sb" 2>/dev/null | tr -d '[:space:]' || true)
+
+  if [ ! -e "$sm" ] || [ -z "$setup" ]; then
+    echo_err "Firmware does not expose Secure Boot (no SetupMode variable in $EFIVARS_DIR)."
+    echo "    Boot the installer in UEFI mode on Secure-Boot-capable firmware so the"
+    echo "    system can reach the SB + TPM secured end-state. We refuse to set up disk"
+    echo "    encryption otherwise. Override: INSTALLER_ALLOW_NO_SECUREBOOT=1"
+    exit 1
+  fi
+
+  if [ "$setup" != "1" ]; then
+    echo_err "Secure Boot is NOT in setup mode (SetupMode=$setup, SecureBoot=${secure:-?})."
+    echo "    This installer requires setup mode so the system can enroll its own keys"
+    echo "    on first boot and bind the TPM. Otherwise the disk could only boot via the"
+    echo "    cleartext key on the ESP, which we refuse to do."
+    echo ""
+    echo "    Fix: in your firmware/UEFI setup, put Secure Boot into Setup Mode"
+    echo "    (Erase/Clear all Secure Boot keys, a.k.a. 'Reset to Setup Mode'), save,"
+    echo "    and re-run the installer. Override: INSTALLER_ALLOW_NO_SECUREBOOT=1"
+    exit 1
+  fi
+
+  echo_info "Secure Boot setup mode detected (SetupMode=1) - keys enroll on first boot."
+}
 
 # Make systemd-boot default to a given entry id by writing the LoaderEntryDefault
 # EFI variable - the same variable `bootctl set-default` writes and that
@@ -191,7 +237,11 @@ do_install() {
   local host="$1"
   local disk1="$2"
   local disk2="${3:-}"
-  
+
+  # Refuse before touching any disk if the firmware can't reach the secured
+  # end-state (SB enforcing + TPM-bound). Runs ahead of disko on purpose.
+  require_secureboot_setup_mode
+
   echo_info "Installing $host..."
   echo "  Primary disk: $disk1"
   [ -n "$disk2" ] && echo "  Secondary disk: $disk2"
@@ -405,4 +455,12 @@ main_menu() {
   esac
 }
 
-main_menu
+# Entry point. Skipped when the file is sourced (e.g. by the setup-mode guard
+# test), so only a direct run does the root check and partitions disks.
+if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "This installer must be run as root. Use: sudo installer"
+    exit 1
+  fi
+  main_menu
+fi

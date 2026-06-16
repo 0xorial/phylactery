@@ -26,6 +26,11 @@ COPYFILE_DISABLE=1 tar --no-xattrs --no-fflags --no-mac-metadata -czf - -C "$rep
   --exclude=.qemu-state --exclude=.e2e-state --exclude=test/.vm . \
 | sh "rm -rf '$dest' && mkdir -p '$dest' && tar --warning=no-unknown-keyword -xzf - -C '$dest'"
 
+# Fast, deterministic negative test: the installer must refuse without SB setup
+# mode. Runs before the (slow) QEMU lifecycle so a regression fails quickly.
+echo "==> Asserting installer's Secure Boot setup-mode hard requirement"
+sh "cd '$dest' && bash scripts/test_setupmode_guard.sh"
+
 echo "==> Running installer e2e in $vm (host=$host stop_after=${stop:-<full>})"
 sh "cd '$dest' \
   && ovmf=\$(nix --extra-experimental-features 'nix-command flakes' build nixpkgs#OVMFFull.fd --no-link --print-out-paths) \

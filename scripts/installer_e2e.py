@@ -15,6 +15,14 @@ unattended lifecycle:
       -> reboot
       -> steady profile unlocks via the TPM only (no key file, no prompt)
 
+The firmware is SB-capable but starts in *setup mode*, matching the real-world
+hard requirement: the installer refuses to touch a disk unless SB is in setup
+mode (so the system can enroll keys + bind the TPM). The negative side of that
+requirement - that the installer refuses without setup mode - is proven fast and
+deterministically by scripts/test_setupmode_guard.sh (a full e2e negative is
+impossible: user-mode firmware enforces SB and rejects the unsigned ISO before
+the installer could even run).
+
 Nothing in installer.sh is mocked: it runs disko + nixos-install for real and
 pulls from the binary caches over QEMU user-net, exactly like a real install.
 
