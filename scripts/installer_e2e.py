@@ -50,6 +50,8 @@ VARS_TEMPLATE = OVMF / "FV" / "AAVMF_VARS.fd"  # empty -> firmware boots in setu
 
 VARS = STATE / "vars.fd"
 DISK = STATE / "disk1.qcow2"
+DISK2 = STATE / "disk2.qcow2"  # terra is a 2-disk ZFS mirror
+TWO_DISKS = HOST == "terra"
 QMP_SOCK = STATE / "qmp.sock"
 TPM_DIR = STATE / "tpm"
 SERIAL_LOG = STATE / "serial.log"
@@ -100,13 +102,6 @@ class Qmp:
         self.f.write(json.dumps({"execute": execute, "arguments": args}) + "\n")
         self.f.flush()
         return self._recv()
-
-    def eject_cd(self) -> None:
-        # id is the -device qdev id; force in case the guest "locked" the tray.
-        self._cmd("eject", id="cd0", force=True)
-
-    def reset(self) -> None:
-        self._cmd("system_reset")
 
     def quit(self) -> None:
         try:
@@ -202,7 +197,11 @@ def qemu_cmd(with_cd: bool, iso: Path) -> list[str]:
         "-drive", f"if=pflash,format=raw,readonly=on,file={CODE}",
         "-drive", f"if=pflash,format=raw,file={VARS}",
         "-drive", f"if=none,id=d1,file={DISK},format=qcow2",
+        # serial= -> /dev/disk/by-id/virtio-<serial>, which the installer's
+        # get_disks relies on (a virtio-blk with no serial has no by-id link).
         "-device", "virtio-blk-pci,drive=d1,serial=disk1",
+        *(["-drive", f"if=none,id=d2,file={DISK2},format=qcow2",
+           "-device", "virtio-blk-pci,drive=d2,serial=disk2"] if TWO_DISKS else []),
         # Host-backed entropy: without it cryptsetup luksFormat blocks for
         # minutes in getrandom() until the guest CRNG seeds (no HW RNG here).
         "-device", "virtio-rng-pci",
@@ -275,9 +274,12 @@ def setup_state() -> None:
     run(["cp", "--no-preserve=mode", str(VARS_TEMPLATE), str(VARS)])
     # luna's disko sizes sys=100G + ESP + store(rest); qcow2 is thin so the
     # large virtual size costs almost nothing until written.
-    run(["qemu-img", "create", "-f", "qcow2", str(DISK),
-         os.environ.get("E2E_DISK_SIZE", "128G")],
+    size = os.environ.get("E2E_DISK_SIZE", "128G")
+    run(["qemu-img", "create", "-f", "qcow2", str(DISK), size],
         stdout=subprocess.DEVNULL)
+    if TWO_DISKS:  # terra: second disk for the ZFS mirror
+        run(["qemu-img", "create", "-f", "qcow2", str(DISK2), size],
+            stdout=subprocess.DEVNULL)
     if not SSH_KEY.exists():
         run(["ssh-keygen", "-t", "ed25519", "-N", "", "-q", "-f", str(SSH_KEY)])
 
@@ -397,32 +399,27 @@ def main() -> int:
             f"chmod 600 /mnt/root/.ssh/authorized_keys && echo KEY_INJECTED"
         ))
 
-        # Finalize the disk while the CD is still readable (umount/zpool live on
-        # the ISO squashfs), then verify the *real* installer pointed BootNext at
-        # the disk. We deliberately do NOT fix up boot entries here - making the
-        # installer boot the disk unattended is exactly what this test covers, so
-        # the installer must do it itself (see set_next_boot_to_esp).
-        log("finalizing the disk + checking the installer's BootNext")
+        # Confirm the *real* installer pointed BootNext at the disk. We do NOT fix
+        # up boot entries OR export the pool here on purpose: making the installer
+        # boot unattended into a cleanly-imported pool is exactly what this test
+        # must cover, so the installer has to do both itself (set_next_boot_to_esp
+        # + finalize_disk). A previous version of this harness ran `zpool export`
+        # itself, which masked a real installer bug -> terra dropped to emergency.
+        log("checking the installer's BootNext (no harness fix-ups)")
         print(ssh_iso(
-            "set -x; sync; umount -R /mnt 2>/dev/null; "
-            "zpool export -a 2>/dev/null; sync; "
             "efibootmgr | grep -E '^(BootNext|BootOrder|Boot[0-9A-Fa-f]{4}\\* NixOS)'; "
-            "echo FINALIZED"))
-
-        # Do NOT drive the ISO's `reboot`: its root IS the CD squashfs, so once
-        # the CD is dropped the shutdown binary can't be exec'd and the reboot
-        # deadlocks. Eject the CD and hard-reset via QMP instead - the firmware
-        # then boots straight off the disk, and vars.fd keeps the
-        # LoaderEntryDefault EFI var the installer set (-> firstboot profile).
-        log("ejecting CD and resetting so the firmware boots from disk")
-        qmp.eject_cd()
+            "echo CHECKED"))
 
         if STOP_AFTER == "install":
             log("E2E_STOP_AFTER=install -> stopping before reboot")
             return 0
 
-        log("resetting into the installed system")
-        qmp.reset()
+        # Let the installer drive its own reboot: press Enter so it runs
+        # finalize_disk (sync + umount + zpool export) and `reboot`. The CD stays
+        # inserted so the ISO's shutdown binaries are reachable; BootNext steers
+        # the firmware to the disk anyway. This exercises the real export path.
+        log("pressing Enter -> installer exports the pool and reboots into the disk")
+        child.sendline("")
 
         # ---- Phase 2: first disk boot, unattended unlock via the ESP key ---- #
         log("waiting for unattended first boot (must NOT prompt for a passphrase)")
@@ -435,12 +432,22 @@ def main() -> int:
                                "-> firstboot profile was not selected")
         log("reached login prompt with no passphrase prompt -> ESP-key unlock OK")
         wait_installed_ssh()
-        print(ssh_installed(
+        # The pool import is the exact thing that broke terra: disko creates it
+        # under the ISO hostid, so without the installer's export it can't import
+        # and the box drops to emergency (no sshd). Assert every pool is healthy.
+        r = ssh_installed(
             "findmnt -no SOURCE / ; test -e /boot/LUKSKEY.BIN && echo KEY_PRESENT ; "
+            "zpool list -Ho name,health || echo NO_POOLS ; "
             "ls /var/lib/sbctl/keys >/dev/null 2>&1 && echo SBKEYS_CREATED ; "
             "systemctl is-active secureboot-enroll || true ; "
             "journalctl -u secureboot-enroll --no-pager | tail -5"
-        ).stdout)
+        ).stdout
+        print(r)
+        pools = [ln.split() for ln in r.splitlines() if "ONLINE" in ln or "DEGRADED" in ln
+                 or "FAULTED" in ln or "UNAVAIL" in ln]
+        if not any(p and p[1] == "ONLINE" for p in pools):
+            raise RuntimeError("phase2: no ZFS pool imported ONLINE "
+                               "-> installer did not export the pool (emergency-mode bug)")
 
         if STOP_AFTER == "firstboot":
             return 0

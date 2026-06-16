@@ -320,7 +320,23 @@ download-buffer-size = 67108864"
     set_next_boot_to_esp || echo_warn "Could not set next boot to disk; pick it from the firmware menu."
   fi
   read -p "Press Enter to reboot..."
+  finalize_disk
   reboot
+}
+
+# Cleanly release the disk so the FIRST boot imports the pool. disko creates the
+# ZFS pool while running under the ISO's hostid (00000000); if we don't export
+# it, the installed system boots with a DIFFERENT hostId and ZFS refuses to
+# import ("pool was previously in use from another system") without -f, dropping
+# straight to emergency mode. Exporting clears that owner lock. Done right before
+# reboot (after the prompt) so /mnt stays available until the very end; all
+# best-effort so a stray busy mount never blocks the reboot.
+finalize_disk() {
+  echo_info "Unmounting and exporting the pool so the first boot is clean..."
+  sync
+  umount -R /mnt 2>/dev/null || true
+  zpool export -a 2>/dev/null || true
+  sync
 }
 
 main_menu() {
