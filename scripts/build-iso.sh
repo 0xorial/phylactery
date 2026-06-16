@@ -20,11 +20,11 @@ echo "==> Syncing $repo -> $vm:$dest"
 # Strip macOS xattrs so GNU tar in the guest doesn't choke; exclude build junk.
 COPYFILE_DISABLE=1 tar --no-xattrs --no-fflags --no-mac-metadata -czf - -C "$repo" \
   --exclude=.git --exclude=result --exclude='result.iso' --exclude=test/.vm . \
-  | limactl shell "$vm" -- bash -c \
+  | limactl shell --workdir /tmp "$vm" -- bash -c \
       "rm -rf '$dest' && mkdir -p '$dest' && tar --warning=no-unknown-keyword -xzf - -C '$dest'"
 
 echo "==> Building .#packages.$arch.installerIso in $vm (streaming to $out)"
-limactl shell "$vm" -- bash -lc \
+limactl shell --workdir /tmp "$vm" -- bash -lc \
   "cd '$dest' && p=\$(nix build '.#packages.$arch.installerIso' --no-link --print-out-paths) && cat \"\$p\"/iso/*.iso" \
   > "$out"
 

@@ -48,13 +48,12 @@ fi
 echo "==> Starting Lima if needed..."
 limactl start mynixos || true
 
-echo "==> Building ISO in Lima..."
-limactl shell mynixos -- bash -c "cd '$REPO_DIR' && nix build .#packages.aarch64-linux.installerIso"
-ISO_STORE_PATH=$(limactl shell mynixos -- bash -c "cd '$REPO_DIR' && nix build .#packages.aarch64-linux.installerIso --print-out-paths --no-link")
-ISO_PATH=$(limactl shell mynixos -- bash -c "ls $ISO_STORE_PATH/iso/*.iso")
-
-echo "==> Copying ISO to $MACOS_ISO..."
-limactl shell mynixos -- cat "$ISO_PATH" > "$MACOS_ISO"
+# Build + copy the ISO via build-iso.sh. (The old inline version ran
+# `cd "$REPO_DIR"` INSIDE the guest using the Mac's path, which the Lima VM
+# doesn't mount -> the cd failed, the && short-circuited, and nothing built.
+# build-iso.sh syncs the tree into the guest first, so it actually works.)
+echo "==> Building ISO in Lima and copying to $MACOS_ISO..."
+"$SCRIPT_DIR/build-iso.sh" "$MACOS_ISO"
 
 echo "==> Starting VM..."
 /Applications/UTM.app/Contents/MacOS/utmctl start "$VM_NAME"

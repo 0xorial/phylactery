@@ -60,18 +60,18 @@ else
   echo "==> Syncing $repo -> $vm:$dest"
   COPYFILE_DISABLE=1 tar --no-xattrs --no-fflags --no-mac-metadata -czf - -C "$repo" \
     --exclude=.git --exclude=result --exclude='result.iso' --exclude=test/.vm . \
-    | limactl shell "$vm" -- bash -c \
+    | limactl shell --workdir /tmp "$vm" -- bash -c \
         "rm -rf '$dest' && mkdir -p '$dest' && tar --warning=no-unknown-keyword -xzf - -C '$dest'"
 
   echo "==> Building $host closure in $vm (toplevel + diskoScript) and exporting it"
-  limactl shell "$vm" -- bash -lc \
+  limactl shell --workdir /tmp "$vm" -- bash -lc \
     "cd '$dest' && nix build --no-link '$cfg.toplevel' '$cfg.diskoScript' \
      && rm -rf /tmp/installer-cache \
      && nix copy --to 'file:///tmp/installer-cache?compression=none' '$cfg.toplevel' '$cfg.diskoScript'"
 
   echo "==> Copying cache from $vm -> $cache"
   rm -rf "$cache"; mkdir -p "$cache"
-  limactl shell "$vm" -- bash -c 'tar -C /tmp/installer-cache -cf - .' | tar -C "$cache" -xf -
+  limactl shell --workdir /tmp "$vm" -- bash -c 'tar -C /tmp/installer-cache -cf - .' | tar -C "$cache" -xf -
 fi
 
 ensure_firewall_allows
