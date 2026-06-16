@@ -15,34 +15,10 @@
 #
 # Usage:
 #   scripts/utm-new-vm.sh [name] [path-to-installer.iso]
-#   scripts/utm-new-vm.sh --reset-uefi <name>   # wipe enrolled keys -> setup mode
-#
-# Reinstalling onto an existing VM? Its firmware still holds the keys the last
-# install enrolled (user mode, enforcing), so the unsigned ISO gets rejected AND
-# the installer refuses. Run --reset-uefi first to drop back to setup mode.
 #
 # Env overrides: MEM_MB=8192  DISK_SIZE=40g  DISK_COUNT=2  CPU_COUNT=0  NO_OPEN=1
 #   (DISK_SIZE uses mkfile units: b/k/m/g. CPU_COUNT=0 -> UTM default.)
 set -euo pipefail
-
-docs="$HOME/Library/Containers/com.utmapp.UTM/Data/Documents"
-[ -d "$docs" ] || { echo "UTM Documents dir not found: $docs (is UTM installed?)" >&2; exit 1; }
-
-# --reset-uefi <name>: stop the VM and delete its EFI varstore so the next boot
-# starts in Secure Boot setup mode again (UTM recreates an empty store).
-if [ "${1:-}" = "--reset-uefi" ]; then
-  name="${2:?usage: utm-new-vm.sh --reset-uefi <name>}"
-  bundle="$docs/$name.utm"
-  [ -d "$bundle" ] || { echo "No such VM: $bundle" >&2; exit 1; }
-  /Applications/UTM.app/Contents/MacOS/utmctl stop "$name" 2>/dev/null || true
-  if [ -f "$bundle/Data/efi_vars.fd" ]; then
-    rm -f "$bundle/Data/efi_vars.fd"
-    echo "Reset '$name' UEFI variables -> next boot is Secure Boot SETUP MODE."
-  else
-    echo "'$name' has no efi_vars.fd yet -> already in setup mode."
-  fi
-  exit 0
-fi
 
 name="${1:-terra-luna-test}"
 iso="${2:-}"
@@ -50,6 +26,9 @@ mem_mb="${MEM_MB:-8192}"
 disk_size="${DISK_SIZE:-40g}"
 disk_count="${DISK_COUNT:-2}"
 cpu_count="${CPU_COUNT:-0}"
+
+docs="$HOME/Library/Containers/com.utmapp.UTM/Data/Documents"
+[ -d "$docs" ] || { echo "UTM Documents dir not found: $docs (is UTM installed?)" >&2; exit 1; }
 
 bundle="$docs/$name.utm"
 [ -e "$bundle" ] && { echo "A VM named '$name' already exists: $bundle" >&2; exit 1; }
