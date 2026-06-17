@@ -9,7 +9,7 @@ Two-host NixOS setup with encrypted ZFS and TPM unlock — `terra` (primary) and
 **Goal:** boot the installer in a UTM VM and install `terra` (2-disk) or `luna` (1-disk).
 
 ```bash
-git clone <your-fork> nix-terra-luna && cd nix-terra-luna
+git clone https://github.com/0xorial/phylactery.git && cd phylactery
 ./scripts/bootstrap-local.sh          # creates keys/admin.pub + disks.json stubs
 
 ./scripts/build-iso.sh                # needs Lima — see Prerequisites

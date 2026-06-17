@@ -10,7 +10,7 @@ mkdir -p keys hosts/terra hosts/luna
 
 if [[ ! -f keys/admin.pub ]]; then
   echo "==> Generating throwaway keys/admin.pub for CI"
-  ssh-keygen -t ed25519 -N "" -f keys/admin -C "ci@nix-terra-luna" >/dev/null
+  ssh-keygen -t ed25519 -N "" -f keys/admin -C "ci@phylactery" >/dev/null
   rm -f keys/admin
 fi
 

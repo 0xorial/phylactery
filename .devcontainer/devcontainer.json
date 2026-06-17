@@ -1,7 +1,7 @@
-// Dev harness for nix-terra-luna: Linux + nix + QEMU/swtpm, with Claude Code inside.
+// Dev harness for Phylactery: Linux + nix + QEMU/swtpm, with Claude Code inside.
 // Host setup (colima with nested virtualization) is documented in .devcontainer/README.md.
 {
-  "name": "nix-terra-luna",
+  "name": "phylactery",
   "image": "mcr.microsoft.com/devcontainers/base:bookworm",
 
   "features": {
@@ -22,9 +22,9 @@
 
   "mounts": [
     // Persist the nix store across container rebuilds
-    "source=nix-terra-luna-nix,target=/nix,type=volume",
+    "source=phylactery-nix,target=/nix,type=volume",
     // Persist Claude Code auth/config (run /login once in the first session)
-    "source=nix-terra-luna-claude,target=/home/vscode/.claude,type=volume"
+    "source=phylactery-claude,target=/home/vscode/.claude,type=volume"
   ],
 
   "remoteUser": "vscode",
@@ -32,5 +32,5 @@
   // KVM device node arrives with host gid; open it up for the dev user.
   // safe.directory: colima mounts the workspace root-owned, which nix's
   // libgit2 would otherwise refuse to read.
-  "postCreateCommand": "sudo chmod 666 /dev/kvm 2>/dev/null || true; git config --global --add safe.directory /workspaces/nix-terra-luna"
+  "postCreateCommand": "sudo chmod 666 /dev/kvm 2>/dev/null || true; git config --global --add safe.directory /workspaces/phylactery"
 }

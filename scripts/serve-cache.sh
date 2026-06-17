@@ -27,8 +27,8 @@ arch="${E2E_ARCH:-aarch64-linux}"
 vm="${LIMA_VM:-mynixos}"
 port="${CACHE_PORT:-15959}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-dest="/tmp/nix-terra-luna"
-cache="$HOME/.cache/nix-terra-luna-installer-cache"
+dest="/tmp/phylactery"
+cache="$HOME/.cache/phylactery-installer-cache"
 cfg=".#nixosConfigurations.$host-$arch.config.system.build"
 
 # Resolve the real interpreter (Homebrew's python3 is a symlink); the firewall

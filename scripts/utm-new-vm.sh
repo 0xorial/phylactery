@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create a UTM (QEMU/aarch64) VM preconfigured for the nix-terra-luna installer,
+# Create a UTM (QEMU/aarch64) VM preconfigured for the Phylactery installer,
 # so you stop hand-building them. It writes a .utm bundle directly:
 #
 #   - Hardware virtualization (Apple Hypervisor / HVF)   [QEMU.Hypervisor]
@@ -22,7 +22,7 @@
 #   (DISK_SIZE units: b/k/m/g/t. CPU_COUNT=0 -> UTM default.)
 set -euo pipefail
 
-name="${1:-terra-luna-test}"
+name="${1:-phylactery-test}"
 iso="${2:-}"
 mem_mb="${MEM_MB:-8192}"
 disk_size="${DISK_SIZE:-40g}"

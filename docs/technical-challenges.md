@@ -177,7 +177,7 @@ what each "profile" means.
 - **Fix:** run `scripts/serve-cache.sh`; script allows python through firewall once.
   Guest reaches Mac at Shared Network gateway (`192.168.64.1` or `.65.1`:15959).
 
-### `limactl shell` prints `cd: …/nix-terra-luna: No such file or directory`
+### `limactl shell` prints `cd: …/phylactery: No such file or directory`
 - **Cause:** limactl tries to `cd` to the host CWD inside the guest (path doesn't exist).
 - **Fix:** `--workdir /tmp` on all `limactl shell` calls in helper scripts.
 

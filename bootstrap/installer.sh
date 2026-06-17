@@ -394,7 +394,7 @@ main_menu() {
   wait_for_network
   echo ""
   echo "========================================"
-  echo "  NixOS Terra/Luna Installer"
+  echo "  Phylactery Installer"
   echo "========================================"
   MY_IP=$(get_my_ip)
   if [ -n "$MY_IP" ]; then

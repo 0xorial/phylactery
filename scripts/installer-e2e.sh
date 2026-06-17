@@ -14,7 +14,7 @@ set -euo pipefail
 
 vm="${LIMA_VM:-mynixos}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-dest="/tmp/nix-terra-luna"
+dest="/tmp/phylactery"
 stop="${E2E_STOP_AFTER:-}"
 host="${E2E_HOST:-luna}"
 

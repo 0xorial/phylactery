@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 vm="${LIMA_VM:-mynixos}"
 arch="${E2E_ARCH:-aarch64-linux}"
-dest="/tmp/nix-terra-luna"
+dest="/tmp/phylactery"
 repo="$(pwd)"
 
 if ! command -v limactl >/dev/null; then

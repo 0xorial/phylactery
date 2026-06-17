@@ -14,7 +14,7 @@ vm="${LIMA_VM:-mynixos}"
 arch="${E2E_ARCH:-aarch64-linux}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="${1:-./result.iso}"
-dest="/tmp/nix-terra-luna"
+dest="/tmp/phylactery"
 
 echo "==> Syncing $repo -> $vm:$dest"
 # Strip macOS xattrs so GNU tar in the guest doesn't choke; exclude build junk.

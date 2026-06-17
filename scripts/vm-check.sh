@@ -5,14 +5,14 @@
 #
 # Defaults: check=disk-encryption-lifecycle, arch=aarch64-linux.
 # The repo isn't mounted in the VM, so we tar the working tree into
-# /tmp/nix-terra-luna and build from there. `nix` lives only inside the VM.
+# /tmp/phylactery and build from there. `nix` lives only inside the VM.
 set -euo pipefail
 
 check="${1:-disk-encryption-lifecycle}"
 arch="${2:-aarch64-linux}"
 vm="${LIMA_VM:-mynixos}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-dest="/tmp/nix-terra-luna"
+dest="/tmp/phylactery"
 
 # REBUILD=1 forces the VM test to actually run (and stream its boot log) even
 # when the result is already cached - otherwise a cached pass returns instantly
