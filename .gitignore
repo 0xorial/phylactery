@@ -2,6 +2,7 @@
 __pycache__/
 /result
 result.iso
+result-*.iso
 .qemu-state/
 .e2e-state/
 test/.vm/
