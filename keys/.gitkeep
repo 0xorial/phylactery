@@ -1,8 +1,5 @@
 # SSH public keys for admin access (install-time root login).
 #
-# After cloning, run once:
-#   ./scripts/bootstrap-local.sh
-#
-# Or manually:
 #   cp ~/.ssh/id_ed25519.pub keys/admin.pub
-#   cp hosts/terra/disks.json.example hosts/terra/disks.json
+#
+# For tests/CI: ./scripts/ci-prep.sh (generates a throwaway key if missing)

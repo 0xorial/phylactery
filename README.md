@@ -1,38 +1,33 @@
 # Phylactery
 
-> *A phylactery is the vessel that holds what must not be lost — destroy the body and it endures; from it, you return. Here it's your data: encrypted at rest, replicated, and provably recoverable, so it survives the loss of any single machine.*
+> _A phylactery is the vessel that holds what must not be lost — destroy the body and it endures; from it, you return. Here it's your data: encrypted at rest, replicated, and provably recoverable, so it survives the loss of any single machine._
 
 Two-host NixOS setup with encrypted ZFS and TPM unlock — `terra` (primary) and `luna` (backup).
 
 ## Quick start
 
-**Goal:** boot the installer in a UTM VM and install `terra` (2-disk) or `luna` (1-disk).
+First time? Run through the install in a VM before touching real hardware ([Testing](#testing)).
+**Where do I get the ISO?** You build it. Put your SSH key in `keys/admin.pub` first — it's baked into the install. No prebuilt download yet.
 
-```bash
-git clone https://github.com/0xorial/phylactery.git && cd phylactery
-./scripts/bootstrap-local.sh          # creates keys/admin.pub + disks.json stubs
+1. **Prepare** (on a machine with Nix):
+   ```bash
+   git clone https://github.com/0xorial/phylactery.git && cd phylactery
+   cp ~/.ssh/id_ed25519.pub keys/admin.pub
+   ./scripts/build-iso.sh    # -> result.iso  (on Mac: needs Lima, see below)
+   ```
 
-./scripts/build-iso.sh                # needs Lima — see Prerequisites
-./scripts/utm-new-vm.sh my-terra ./result.iso
-# Boot the VM. In the installer shell:
-./bootstrap/installer.sh terra
-```
-
-Then **reboot three times** (no passphrase at the console):
+2. **Install terra** (2 disks) or **luna** (1 disk): boot `result.iso` on the target — UEFI, TPM, Secure Boot in **setup mode**. The installer menu opens; pick the host and map disks. Save the recovery passphrase. Reboot when prompted, then twice more ([timeline](docs/install-enrollment-flow.md)).
 
 | Boot | What happens |
-|------|----------------|
+| ---- | ------------ |
 | 0 | Installer partitions, installs, reboots |
 | 1 | SB keys enrolled (`tpm-unlock-status` FAILED is normal) → reboot |
 | 2 | TPM bound, ESP key wiped → reboot |
-| 3+ | Steady state — TPM-only unlock |
+| 3+ | TPM-only unlock |
 
-Full timeline: [docs/install-enrollment-flow.md](docs/install-enrollment-flow.md).  
+3. **Install luna** after terra is up: repeat with a 1-disk machine, then wire replication ([post-install](#post-install)).
+
 Gotchas: [docs/technical-challenges.md](docs/technical-challenges.md).
-
-For **luna** (single disk): `DISK_COUNT=1 ./scripts/utm-new-vm.sh my-luna ./result.iso` then `./bootstrap/installer.sh luna`.
-
-**Faster installs:** run `./scripts/serve-cache.sh terra` on the Mac before booting the installer.
 
 ---
 
@@ -40,48 +35,51 @@ For **luna** (single disk): `DISK_COUNT=1 ./scripts/utm-new-vm.sh my-luna ./resu
 
 Self-hosting has a gap between resilience and security that commercial platforms solved long ago. Doing it properly needs two things:
 
-- **Disk encryption by default.** Every serious manufacturer ships it out of the box (Apple FileVault, Microsoft BitLocker) — on Linux it's still DIY. This repo reproduces that "it just works" experience: all partitions LUKS-encrypted, Secure Boot with auto-enrolled keys, and TPM-based auto-unlock so the machines boot unattended. A passphrase is only asked for when the TPM or boot chain can't be trusted.
+- **Disk encryption by default.** Every serious manufacturer ships it out of the box (Apple FileVault, Microsoft BitLocker) — on Linux it's still DIY. This repo reproduces that "it just works" experience: all partitions LUKS-encrypted, Secure Boot with auto-enrolled keys, and TPM-based auto-unlock so the machines boot unattended, while still resistant to an evil-maid attack.
 - **Real backups: 3-2-1.** Two local copies and one remote — and "serious" backups also mean integrity verification and recovery tests, not just copying files. ZFS is the foundation: checksummed blocks, atomic snapshots, and scrubs, with terra's mirror plus replication to luna as the local copies and a remote leg to follow.
 
 ## Hosts
 
 ### Terra (primary)
+
 - 2 HDDs: boot+sys+data, data mirror
 - ZFS mirror pool `tank` for data
 - Docker with storage on ZFS
 - Daily ZFS replication to luna (sanoid snapshots + syncoid send/receive)
 
 ### Luna (backup)
+
 - Single disk: boot+sys+store
 - ZFS pool `store` for backups
 - Receives terra's snapshots via `zfs receive` (unmounted, prune-only retention)
 
 ## Features
+
 - **Secure Boot**: Auto-generated keys, signed boot via lanzaboote
 - **TPM Unlock**: Unattended boot — a `firstboot` profile unlocks via an ESP key file until the TPM is bound (PCR7), then the cleartext key is wiped and boot switches to a clean TPM-only profile; recovery passphrase as fallback
-- **ZFS**: Compression, snapshots (sanoid), checksummed replication (syncoid), auto-scrub
+- **ZFS**: Live snapshotting (point-in-time copies while the pool stays online), compression, sanoid schedules, checksummed replication (syncoid), auto-scrub
 
 ## Prerequisites
 
-| Tool | Why |
-|------|-----|
-| [Nix](https://nixos.org/download) with flakes | Build and test |
-| [UTM](https://mac.getutm.app) | VM for install trials (Mac) |
-| [Lima](https://lima-vm.io) VM named **`mynixos`** with Nix | Mac can't build `aarch64-linux` ISOs natively — `build-iso.sh` uses Lima |
-| **8 GB+ RAM** for the VM | Installer eval OOMs at 4 GB |
-| Firmware in **Secure Boot setup mode** | Installer refuses otherwise; `utm-new-vm.sh` seeds this |
+**Target hardware:** UEFI, TPM 2.0, Secure Boot capable. Firmware in setup mode before install.
 
-After cloning, run `./scripts/bootstrap-local.sh` once — it creates `keys/admin.pub`
-(your SSH key, or a throwaway for trials) and `hosts/*/disks.json` from the examples.
-The installer also auto-detects disk IDs and rewrites `disks.json` during install.
+**To build the ISO:**
+
+| Tool | Why |
+| ---- | --- |
+| [Nix](https://nixos.org/download) with flakes | Build the installer ISO |
+| [Lima](https://lima-vm.io) (`mynixos`) | Only on Mac — can't build `aarch64-linux` natively |
+| `keys/admin.pub` | Your SSH pubkey, before `build-iso.sh` |
 
 **Lab-only:** initrd emergency access is enabled without a password for debuggability.
 Set a yescrypt hash in `modules/common.nix` before any real deployment.
 
 ## Testing
 
+**Try it on Mac without hardware:** [UTM](https://mac.getutm.app) + `./scripts/utm-new-vm.sh <name> ./result.iso` (use `DISK_COUNT=1` for luna). Optional: `./scripts/serve-cache.sh` to speed up the install.
+
 ```bash
-./scripts/bootstrap-local.sh    # if you haven't already
+./scripts/ci-prep.sh            # creates disks.json + throwaway admin.pub for flake check
 
 # Mac + Lima — NixOS VM tests (~8 min)
 ./test/run-tests.sh
