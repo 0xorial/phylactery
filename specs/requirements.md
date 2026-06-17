@@ -1,4 +1,6 @@
-# NixOS Terra/Luna - Requirements
+# Phylactery - Requirements
+
+Two-host NixOS setup (`terra` primary, `luna` backup).
 
 ## Hosts
 

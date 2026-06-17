@@ -1,6 +1,8 @@
-# NixOS Terra & Luna
+# Phylactery
 
-Two-host NixOS setup with encrypted ZFS and TPM unlock.
+> *A phylactery is the vessel that holds what must not be lost — destroy the body and it endures; from it, you return. Here it's your data: encrypted at rest, replicated, and provably recoverable, so it survives the loss of any single machine.*
+
+Two-host NixOS setup with encrypted ZFS and TPM unlock — `terra` (primary) and `luna` (backup).
 
 ## Quick start
 

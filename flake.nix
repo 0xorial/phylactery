@@ -1,5 +1,5 @@
 {
-  description = "NixOS configurations for terra and luna";
+  description = "Phylactery — encrypted-by-default NixOS hosts (terra + luna) with ZFS replication";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
