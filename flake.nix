@@ -64,11 +64,30 @@
       # Self-contained installer ISO with embedded flake
       installerIso = (lib.nixosSystem {
         inherit system;
-        modules = [ 
+        modules = [
           ./bootstrap/iso.nix
           {
-            # Embed the flake source into the ISO
-            environment.etc."nixos-installer".source = ./.;
+            # Embed the flake source into the ISO — but ONLY the files the
+            # installer's `nix build .#nixosConfigurations.<host>` actually
+            # needs. Embedding `./.` made ANY repo change (scripts/, test/,
+            # docs/, README) rebuild the ISO; this allowlist scopes rebuilds
+            # to changes that genuinely alter the installed system.
+            environment.etc."nixos-installer".source = lib.fileset.toSource {
+              root = ./.;
+              fileset = lib.fileset.unions [
+                ./flake.nix
+                ./flake.lock
+                ./modules
+                ./keys
+                ./bootstrap
+                # hosts/ WITHOUT the per-host disks.json: the e2e bakes those
+                # (virtio-disk1/2) and they must NOT enter the ISO, or the ISO
+                # rebuilds per host and stops being shared. The installer writes
+                # disks.json at install time (non-hermetic), and the hermetic
+                # path uses the pre-built closure, so the ISO never needs it.
+                (lib.fileset.fileFilter (f: f.name != "disks.json") ./hosts)
+              ];
+            };
           }
         ];
       }).config.system.build.isoImage;

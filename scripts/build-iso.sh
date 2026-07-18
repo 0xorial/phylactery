@@ -19,7 +19,7 @@ dest="/tmp/phylactery"
 echo "==> Syncing $repo -> $vm:$dest"
 # Strip macOS xattrs so GNU tar in the guest doesn't choke; exclude build junk.
 COPYFILE_DISABLE=1 tar --no-xattrs --no-fflags --no-mac-metadata -czf - -C "$repo" \
-  --exclude=.git --exclude=result --exclude='result.iso' --exclude=test/.vm . \
+  --exclude=.git --exclude=result --exclude='result*.iso' --exclude=.DS_Store --exclude=test/.vm . \
   | limactl shell --workdir /tmp "$vm" -- bash -c \
       "rm -rf '$dest' && mkdir -p '$dest' && tar --warning=no-unknown-keyword -xzf - -C '$dest'"
 

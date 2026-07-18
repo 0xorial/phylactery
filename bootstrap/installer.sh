@@ -291,8 +291,18 @@ EOF
     [ -n "$GATEWAY" ] && LOCAL_CACHE="$GATEWAY:15959"
   fi
   if [ -n "$LOCAL_CACHE" ] && curl -sf --connect-timeout 3 "http://$LOCAL_CACHE/nix-cache-info" >/dev/null; then
-    echo_info "Using local cache first: http://$LOCAL_CACHE"
-    SUBSTITUTERS="http://$LOCAL_CACHE?priority=1 https://lanzaboote.cachix.org?priority=5 https://cache.nixos.org?priority=10"
+    # Hermetic test mode: the e2e harness (scripts/installer_e2e.py) drops a
+    # "hermetic" marker into the cache it serves after scripts/e2e-prefetch.sh
+    # populated it. Honor it by using the local cache as the ONLY substituter:
+    # a miss then fails loudly instead of silently fetching upstream mid-test.
+    if curl -sf --connect-timeout 3 "http://$LOCAL_CACHE/hermetic" >/dev/null; then
+      echo_info "Using local cache ONLY (hermetic test mode): http://$LOCAL_CACHE"
+      SUBSTITUTERS="http://$LOCAL_CACHE?priority=1"
+      HERMETIC_CACHE=1
+    else
+      echo_info "Using local cache first: http://$LOCAL_CACHE"
+      SUBSTITUTERS="http://$LOCAL_CACHE?priority=1 https://lanzaboote.cachix.org?priority=5 https://cache.nixos.org?priority=10"
+    fi
   else
     [ -n "$LOCAL_CACHE" ] && echo_warn "Local cache http://$LOCAL_CACHE not reachable - using cache.nixos.org."
     # lanzaboote Cachix still avoids compiling the lzbt-systemd Rust tool.
@@ -305,14 +315,34 @@ trusted-public-keys = $TRUSTED_KEYS
 require-sigs = false
 download-buffer-size = 67108864"
 
-  # Run disko via flake's disko script
-  echo_info "Partitioning disks..."
-  DISKO_SCRIPT=$(nix build "$FLAKE_DIR#nixosConfigurations.$host-$ARCH.config.system.build.diskoScript" --no-link --print-out-paths "${NIX_OPTS[@]}")
-  bash "$DISKO_SCRIPT"
+  if [ "${HERMETIC_CACHE:-0}" = 1 ]; then
+    # Hermetic test mode: the harness pre-evaluated the system in phase A and
+    # published the store paths next to the cache. Consume them directly — no
+    # in-guest flake eval (slow and variance-prone on emulated CPU). Missing
+    # paths are a prefetch bug and must fail loudly, never fall back to eval.
+    DISKO_SCRIPT=$(curl -sf "http://$LOCAL_CACHE/disko-script-$host") && [ -n "$DISKO_SCRIPT" ] || {
+      echo_warn "FATAL: hermetic cache does not publish disko-script-$host"; exit 1; }
+    SYSTEM_TOPLEVEL=$(curl -sf "http://$LOCAL_CACHE/toplevel-$host") && [ -n "$SYSTEM_TOPLEVEL" ] || {
+      echo_warn "FATAL: hermetic cache does not publish toplevel-$host"; exit 1; }
+    echo_info "Partitioning disks (pre-evaluated: $DISKO_SCRIPT)..."
+    nix-store --realise "$DISKO_SCRIPT" >/dev/null
+    # The script was evaluated OUTSIDE this guest — refuse to run it against a
+    # different disk than the one actually selected in the menu.
+    grep -q "$disk1" "$DISKO_SCRIPT" || {
+      echo_warn "FATAL: pre-evaluated disko script does not target the chosen disk ($disk1)"; exit 1; }
+    bash "$DISKO_SCRIPT"
+    echo_info "Installing NixOS (pre-built system: $SYSTEM_TOPLEVEL)..."
+    nixos-install --system "$SYSTEM_TOPLEVEL" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
+  else
+    # Run disko via flake's disko script
+    echo_info "Partitioning disks..."
+    DISKO_SCRIPT=$(nix build "$FLAKE_DIR#nixosConfigurations.$host-$ARCH.config.system.build.diskoScript" --no-link --print-out-paths "${NIX_OPTS[@]}")
+    bash "$DISKO_SCRIPT"
 
-  # Install NixOS (NIX_CONFIG ensures daemon uses local cache)
-  echo_info "Installing NixOS..."
-  nixos-install --flake "$FLAKE_DIR#$host-$ARCH" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
+    # Install NixOS (NIX_CONFIG ensures daemon uses local cache)
+    echo_info "Installing NixOS..."
+    nixos-install --flake "$FLAKE_DIR#$host-$ARCH" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
+  fi
   
   # Stage the first-boot key on the (unencrypted) ESP. The initrd reads it from
   # there to unlock unattended; tpm-auto-enroll wipes it after binding the TPM.

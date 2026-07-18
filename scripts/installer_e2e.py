@@ -42,6 +42,7 @@ import json
 import os
 import re
 import socket
+import shutil
 import subprocess
 import sys
 import time
@@ -55,15 +56,26 @@ REPO = Path(os.environ.get("E2E_REPO", os.getcwd()))
 STATE = Path(os.environ.get("E2E_STATE", f"{REPO}-e2e-state"))
 HOST = os.environ.get("E2E_HOST", "luna")  # single-disk = simplest real install
 STOP_AFTER = os.environ.get("E2E_STOP_AFTER", "")  # "", install, firstboot, sb-enroll, tpm-bind
-SSH_PORT = 2222
+SSH_PORT = int(os.environ.get("E2E_SSH_PORT", "2222"))  # host-side fwd to guest :22
 ARCH = os.environ.get("E2E_ARCH", "aarch64-linux")
 
-OVMF = Path(os.environ["E2E_OVMF"])  # OVMFFull.fd store path (from the wrapper)
-# CODE/VARS default to the OVMFFull/AAVMF build but can each be overridden so the
-# e2e can run UTM's exact firmware (E2E_CODE=.../edk2-aarch64-secure-code.fd, 64
-# MiB like AAVMF) and reproduce its Secure Boot / TPM PCR7 behavior, not AAVMF's.
-CODE = Path(os.environ.get("E2E_CODE", OVMF / "FV" / "AAVMF_CODE.fd"))
-VARS_TEMPLATE = Path(os.environ.get("E2E_VARS", OVMF / "FV" / "AAVMF_VARS.fd"))  # empty -> setup mode
+# Accelerator: "kvm" inside a Linux VM/container (CI, devcontainer), "hvf" for
+# qemu running natively on macOS (one virtualization level, near-native CPU).
+ACCEL = os.environ.get("E2E_ACCEL", "kvm")
+
+# Firmware: E2E_CODE/E2E_VARS win when set (e.g. UTM's edk2 on a Mac);
+# otherwise both derive from the OVMFFull store path in E2E_OVMF.
+_ovmf = os.environ.get("E2E_OVMF")
+OVMF = Path(_ovmf) if _ovmf else None
+def _fw(env_key: str, fv_name: str) -> Path:
+    v = os.environ.get(env_key)
+    if v:
+        return Path(v)
+    if OVMF:
+        return OVMF / "FV" / fv_name
+    sys.exit(f"{env_key} is not set and E2E_OVMF is missing to derive it")
+CODE = _fw("E2E_CODE", "AAVMF_CODE.fd")
+VARS_TEMPLATE = _fw("E2E_VARS", "AAVMF_VARS.fd")  # empty -> setup mode
 
 VARS = STATE / "vars.fd"
 DISK = STATE / "disk1.qcow2"
@@ -76,7 +88,15 @@ SSH_KEY = STATE / "harness_ed25519"
 CACHE_DIR = STATE / "cache"
 CACHE_PORT = 15959  # installer probes http://<gateway>:15959 == 10.0.2.2 from the guest
 
-NIX = ["nix", "--extra-experimental-features", "nix-command flakes"]
+# Hermetic mode (set by the wrappers after scripts/e2e-prefetch.sh has run):
+# host-side nix goes --offline and the served cache carries a "hermetic"
+# marker that makes the guest use it as the ONLY substituter. Test timing then
+# cannot depend on the network; anything missing is a loud prefetch bug.
+HERMETIC = os.environ.get("E2E_HERMETIC", "0") == "1"
+
+NIX = ["nix", "--extra-experimental-features", "nix-command flakes"] + (
+    ["--offline"] if HERMETIC else []
+)
 
 
 def log(msg: str) -> None:
@@ -161,12 +181,19 @@ SSH_BASE = [
 
 
 def ssh_iso(cmd: str) -> str:
-    """Run a command on the booted ISO (root password 'root')."""
-    out = subprocess.run(
-        ["sshpass", "-p", "root", "ssh", *SSH_BASE, cmd],
-        capture_output=True, text=True,
-    )
-    return out.stdout + out.stderr
+    """Run a command on the booted ISO (root password 'root').
+
+    Password auth is driven with pexpect instead of sshpass so the harness
+    runs on hosts without sshpass (macOS)."""
+    child = pexpect.spawn("ssh", [*SSH_BASE, cmd],
+                          encoding="utf-8", codec_errors="replace", timeout=300)
+    i = child.expect([r"(?i)password:", pexpect.EOF])
+    if i == 0:
+        child.sendline("root")
+        child.expect(pexpect.EOF)
+    out = child.before or ""
+    child.close()
+    return out
 
 
 def ssh_installed(cmd: str, timeout: int = 10) -> subprocess.CompletedProcess:
@@ -226,7 +253,7 @@ def reboot_and_expect_unattended(child: pexpect.spawn, phase: str) -> None:
 def qemu_cmd(with_cd: bool, iso: Path) -> list[str]:
     args = [
         "qemu-system-aarch64",
-        "-machine", "virt,accel=kvm,gic-version=3",
+        "-machine", f"virt,accel={ACCEL},gic-version=3",
         # 8 GiB: the full-system flake eval in the guest is memory-hungry and
         # GC-thrashes (CPU pegged, no progress) at 4 GiB. argon2id's RAM-scaled
         # KDF cost — the original reason to starve the guest — is pinned by the
@@ -264,6 +291,13 @@ def qemu_cmd(with_cd: bool, iso: Path) -> list[str]:
 # Phases
 # --------------------------------------------------------------------------- #
 def build_iso() -> Path:
+    if os.environ.get("E2E_CACHE_PREBUILT") == "1" or os.environ.get("E2E_CACHE_REMOTE") == "1":
+        iso = STATE / "installer.iso"
+        if not iso.exists():
+            sys.exit(f"prebuilt ISO expected at {iso} but missing — the "
+                     "container must build + copy it to the Mac first")
+        log(f"ISO (prebuilt): {iso}")
+        return iso
     log("building installer ISO")
     out = subprocess.run(
         [*NIX, "build", f".#packages.{ARCH}.installerIso",
@@ -286,13 +320,86 @@ def serve_local_cache():
     installer already sets require-sigs=false for this cache, so no signing.
     """
     if os.environ.get("E2E_LOCAL_CACHE", "1") != "1":
+        if HERMETIC:
+            raise RuntimeError("E2E_HERMETIC=1 requires the local cache "
+                               "(E2E_LOCAL_CACHE=0 contradicts it)")
         return None
+    if os.environ.get("E2E_CACHE_REMOTE") == "1":
+        # VM-on-Mac flow: the cache is served by the dev container and reached
+        # via a Mac-side port forward (10.0.2.2:15959 -> Mac localhost ->
+        # container). The container owns the cache dir, marker and path files;
+        # this driver serves nothing. Sanity-check the forward is answering.
+        try:
+            import urllib.request
+            urllib.request.urlopen(
+                f"http://127.0.0.1:{CACHE_PORT}/nix-cache-info", timeout=5).read()
+        except Exception as e:
+            raise RuntimeError(
+                f"E2E_CACHE_REMOTE=1 but the forwarded cache at "
+                f"127.0.0.1:{CACHE_PORT} is not answering ({e}). "
+                "Start the container cache server + Mac forwarder first.")
+        log(f"cache is REMOTE (dev container via forward on {CACHE_PORT}); "
+            "guest reaches it at 10.0.2.2")
+        return None
+    if os.environ.get("E2E_CACHE_PREBUILT") == "1":
+        # Mac flow: phase A ran in the devcontainer and exported the cache,
+        # path files, ISO and firmware to the shared state dir. This host has
+        # no (Linux) nix — verify completeness and serve, nothing else.
+        missing = [f for f in
+                   ("nix-cache-info", f"toplevel-{HOST}", f"disko-script-{HOST}")
+                   if not (CACHE_DIR / f).exists()]
+        if missing:
+            raise RuntimeError(
+                f"prebuilt cache incomplete ({missing}) — run "
+                "scripts/e2e-prefetch.sh with E2E_EXPORT_ARTIFACTS=1 first")
+        marker = CACHE_DIR / "hermetic"
+        if HERMETIC:
+            marker.write_text("1\n")
+            log("hermetic: guest will use the local cache as its ONLY substituter")
+        elif marker.exists():
+            marker.unlink()
+        log(f"serving PREBUILT cache {CACHE_DIR} on 0.0.0.0:{CACHE_PORT} "
+            f"(guest sees 10.0.2.2:{CACHE_PORT})")
+        return subprocess.Popen(
+            ["python3", "-c",
+             "import http.server,socketserver,sys,os;os.chdir(sys.argv[1]);"
+             "socketserver.ThreadingTCPServer.allow_reuse_address=True;"
+             f"socketserver.ThreadingTCPServer(('0.0.0.0',{CACHE_PORT}),"
+             "http.server.SimpleHTTPRequestHandler).serve_forever()",
+             str(CACHE_DIR)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     cfg = f".#nixosConfigurations.{HOST}-{ARCH}.config.system.build"
-    log("populating local cache (first run fetches the closure from upstream)")
-    run([*NIX, "build", "--no-link", "--no-write-lock-file",
-         f"{cfg}.toplevel", f"{cfg}.diskoScript"], cwd=REPO)
+    # Bake the harness's deterministic disk ids (qemu serial=disk1/disk2 ->
+    # /dev/disk/by-id/virtio-diskN) before evaluating — the guest consumes
+    # these closures without re-evaluating, so the disk identity is fixed HERE.
+    # Same content e2e-prefetch.sh writes, so this stays a cached no-op.
+    disks = {"disk1": "virtio-disk1"}
+    if TWO_DISKS:
+        disks["disk2"] = "virtio-disk2"
+    (REPO / "hosts" / HOST / "disks.json").write_text(
+        json.dumps(disks, indent=2) + "\n")
+    # With prefetch (scripts/e2e-prefetch.sh) done, both steps are fast no-ops;
+    # in hermetic mode --offline turns a missed prefetch into a loud failure.
+    log("populating local cache (no-op when scripts/e2e-prefetch.sh ran)")
+    paths = run([*NIX, "build", "--no-link", "--no-write-lock-file",
+                 "--print-out-paths", f"{cfg}.toplevel", f"{cfg}.diskoScript"],
+                cwd=REPO, capture_output=True, text=True).stdout.strip().splitlines()
+    toplevel, disko_script = paths[-2], paths[-1]
     run([*NIX, "copy", "--to", f"file://{CACHE_DIR}?compression=none",
          f"{cfg}.toplevel", f"{cfg}.diskoScript"], cwd=REPO)
+    # Publish the evaluated store paths next to the NARs: a hermetic guest
+    # consumes these (disko + nixos-install --system) instead of re-running
+    # the whole flake eval on emulated CPU — the single biggest source of
+    # run-to-run variance this harness had.
+    (CACHE_DIR / f"toplevel-{HOST}").write_text(toplevel + "\n")
+    (CACHE_DIR / f"disko-script-{HOST}").write_text(disko_script + "\n")
+    log(f"published pre-evaluated paths for {HOST}: {toplevel}")
+    marker = CACHE_DIR / "hermetic"
+    if HERMETIC:
+        marker.write_text("1\n")
+        log("hermetic: guest will use the local cache as its ONLY substituter")
+    elif marker.exists():
+        marker.unlink()
     log(f"serving {CACHE_DIR} on 0.0.0.0:{CACHE_PORT} (guest sees 10.0.2.2:{CACHE_PORT})")
     return subprocess.Popen(
         ["python3", "-c",
@@ -310,7 +417,9 @@ def setup_state() -> None:
         run(["rm", "-rf", str(TPM_DIR)])
     STATE.mkdir(parents=True, exist_ok=True)
     TPM_DIR.mkdir(parents=True, exist_ok=True)
-    run(["cp", "--no-preserve=mode", str(VARS_TEMPLATE), str(VARS)])
+    # shutil instead of `cp --no-preserve=mode`: BSD cp (macOS) lacks the flag.
+    shutil.copyfile(VARS_TEMPLATE, VARS)
+    os.chmod(VARS, 0o644)
     # luna's disko sizes sys=100G + ESP + store(rest); qcow2 is thin so the
     # large virtual size costs almost nothing until written.
     size = os.environ.get("E2E_DISK_SIZE", "128G")
@@ -378,6 +487,25 @@ echo CSWRAP_OK
         raise RuntimeError("failed to inject fast-KDF cryptsetup shim")
 
 
+def remove_fast_kdf(cs_bin: str) -> None:
+    """Undo the shim once disko is done, BEFORE nixos-install copies the closure.
+
+    The shim bind-mounts a wrapper over cryptsetup's store binary; that mutates
+    a content-addressed store path, so copying it into /mnt fails with a fatal
+    'hash mismatch' (in hermetic mode the local cache is the ONLY substituter,
+    so there is no clean copy to fall back to and the install wedges). disko
+    only needs the shim for its one luksFormat, so we drop the bind-mount the
+    moment partitioning finishes — the path reverts to the ISO's real binary
+    and the closure copy sees the correct hash.
+    """
+    real = f"{cs_bin}/bin/cryptsetup"
+    out = ssh_iso(f"umount {real} 2>/dev/null || umount -l {real} 2>/dev/null; "
+                  f"grep -q {real} /proc/mounts && echo STILL_MOUNTED || echo CSWRAP_REMOVED")
+    print(out)
+    if "CSWRAP_REMOVED" not in out:
+        raise RuntimeError("failed to remove fast-KDF shim before closure copy")
+
+
 def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
     """Drive the real interactive menu; return the recovery passphrase."""
     log("waiting for installer menu")
@@ -395,7 +523,13 @@ def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
     child.sendline("yes")
 
     log("installer running disko + nixos-install (this pulls from caches)...")
-    # eval + copying the ~2.5 GB system closure into /mnt; generous ceiling.
+    if cs_bin:
+        # disko is done once the installer announces the install step; drop the
+        # cryptsetup shim NOW, before the closure copy reads that store path.
+        child.expect(r"Installing NixOS", timeout=int(os.environ.get("E2E_DISKO_TIMEOUT", "900")))
+        log("disko done -> removing fast-KDF shim before the closure copy")
+        remove_fast_kdf(cs_bin)
+    # copying the ~2.5 GB system closure into /mnt; generous ceiling.
     child.expect(r"RECOVERY PASSPHRASE", timeout=int(os.environ.get("E2E_INSTALL_TIMEOUT", "3600")))
     # The serial console emits CR-CR-LF, so allow >1 CR around the value line.
     child.expect(r"\r*\n\s+(\S+)\r*\n", timeout=30)
@@ -405,11 +539,60 @@ def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
     return passphrase
 
 
+def capture_diag(tag: str) -> None:
+    """Dump comprehensive guest diagnostics to STATE/diag-<tag>.txt so a failure
+    can be analysed offline (the old `journalctl | tail -15` hid the cause)."""
+    cmd = (
+        "echo '### secureboot'; "
+        "od -An -tu1 -j4 /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c 2>/dev/null; "
+        "echo; echo '### lsblk'; lsblk -o NAME,LABEL,FSTYPE,MOUNTPOINT 2>/dev/null; "
+        "echo '### crypttab (running system)'; cat /etc/crypttab 2>/dev/null; "
+        "echo '### per-device LUKS tokens (is there a tpm2 token?)'; "
+        "for d in sys data1 data2 store; do p=/dev/disk/by-partlabel/$d; "
+        "  if [ -e \"$p\" ]; then echo \"--- $d ($p) ---\"; "
+        "    cryptsetup luksDump \"$p\" 2>&1 | grep -iE 'tokens:|tpm2|keyslots:|[0-9]+: '; fi; done; "
+        "echo '### tpm-auto-enroll unit (what NAME=DEVICE args it was invoked with)'; "
+        "systemctl cat tpm-auto-enroll 2>/dev/null; "
+        "echo '### tpm-auto-enroll status'; systemctl status tpm-auto-enroll --no-pager 2>/dev/null; "
+        "echo '### FULL tpm-auto-enroll journal (all boots)'; "
+        "journalctl -u tpm-auto-enroll --no-pager 2>/dev/null; "
+        "echo '### systemd-cryptenroll lines'; journalctl --no-pager 2>/dev/null | grep -i cryptenroll; "
+        "echo '### tpm/enroll/crypt errors'; "
+        "journalctl --no-pager 2>/dev/null | grep -iE 'tpm|enroll|crypt' | grep -iE 'error|fail|invalid|refus|not '; "
+    )
+    try:
+        out = ssh_installed(cmd, timeout=90).stdout
+    except Exception as e:
+        out = f"(diag capture failed: {e})"
+    (STATE / f"diag-{tag}.txt").write_text(out)
+
+    # FULL guest journal for this boot — every unit, incl. the initrd's unlock
+    # attempts (the "internal logs"), not a filtered slice.
+    try:
+        journal = ssh_installed(
+            "journalctl -b --no-pager -o short-precise 2>/dev/null", timeout=120).stdout
+    except Exception as e:
+        journal = f"(journal capture failed: {e})"
+    (STATE / f"journal-{tag}.txt").write_text(journal)
+
+    # snapshot the full serial console up to this point (survives later phases)
+    try:
+        SERIAL_LOG.exists() and shutil.copyfile(SERIAL_LOG, STATE / f"serial-{tag}.log")
+    except Exception:
+        pass
+    log(f"detailed logs saved: diag-{tag}.txt ({len(out)}B), "
+        f"journal-{tag}.txt ({len(journal)}B), serial-{tag}.log")
+
+
 def main() -> int:
     iso = build_iso()
     setup_state()
     cache = serve_local_cache()
-    cs_bin = disko_cryptsetup_path()
+    # The fast-KDF cryptsetup shim exists because argon2 mis-benchmarks under
+    # NESTED KVM. Under hvf (native macOS, one virt level) the CPU is
+    # near-native, the benchmark behaves, and skipping the shim also avoids
+    # poisoning the store path for the later /mnt copy.
+    cs_bin = disko_cryptsetup_path() if ACCEL == "kvm" else None
     tpm = start_swtpm()
     time.sleep(1)
 
@@ -509,6 +692,19 @@ def main() -> int:
         # ---- Phase 3: SB now enforcing -> firstboot unlocks via the key, then
         #      tpm-auto-enroll binds PCR7, wipes the key, clears the override ---- #
         reboot_and_expect_unattended(child, "phase3 (SB enforcing -> TPM bind)")
+        # tpm-auto-enroll binds the LUKS devices SEQUENTIALLY (sys is bound
+        # LAST) and is slow (argon2, ~20s), running in the background while we
+        # reach the login prompt. Wait for the oneshot to finish before
+        # asserting tokens — otherwise the check RACES the enrollment. terra
+        # (3 devices, sys last) loses that race where luna (2) usually wins;
+        # this was misdiagnosed as a terra bug until the full journal showed
+        # sys does get bound, just after the premature check.
+        log("waiting for tpm-auto-enroll to finish (avoids racing the bind)")
+        ssh_installed(
+            "for i in $(seq 1 120); do "
+            "  [ \"$(systemctl show -p SubState --value tpm-auto-enroll 2>/dev/null)\" = exited ] "
+            "  && break; sleep 1; done", timeout=140)
+        capture_diag("phase3")  # full logs BEFORE any assertion can abort the run
         r = ssh_installed(
             "sb=$(od -An -tu1 -j4 "
             "  /sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c "

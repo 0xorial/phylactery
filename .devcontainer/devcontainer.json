@@ -16,9 +16,13 @@
   // KVM passthrough for fast QEMU VM boots — requires the colima backend with
   // nested virtualization (M3+ Mac, see README.md in this directory).
   // Docker Desktop's VM has no /dev/kvm (verified 4.41.2): with that backend,
-  // comment this out and QEMU falls back to TCG (slow, and flaky under load;
+  // drop --device and QEMU falls back to TCG (slow, and flaky under load;
   // nix *builds* are full speed either way).
-  "runArgs": ["--device=/dev/kvm"],
+  // --privileged: the repart-based image builds (machine images, ESP) run
+  // systemd-repart under unshare, which Docker's default seccomp/AppArmor
+  // profile blocks. Local dev harness only — don't reuse this config for
+  // anything internet-facing.
+  "runArgs": ["--privileged", "--device=/dev/kvm"],
 
   "mounts": [
     // Persist the nix store across container rebuilds
@@ -29,8 +33,7 @@
 
   "remoteUser": "vscode",
 
-  // KVM device node arrives with host gid; open it up for the dev user.
-  // safe.directory: colima mounts the workspace root-owned, which nix's
-  // libgit2 would otherwise refuse to read.
-  "postCreateCommand": "sudo chmod 666 /dev/kvm 2>/dev/null || true; git config --global --add safe.directory /workspaces/phylactery"
+  // KVM perms, git safe.directory, and rewiring ~/.nix-profile to the
+  // persisted /nix volume after an image rebuild — see the script.
+  "postCreateCommand": "bash .devcontainer/post-create.sh"
 }
