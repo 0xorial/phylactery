@@ -81,6 +81,14 @@ VARS = STATE / "vars.fd"
 DISK = STATE / "disk1.qcow2"
 DISK2 = STATE / "disk2.qcow2"  # terra is a 2-disk ZFS mirror
 TWO_DISKS = HOST == "terra"
+
+# Which host configuration the test installs. The `-lab` variant matches
+# production except that the initrd emergency shell is open, so a failed unlock
+# is debuggable over serial instead of a locked-root dead end. E2E_LAB=0 tests
+# the exact closure real hardware gets. Must agree with scripts/e2e-prefetch.sh,
+# or we would serve one variant's closures and install the other's.
+LAB = os.environ.get("E2E_LAB", "1") == "1"
+HOST_ATTR = f"{HOST}-{ARCH}-lab" if LAB else f"{HOST}-{ARCH}"
 QMP_SOCK = STATE / "qmp.sock"
 TPM_DIR = STATE / "tpm"
 SERIAL_LOG = STATE / "serial.log"
@@ -368,7 +376,7 @@ def serve_local_cache():
              "http.server.SimpleHTTPRequestHandler).serve_forever()",
              str(CACHE_DIR)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    cfg = f".#nixosConfigurations.{HOST}-{ARCH}.config.system.build"
+    cfg = f".#nixosConfigurations.{HOST_ATTR}.config.system.build"
     # Bake the harness's deterministic disk ids (qemu serial=disk1/disk2 ->
     # /dev/disk/by-id/virtio-diskN) before evaluating — the guest consumes
     # these closures without re-evaluating, so the disk identity is fixed HERE.
@@ -442,7 +450,7 @@ def start_swtpm() -> subprocess.Popen:
 
 def disko_cryptsetup_path() -> str | None:
     """The exact cryptsetup the diskoScript calls (it pins its own PATH)."""
-    cfg = f".#nixosConfigurations.{HOST}-{ARCH}.config.system.build.diskoScript"
+    cfg = f".#nixosConfigurations.{HOST_ATTR}.config.system.build.diskoScript"
     ds = subprocess.run(
         [*NIX, "build", cfg, "--no-link", "--print-out-paths", "--no-write-lock-file"],
         cwd=REPO, capture_output=True, text=True, check=True,

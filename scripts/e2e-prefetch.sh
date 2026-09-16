@@ -18,6 +18,16 @@ host="${E2E_HOST:-luna}"
 state="${E2E_STATE:-$repo-e2e-state}"
 cache="$state/cache"
 
+# Install the `-lab` variant of the host by default: identical to production
+# except the initrd emergency shell is open, which is how a failed unlock gets
+# debugged from the serial console. E2E_LAB=0 tests the exact closure a real
+# machine would get instead (no shell if it drops to emergency).
+if [ "${E2E_LAB:-1}" = 1 ]; then
+  host_attr="$host-$arch-lab"
+else
+  host_attr="$host-$arch"
+fi
+
 # nix-shell in the wrappers resolves <nixpkgs>; environments without channels
 # (fresh devcontainer) have no NIX_PATH, so default to the flake registry —
 # the same source the nixpkgs# builds below resolve against.
@@ -41,8 +51,8 @@ fi
 echo "==> [prefetch] flake inputs"
 nix flake archive --no-write-lock-file >/dev/null
 
-cfg=".#nixosConfigurations.$host-$arch.config.system.build"
-echo "==> [prefetch] installer ISO + $host closures (toplevel, diskoScript)"
+cfg=".#nixosConfigurations.$host_attr.config.system.build"
+echo "==> [prefetch] installer ISO + $host_attr closures (toplevel, diskoScript)"
 outs=$(nix build --no-link --no-write-lock-file --print-out-paths \
   ".#packages.$arch.installerIso" "$cfg.toplevel" "$cfg.diskoScript")
 iso_dir=$(echo "$outs" | sed -n 1p)

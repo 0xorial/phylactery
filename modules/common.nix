@@ -1,4 +1,7 @@
-{ config, lib, pkgs, ... }:
+# `lab` comes from mkHost in flake.nix: the `<host>-<system>-lab` configurations
+# set it, plain `<host>-<system>` does not. It must only ever loosen things for
+# testing - never change what a production host installs.
+{ config, lib, pkgs, lab ? false, ... }:
 
 {
   # Lanzaboote (Secure Boot) has Rust components; use Cachix to avoid building from source
@@ -14,24 +17,31 @@
   # and enables lanzaboote instead
   boot.loader.efi.canTouchEfiVariables = true;
 
-  # Recoverability: if the initrd can't unlock a volume (e.g. a TPM unseal fails
-  # after PCR7 changes, or a passphrase is mistyped), systemd would otherwise drop
-  # to an emergency shell with a LOCKED root account - completely undebuggable. Let
-  # root in there so a failed unlock can be diagnosed/recovered from the console.
+  # Initrd emergency shell: LAB BUILDS ONLY.
   #
-  # ============================ BIG SECURITY TODO ============================
-  # `= true` opens an UNAUTHENTICATED root shell in the (signed) initrd. That is a
-  # real hole: if emergency is reached for a NON-crypto reason (missing device,
-  # fsck, etc.) while PCR7 still matches, an attacker in that shell can just ask
-  # the TPM to unseal (`cryptsetup open --token-only ...`) and get the decrypted
-  # disk - the TPM can't tell them from the legit initrd. The default locked root
-  # actually blocks this; we are trading that protection for debuggability.
+  # If the initrd can't unlock a volume, systemd drops to an emergency shell with
+  # a locked root account, which is undebuggable from the console. Opening it up
+  # helps a human diagnose a failed unlock - but it is also a hole, because the
+  # initrd is exactly the context PCR7 blesses. Reach emergency for a NON-crypto
+  # reason (a missing data disk is enough) while PCR7 still matches, and an
+  # unauthenticated root shell can ask the TPM to unseal
+  # (`cryptsetup open --token-only ...`). The TPM measures which code is running,
+  # not who is typing at it, so it cannot tell an attacker from the real initrd.
+  # That turns a stolen machine from "boots but I can't log in" into full
+  # plaintext access, and TPM auto-unlock means no human has to be present.
   #
-  # FIX BEFORE ANY REAL DEPLOYMENT: gate the shell behind a password so only the
-  # owner can enter (an attacker triggering emergency then can't reach the TPM):
+  # So production hosts keep the locked-root default, which blocks that path:
+  # modifying the boot chain to get in changes PCR7, and then the TPM refuses to
+  # unseal at all. Headless hosts lose nothing anyway - there is no console to
+  # read that shell from. The `-lab` configurations open it for test installs,
+  # where a serial console is how a failed unlock gets diagnosed.
+  #
+  # A middle option, if a console-recoverable production host is ever wanted:
+  # gate it behind a password instead of opening it -
   #   boot.initrd.systemd.emergencyAccess = "$y$j9T$...";  # mkpasswd -m yescrypt
-  # ===========================================================================
-  boot.initrd.systemd.emergencyAccess = true;
+  # noting the hash ships in the initrd on the unencrypted ESP, so it is
+  # extractable for offline attack and wants a real passphrase.
+  boot.initrd.systemd.emergencyAccess = lab;
 
   # Basic system
   time.timeZone = "UTC";

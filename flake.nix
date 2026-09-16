@@ -25,10 +25,15 @@
     # Generate attribute sets for all systems
     forAllSystems = f: lib.genAttrs systems f;
     
-    # Helper to create a NixOS configuration for a given system
-    mkHost = system: name: lib.nixosSystem {
+    # Helper to create a NixOS configuration for a given system.
+    #
+    # `lab = true` is the test-only variant: same host, but modules/common.nix
+    # opens the initrd emergency shell so a failed unlock can be debugged from a
+    # serial console. Production installs must use the plain configuration - that
+    # shell would let anyone holding the hardware have the TPM unseal the disk.
+    mkHost = { system, name, lab ? false }: lib.nixosSystem {
       inherit system;
-      specialArgs = { inherit inputs; };
+      specialArgs = { inherit inputs lab; };
       modules = [
         disko.nixosModules.disko
         lanzaboote.nixosModules.lanzaboote
@@ -48,13 +53,16 @@
     # Host names
     hosts = [ "terra" "luna" ];
     
-    # Generate all host configurations for all systems
-    # Creates: terra-x86_64-linux, terra-aarch64-linux, luna-x86_64-linux, etc.
+    # Generate all host configurations for all systems.
+    # Creates: terra-x86_64-linux, terra-aarch64-linux, luna-x86_64-linux, ...
+    # plus a `-lab` variant of each (see mkHost) that the e2e harness installs.
     allHostConfigs = lib.listToAttrs (lib.flatten (
-      map (host: map (system: {
-        name = "${host}-${system}";
-        value = mkHost system host;
-      }) systems) hosts
+      map (host: map (system: [
+        { name = "${host}-${system}";
+          value = mkHost { inherit system; name = host; }; }
+        { name = "${host}-${system}-lab";
+          value = mkHost { inherit system; name = host; lab = true; }; }
+      ]) systems) hosts
     ));
   in {
     nixosConfigurations = allHostConfigs;

@@ -29,7 +29,13 @@ port="${CACHE_PORT:-15959}"
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dest="/tmp/phylactery"
 cache="$HOME/.cache/phylactery-installer-cache"
-cfg=".#nixosConfigurations.$host-$arch.config.system.build"
+# Match what `PHYLACTERY_LAB=1 installer` will ask for in the guest, so the
+# cache actually holds the closure the install then wants.
+if [ "${PHYLACTERY_LAB:-0}" = 1 ]; then
+  cfg=".#nixosConfigurations.$host-$arch-lab.config.system.build"
+else
+  cfg=".#nixosConfigurations.$host-$arch.config.system.build"
+fi
 
 # Resolve the real interpreter (Homebrew's python3 is a symlink); the firewall
 # tracks the actual binary, and we must serve with the SAME one we allow.

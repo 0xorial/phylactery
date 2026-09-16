@@ -71,8 +71,9 @@ Self-hosting has a gap between resilience and security that commercial platforms
 | [Lima](https://lima-vm.io) (`mynixos`) | Only on Mac — can't build `aarch64-linux` natively |
 | `keys/admin.pub` | Your SSH pubkey, before `build-iso.sh` |
 
-**Lab-only:** initrd emergency access is enabled without a password for debuggability.
-Set a yescrypt hash in `modules/common.nix` before any real deployment.
+**Initrd emergency shell:** off on production hosts (locked root, the NixOS
+default). It is open only in the `<host>-<system>-lab` configurations, which the
+e2e installs - see `modules/common.nix` for why it must not ship to real hardware.
 
 ## Testing
 

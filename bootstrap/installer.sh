@@ -281,6 +281,18 @@ EOF
   
   # Determine architecture
   ARCH="$(uname -m)-linux"
+
+  # Which host configuration to install. The `-lab` variant is identical except
+  # that modules/common.nix opens the initrd emergency shell, so a failed unlock
+  # can be debugged from the console. NEVER default to it: on a real machine that
+  # shell lets anyone who can trigger emergency mode have the TPM unseal the
+  # disk. The e2e gets it through the pre-built closure (scripts/e2e-prefetch.sh,
+  # E2E_LAB); this env var is for debugging a hand-run install in a VM.
+  HOST_ATTR="$host-$ARCH"
+  if [ "${PHYLACTERY_LAB:-0}" = 1 ]; then
+    HOST_ATTR="$host-$ARCH-lab"
+    echo_warn "PHYLACTERY_LAB=1 - installing $HOST_ATTR (initrd emergency shell OPEN; not for real hardware)."
+  fi
   
   # Local cache: in the dev setup the default gateway (the Mac) runs an nginx
   # pull-through cache on 15959. Use it as the top-priority substituter ONLY when
@@ -336,12 +348,12 @@ download-buffer-size = 67108864"
   else
     # Run disko via flake's disko script
     echo_info "Partitioning disks..."
-    DISKO_SCRIPT=$(nix build "$FLAKE_DIR#nixosConfigurations.$host-$ARCH.config.system.build.diskoScript" --no-link --print-out-paths "${NIX_OPTS[@]}")
+    DISKO_SCRIPT=$(nix build "$FLAKE_DIR#nixosConfigurations.$HOST_ATTR.config.system.build.diskoScript" --no-link --print-out-paths "${NIX_OPTS[@]}")
     bash "$DISKO_SCRIPT"
 
     # Install NixOS (NIX_CONFIG ensures daemon uses local cache)
     echo_info "Installing NixOS..."
-    nixos-install --flake "$FLAKE_DIR#$host-$ARCH" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
+    nixos-install --flake "$FLAKE_DIR#$HOST_ATTR" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
   fi
   
   # Stage the first-boot key on the (unencrypted) ESP. The initrd reads it from

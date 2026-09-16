@@ -212,11 +212,21 @@ what each "profile" means.
 ## Security / recoverability (open)
 
 ### Initrd emergency shell without password
-- **Status:** `boot.initrd.systemd.emergencyAccess = true` in `modules/common.nix`
-  (with BIG SECURITY TODO). Allows debug when unlock fails; unauthenticated root in
-  initrd can ask TPM to unseal if PCR7 still matches and emergency was triggered for
-  a non-crypto reason.
-- **Fix before production:** password-gate emergency access (`mkpasswd -m yescrypt`).
+- **Was:** `boot.initrd.systemd.emergencyAccess = true` for everyone. The initrd is
+  the context PCR7 blesses, so an unauthenticated root shell there can ask the TPM
+  to unseal (`cryptsetup open --token-only`) whenever emergency is reached for a
+  non-crypto reason - a missing data disk is enough. The TPM measures which code
+  runs, not who types at it, so a stolen machine goes from "boots but I can't log
+  in" to full plaintext access.
+- **Now:** gated on the `lab` module arg (`modules/common.nix`). Production
+  `<host>-<system>` configs keep the locked-root default; only
+  `<host>-<system>-lab` opens the shell, and `scripts/e2e-prefetch.sh` installs
+  that variant (`E2E_LAB=0` to test the production closure instead).
+  `PHYLACTERY_LAB=1 installer` does the same for a hand-run VM install.
+- **Note:** headless hosts never lost anything here - there is no console to read
+  that shell from. If a console-recoverable production host is ever wanted, set a
+  hash (`mkpasswd -m yescrypt`) rather than `true`; it ships in the initrd on the
+  unencrypted ESP, so it wants a real passphrase.
 
 ### SSH access to installed system
 - Root login is **key-only** (`keys/admin.pub` baked at install). Console login has
@@ -228,5 +238,4 @@ what each "profile" means.
 ## Open follow-ups
 
 - Installer ISO: swap or zram so 4 GiB installs succeed.
-- Password-gated initrd emergency shell.
 - Optional: minimal install profile + `nixos-rebuild` to full config (lower install RAM).
