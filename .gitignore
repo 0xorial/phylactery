@@ -10,3 +10,6 @@ test/.vm/
 keys/admin.pub
 keys/admin
 hosts/*/disks.json
+
+# Local Claude Code settings
+.claude/
