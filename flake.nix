@@ -60,10 +60,17 @@
     nixosConfigurations = allHostConfigs;
 
     # Packages (generated for all systems)
-    packages = forAllSystems (system: {
-      # Self-contained installer ISO with embedded flake
-      installerIso = (lib.nixosSystem {
+    packages = forAllSystems (system: let
+      # Self-contained installer ISO with embedded flake.
+      #
+      # bareMetal = false: lean, virtio-only, no firmware blobs (~540 MiB) - the
+      #   image the e2e loop rebuilds constantly.
+      # bareMetal = true:  stock hardware support + redistributable firmware, for
+      #   installing on real machines. Built by `FIRMWARE=1 ./scripts/build-iso.sh`.
+      # See bootstrap/iso.nix for why the distinction exists.
+      mkInstallerIso = bareMetal: (lib.nixosSystem {
         inherit system;
+        specialArgs = { inherit bareMetal; };
         modules = [
           ./bootstrap/iso.nix
           {
@@ -91,7 +98,10 @@
           }
         ];
       }).config.system.build.isoImage;
-      
+    in {
+      installerIso = mkInstallerIso false;
+      installerIsoFirmware = mkInstallerIso true;
+
       # Alias for backwards compatibility
       minimalIso = self.packages.${system}.installerIso;
     });
