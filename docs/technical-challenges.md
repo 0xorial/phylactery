@@ -177,6 +177,27 @@ what each "profile" means.
 - **Fix:** run `scripts/serve-cache.sh`; script allows python through firewall once.
   Guest reaches Mac at Shared Network gateway (`192.168.64.1` or `.65.1`:15959).
 
+### The x86_64 ISO build depends on undocumented `mynixos` VM state
+- **Symptom (waiting to happen):** `scripts/build-iso.sh` with `E2E_ARCH=x86_64-linux`
+  fails with an unsupported-platform / "a 'x86_64-linux' with features {} is required"
+  error on a Mac where it used to work.
+- **Cause:** nothing in this repo makes an aarch64 Mac able to build `x86_64-linux`.
+  That capability lives only in the Lima VM's own config on the developer's machine
+  (`~/.lima/mynixos/lima.yaml`): `extra-platforms = x86_64-linux` in `nix.conf`
+  plus a **Rosetta** binfmt handler (`/proc/sys/fs/binfmt_misc/rosetta`, NOT
+  `qemu-x86_64`). `/etc/nixos` in that VM is empty. Recreate or lose the VM and the
+  ability to build terra's installer disappears with it.
+- **To rebuild the VM:** `limactl` with `vm-type: vz` + `rosetta: {enabled: true,
+  binfmt: true}`, then `extra-platforms = x86_64-linux` in the guest's `nix.conf`.
+  The VM is also usually **Stopped** — `limactl start mynixos` first.
+- **Better fix:** drop Lima entirely. Every e2e path already builds in the
+  devcontainer on colima (`installer-e2e.sh` uses `devcontainer exec`, `mac-e2e.sh`
+  uses `docker exec`), so only `build-iso.sh`, `serve-cache.sh`,
+  `rebuild-and-boot.sh` and `vm-check.sh` still need `limactl`. Enabling Rosetta on
+  the colima VM (`--vm-type vz --vz-rosetta`; binfmt is a VM-kernel property, not a
+  container one) plus `extra-platforms` in the container's nix config would let the
+  container build both arches and retire `mynixos`.
+
 ### `limactl shell` prints `cd: …/phylactery: No such file or directory`
 - **Cause:** limactl tries to `cd` to the host CWD inside the guest (path doesn't exist).
 - **Fix:** `--workdir /tmp` on all `limactl shell` calls in helper scripts.
