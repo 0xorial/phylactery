@@ -13,3 +13,6 @@ hosts/*/disks.json
 
 # Local Claude Code settings
 .claude/
+
+# Lima/mynixos SSH key handed in from the Mac
+.mynixos-key
