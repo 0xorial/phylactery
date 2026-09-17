@@ -66,6 +66,18 @@ in
           exit 0
         fi
 
+        # The kernel marks efivarfs files immutable so nothing deletes them by
+        # accident; sbctl then fails with "File is immutable ... chattr -i".
+        # Real firmware ships KEK/db/dbx pre-populated (vendor + Microsoft), so
+        # on bare metal this bites every time; the VM tests never saw it.
+        for v in PK-8be4df61-93ca-11d2-aa0d-00e098032b8c \
+                 KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c \
+                 db-d719b2cb-3d3a-4596-a3bc-dad00e67656f \
+                 dbx-d719b2cb-3d3a-4596-a3bc-dad00e67656f; do
+          f=/sys/firmware/efi/efivars/$v
+          [ -e "$f" ] && ${pkgs.e2fsprogs}/bin/chattr -i "$f" 2>/dev/null || true
+        done
+
         echo "Enrolling Secure Boot keys into firmware (${enrollFlag})..."
         ${pkgs.sbctl}/bin/sbctl enroll-keys ${enrollFlag} 2>&1 || {
           echo "Key enrollment failed - firmware may not support custom keys"

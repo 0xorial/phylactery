@@ -21,7 +21,7 @@ First time? Run through the install in a VM before touching real hardware ([Test
 | Boot | What happens |
 | ---- | ------------ |
 | 0 | Installer partitions, installs, reboots |
-| 1 | SB keys enrolled (`tpm-unlock-status` FAILED is normal) → reboot |
+| 1 | SB keys enrolled (`systemctl status tpm-unlock-status` FAILED is normal) → reboot |
 | 2 | TPM bound, ESP key wiped → reboot |
 | 3+ | TPM-only unlock |
 
