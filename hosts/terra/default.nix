@@ -18,7 +18,17 @@ in
   ];
 
   networking.hostName = "terra";
-  networking.hostId = "a1b2c3d4"; # Required for ZFS - generate with: head -c 8 /etc/machine-id
+  # Required for ZFS. Arbitrary, but it must never change after install: the
+  # pool records the importing host's id, and a different one makes the next
+  # boot refuse the import (emergency mode). Only uniqueness vs luna matters.
+  networking.hostId = "a1b2c3d4";
+
+  # terra is a laptop. Without this, closing the lid suspends the server.
+  services.logind = {
+    lidSwitch = "ignore";
+    lidSwitchExternalPower = "ignore";
+    lidSwitchDocked = "ignore";
+  };
 
   # TPM unlock for encrypted partitions
   tpm-unlock.devices = {

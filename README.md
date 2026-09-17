@@ -121,6 +121,6 @@ back into a fresh clone before rebuilding. Details: `bootstrap/config-volume.sh`
 
 1. **Save the recovery passphrase** printed once at install time
 2. Replace placeholder `hosts/*/hardware-configuration.nix` via `nixos-generate-config`
-3. Set real `networking.hostId` (`head -c 8 /etc/machine-id`)
+3. Do **not** change `networking.hostId` after install - the ZFS pool is bound to it and a change makes the next boot refuse the import. Pick it before installing if you care
 4. Wire up replication: terra prints a syncoid pubkey on first boot (`journalctl -u syncoid-keygen`) → add to `keys/syncoid.pub` → rebuild luna
 5. For bare metal: set `secure-boot.enrollMicrosoftKeys = true` if firmware needs MS-signed option ROMs
