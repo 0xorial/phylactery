@@ -5,6 +5,12 @@
 # ./scripts/build-iso.sh` builds it with bareMetal = true for real hardware.
 { pkgs, lib, modulesPath, bareMetal ? false, ... }: 
 
+let
+  # Shared with installer.sh (which sources it) and run by the boot unit below.
+  # Bound here because a systemd unit's PATH does not include the system
+  # profile, so the unit must reference the store path, not `config-volume`.
+  configVolume = pkgs.writeShellScriptBin "config-volume" (builtins.readFile ./config-volume.sh);
+in
 {
   imports = [
     "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix"
@@ -74,7 +80,7 @@
     efibootmgr
     openssh   # ssh-keygen, to show the fingerprint of an admin.pub override
     (writeShellScriptBin "installer" (builtins.readFile ./installer.sh))
-    (writeShellScriptBin "config-volume" (builtins.readFile ./config-volume.sh))
+    configVolume
   ]);
   environment.defaultPackages = lib.mkForce [];
   
@@ -99,7 +105,7 @@
       Type = "oneshot";
       RemainAfterExit = true;
     };
-    script = "exec config-volume installer-network";
+    script = "exec ${configVolume}/bin/config-volume installer-network";
   };
 
   # Auto-login root and run installer via custom agetty on serial console
