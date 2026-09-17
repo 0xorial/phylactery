@@ -37,6 +37,35 @@ what each "profile" means.
   not resolve.
 - **Fix:** require an UPPERCASE 8.3 name (`LUKSKEY.BIN`).
 
+### Key enrollment fails on real firmware: efivars are immutable (first bare-metal install, 2026-09-17)
+- **Symptom:** boot 1 ends at `terra login:` with nothing on screen. Over SSH,
+  `journalctl -u secureboot-enroll` shows `‼ File is immutable:
+  /sys/firmware/efi/efivars/KEK-…` and `…/db-…`, `You need to chattr -i files in
+  efivarfs`, then `Key enrollment failed`. `bootctl status` stays `disabled (setup)`.
+  `tpm-auto-enroll` skips (by design: no binding while Secure Boot is off), the
+  cleartext key stays on the ESP, and every reboot lands on the fallback
+  `firstboot` profile - unattended, working, **not secured**, and never advancing.
+- **Cause:** the kernel sets the immutable attribute on efivarfs files so firmware
+  variables cannot be deleted by accident. Real firmware ships `KEK`/`db`/`dbx`
+  populated (vendor + Microsoft certs), so those files exist and `sbctl
+  enroll-keys` is refused by the *filesystem* before the firmware's setup-mode
+  permission is ever consulted. OVMF in the VM tests has those variables empty,
+  so the unit never met this - it was tested on the one kind of machine that
+  doesn't have the problem.
+- **Fix:** `secureboot-enroll` now runs `chattr -i` on `PK`/`KEK`/`db`/`dbx`
+  (where present) before `sbctl`. On an already-installed box, once, by hand:
+  `chattr -i /sys/firmware/efi/efivars/{PK,KEK}-8be4df61-93ca-11d2-aa0d-00e098032b8c
+  /sys/firmware/efi/efivars/{db,dbx}-d719b2cb-3d3a-4596-a3bc-dad00e67656f;
+  systemctl restart secureboot-enroll`, then reboot.
+- **The real lesson - there is no UI for enrollment failures.** The operator at
+  the machine saw a login prompt and had no way to know boot 1 had failed, what
+  failed, or what to do; the state lived in a journal reachable only over SSH,
+  and console login is disabled. `phylactery-console-status` (banner above the
+  login prompt) is the first step. Still needed: a proper status surface for the
+  enrollment lifecycle - each boot's stage, what succeeded, what failed and the
+  exact remedy - visible without SSH and without reading a journal. See "Open
+  follow-ups".
+
 ### PCR7 changes when Secure Boot *state* changes (not random firmware churn)
 - **Symptom:** after a manual hard reboot or toggling SB in UTM, boot prompts for
   passphrases; TPM unseal fails; emergency mode.
@@ -308,5 +337,10 @@ what each "profile" means.
 
 ## Open follow-ups
 
+- **Enrollment lifecycle UI.** Boot 1/2/3 must explain themselves at the machine:
+  stage, what ran, what failed, the remedy - without SSH or a journal. The
+  console banner covers the happy path and the known failures; it needs to
+  become the primary surface (and to name specific failures like the immutable
+  efivars case with their fix), not a fallback.
 - Installer ISO: swap or zram so 4 GiB installs succeed.
 - Optional: minimal install profile + `nixos-rebuild` to full config (lower install RAM).
