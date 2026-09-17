@@ -100,12 +100,18 @@ mdir -i stick.img@@\$(( start * 512 )) ::/ | sed 's/^/   /'
 "
 
 echo "==> Streaming image -> $out"
-guest "cat '$work/stick.img'" > "$out"
+# .part + rename: never leave a truncated file under the last good image's name.
+guest "cat '$work/stick.img'" > "$out.part"
+[ -s "$out.part" ] || { rm -f "$out.part"; echo "no image streamed back (see errors above)" >&2; exit 1; }
+mv -f "$out.part" "$out"
 
 # The kernel reads the MBR entry above; macOS reads only the (valid) GPT and
 # would not see the partition. Mirror it into the GPT so both agree - this
 # also grows the image by 1 MiB for a relocated backup header.
 echo "==> Mirroring the config partition into the GPT"
 python3 "$repo/scripts/gpt-add-partition.py" "$out" 3 PHYLACTERY
+# The stick image and the VM copy are both done with; free the ~1.4 GB now
+# rather than at the next run (the VM disk is finite: an ISO build needs room).
+guest "rm -rf '$work'"
 
 echo "==> Done: $(ls -lh "$out" | awk '{print $5, $NF}')"

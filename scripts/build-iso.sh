@@ -63,7 +63,11 @@ COPYFILE_DISABLE=1 tar "${tar_opts[@]}" -czf - -C "$repo" \
   | guest "rm -rf '$dest' && mkdir -p '$dest' && tar --warning=no-unknown-keyword -xzf - -C '$dest'"
 
 echo "==> Building .#packages.$arch.$pkg in ${ssh_host:-$vm} (streaming to $out)"
+# Stream to a .part and rename on success: a failed build must not leave a
+# truncated file under the name of the last good image.
 guest "cd '$dest' && p=\$(nix build '.#packages.$arch.$pkg' --no-link --print-out-paths) && cat \"\$p\"/iso/*.iso" \
-  > "$out"
+  > "$out.part"
+[ -s "$out.part" ] || { rm -f "$out.part"; echo "build produced no image (see errors above)" >&2; exit 1; }
+mv -f "$out.part" "$out"
 
 echo "==> Done: $(ls -lh "$out" | awk '{print $5, $NF}')"

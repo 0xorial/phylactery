@@ -20,3 +20,6 @@ hosts/*/disks.json
 # Config-volume contents (may hold a site address); stick images
 config-volume/
 result*.img
+
+# streaming build outputs in flight
+result*.part
