@@ -50,7 +50,7 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="${1:-./result.iso}"
 dest="/tmp/phylactery"
 
-echo "==> Syncing $repo -> ${ssh_host:+$ssh_user@$ssh_host:}${ssh_host:-$vm}:$dest"
+echo "==> Syncing $repo -> ${ssh_host:+$ssh_user@$ssh_host}${ssh_host:-$vm}:$dest"
 # Strip macOS xattrs so GNU tar in the guest doesn't choke; exclude build junk.
 # --no-fflags/--no-mac-metadata are bsdtar-only: on the Mac this is bsdtar, but
 # over SSH the script may run from a Linux box (GNU tar), which rejects them.
