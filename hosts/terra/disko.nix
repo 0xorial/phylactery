@@ -1,12 +1,22 @@
 # Terra disk layout (with LUKS encryption):
-# - disk1: boot (512M) + sys (10G, LUKS) + data1 (LUKS + ZFS)
-# - disk2: data2 (LUKS + ZFS mirror of data1)
+# - disk1: boot (512M) + sys (50G, LUKS) + data1 (LUKS + ZFS)
+# - disk2 (OPTIONAL): data2 (LUKS + ZFS mirror of data1)
 #
 # Disk IDs are read from disks.json (see disks.json.example; installer.sh writes it)
 { lib, ... }:
 
 let
   disks = builtins.fromJSON (builtins.readFile ./disks.json);
+
+  # The second disk is optional. With only `disk1` in disks.json, `tank` is a
+  # single-device pool; `zpool attach` converts it to a mirror later, online and
+  # without touching the data (docs/add-mirror-disk.md). Note a one-device
+  # `mode = "mirror"` is NOT a degraded mirror - `zpool create tank mirror <one>`
+  # fails outright - so the mode has to follow the disk count.
+  #
+  # Either way the mirror only ever covers /data: ESP and root live on disk1
+  # alone, so losing disk1 still costs the system (not the pool).
+  hasDisk2 = (disks ? disk2) && disks.disk2 != null && disks.disk2 != "";
 in
 {
   disko.devices = {
@@ -28,7 +38,7 @@ in
               };
             };
             sys = {
-              size = "10G";
+              size = "50G";
               label = "sys";
               content = {
                 type = "luks";
@@ -59,6 +69,7 @@ in
           };
         };
       };
+    } // lib.optionalAttrs hasDisk2 {
       disk2 = {
         type = "disk";
         device = "/dev/disk/by-id/${disks.disk2}";
@@ -87,7 +98,7 @@ in
     zpool = {
       tank = {
         type = "zpool";
-        mode = "mirror";
+        mode = if hasDisk2 then "mirror" else "";
         rootFsOptions = {
           compression = "zstd";
           acltype = "posixacl";

@@ -16,7 +16,7 @@ First time? Run through the install in a VM before touching real hardware ([Test
    ./scripts/build-iso.sh    # -> result.iso  (on Mac: needs Lima, see below)
    ```
 
-2. **Install terra** (2 disks) or **luna** (1 disk): boot `result.iso` on the target — UEFI, TPM, Secure Boot in **setup mode**. The installer menu opens; pick the host and map disks. Save the recovery passphrase. Reboot when prompted, then twice more ([timeline](docs/install-enrollment-flow.md)).
+2. **Install terra** (1-2 disks) or **luna** (1 disk): boot `result.iso` on the target — UEFI, TPM, Secure Boot in **setup mode**. The installer menu opens; pick the host and map disks. Save the recovery passphrase. Reboot when prompted, then twice more ([timeline](docs/install-enrollment-flow.md)).
 
 | Boot | What happens |
 | ---- | ------------ |
@@ -42,8 +42,9 @@ Self-hosting has a gap between resilience and security that commercial platforms
 
 ### Terra (primary)
 
-- 2 HDDs: boot+sys+data, data mirror
-- ZFS mirror pool `tank` for data
+- 1 or 2 HDDs: boot+sys+data, plus an optional data mirror
+- ZFS pool `tank` for data — mirrored with a second disk, single-device with one
+  ([add the mirror later](docs/add-mirror-disk.md))
 - Docker with storage on ZFS
 - Daily ZFS replication to luna (sanoid snapshots + syncoid send/receive)
 

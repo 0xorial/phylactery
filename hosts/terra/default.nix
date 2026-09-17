@@ -1,5 +1,12 @@
 { config, lib, pkgs, ... }:
 
+let
+  # Mirrors the optional-second-disk logic in disko.nix: data2-crypt only exists
+  # when disks.json names a disk2, so it must not be enrolled for TPM unlock (or
+  # get a systemd-cryptsetup override) otherwise.
+  disks = builtins.fromJSON (builtins.readFile ./disks.json);
+  hasDisk2 = (disks ? disk2) && disks.disk2 != null && disks.disk2 != "";
+in
 {
   imports = [
     ./disko.nix
@@ -13,6 +20,7 @@
   tpm-unlock.devices = {
     sys-crypt = "/dev/disk/by-partlabel/sys";
     data1-crypt = "/dev/disk/by-partlabel/data1";
+  } // lib.optionalAttrs hasDisk2 {
     data2-crypt = "/dev/disk/by-partlabel/data2";
   };
 

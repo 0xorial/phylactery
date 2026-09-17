@@ -250,7 +250,11 @@ do_install() {
   # Write disk config
   rm -rf /tmp/config
   mkdir -p /tmp/config
-  if [ "$host" = "terra" ]; then
+  # Key off whether a second disk was actually chosen, not off the host: terra
+  # installs on one disk too, and then `tank` is a single-device pool that
+  # `zpool attach` can mirror later (docs/add-mirror-disk.md). hosts/terra/*.nix
+  # read the same absence to drop the disk2 layout and its TPM enrollment.
+  if [ -n "$disk2" ]; then
     cat > /tmp/config/disks.json << EOF
 {
   "disk1": "$disk1",
@@ -452,7 +456,7 @@ main_menu() {
   echo "Detected: $suggested (based on disk count)"
   echo ""
   echo "Select host to install:"
-  echo "  1) terra (2 disks, ZFS mirror)"
+  echo "  1) terra (primary; 1 disk, or 2 for a ZFS data mirror)"
   echo "  2) luna (1 disk, backup server)"
   echo "  3) Shell (exit to command line)"
   echo ""
@@ -466,11 +470,29 @@ main_menu() {
       [ -z "$disk1" ] && return 1
       echo "Selected: $disk1"
       echo ""
-      disk2=$(select_disk "Select SECONDARY disk (data mirror):" "$disk1")
-      [ -z "$disk2" ] && return 1
-      echo "Selected: $disk2"
+      disk2=""
+      if [ "$(get_disks | grep -vFx "$disk1" | wc -l)" -eq 0 ]; then
+        echo_warn "Only one disk present - installing terra without the data mirror."
+        echo "    tank becomes a single-device pool. ZFS will still detect"
+        echo "    corruption but cannot repair it until a second copy exists."
+        echo "    Add the mirror later: docs/add-mirror-disk.md (needs the"
+        echo "    recovery passphrase printed at the end of this install)."
+      else
+        read -p "Add a data mirror disk now? (yes/no): " want_mirror
+        if [ "$want_mirror" = "yes" ]; then
+          disk2=$(select_disk "Select SECONDARY disk (data mirror):" "$disk1")
+          [ -z "$disk2" ] && return 1
+          echo "Selected: $disk2"
+        else
+          echo_warn "No mirror: tank becomes a single-device pool (docs/add-mirror-disk.md)."
+        fi
+      fi
       echo ""
-      echo "WARNING: This will ERASE all data on both disks!"
+      if [ -n "$disk2" ]; then
+        echo "WARNING: This will ERASE all data on BOTH disks!"
+      else
+        echo "WARNING: This will ERASE all data on $disk1!"
+      fi
       read -p "Continue? (yes/no): " confirm
       [ "$confirm" = "yes" ] && do_install "terra" "$disk1" "$disk2"
       ;;
