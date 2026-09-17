@@ -182,11 +182,17 @@ what each "profile" means.
   fails with an unsupported-platform / "a 'x86_64-linux' with features {} is required"
   error on a Mac where it used to work.
 - **Cause:** nothing in this repo makes an aarch64 Mac able to build `x86_64-linux`.
-  That capability lives only in the Lima VM's own config on the developer's machine
-  (`~/.lima/mynixos/lima.yaml`): `extra-platforms = x86_64-linux` in `nix.conf`
-  plus a **Rosetta** binfmt handler (`/proc/sys/fs/binfmt_misc/rosetta`, NOT
-  `qemu-x86_64`). `/etc/nixos` in that VM is empty. Recreate or lose the VM and the
-  ability to build terra's installer disappears with it.
+  That capability lives only in the Lima VM `mynixos` on the developer's machine.
+  Measured 2026-09-17: nix 2.31.2, `extra-platforms = x86_64-linux` and
+  `sandbox-paths = ... /run/binfmt /run/rosetta` in the guest's `nix.conf`, Rosetta
+  binfmt registered by the guest itself (`/proc/sys/fs/binfmt_misc/rosetta`, flags OCF,
+  interpreter `/run/binfmt/rosetta`; Lima's own binfmt is off), and an `x86_64-linux`
+  `runCommand` reporting `uname -m` = `x86_64` inside the sandbox.
+- **The VM is a pet.** NixOS 26.05, generation 1 from 2026-01-28, disko-installed,
+  `/etc/nixos` empty, a custom two-line `lima-init`, and the flake it was built from
+  is not on the Mac, in the guest's nix store, or anywhere Spotlight indexes. It
+  cannot be rebuilt declaratively until that source is found or recreated. Recreate
+  or lose the VM and the ability to build terra's installer disappears with it.
 - **To rebuild the VM:** `limactl` with `vm-type: vz` + `rosetta: {enabled: true,
   binfmt: true}`, then `extra-platforms = x86_64-linux` in the guest's `nix.conf`.
   The VM is also usually **Stopped** — `limactl start mynixos` first.
@@ -197,6 +203,50 @@ what each "profile" means.
   the colima VM (`--vm-type vz --vz-rosetta`; binfmt is a VM-kernel property, not a
   container one) plus `extra-platforms` in the container's nix config would let the
   container build both arches and retire `mynixos`.
+- **Driving it from a hive container:** [build-from-hive.md](build-from-hive.md).
+
+### `limactl start mynixos` waits 10 minutes, then `did not receive an event with the "running" status`
+- **Symptom:** `limactl start` sits on `Waiting for the essential requirement 2 of 3:
+  "user session is ready for ssh"` for the full timeout and ends with a `fatal` line,
+  although `limactl list` says Running and SSH works after ~1 minute.
+- **Cause:** Lima >= 2.1 probes readiness as the SSH user with
+  `[ "$(cat /run/lima-ssh-ready 2>/dev/null)" = "$LIMA_CIDATA_IID" ]`. The VM's
+  `lima-init` (not upstream nixos-lima's) copies `meta-data` into that file, root-only
+  mode 0700, so the unprivileged read is empty and the content would be the Lima 1.x
+  format anyway. Upstream nixos-lima made the same change on 2026-03-26.
+- **Fix (2026-09-17):** a systemd drop-in in the guest,
+  `/etc/systemd/system.control/lima-init.service.d/lima2-ssh-ready.conf`, whose
+  `ExecStartPost` writes `LIMA_CIDATA_IID` from `/mnt/lima-cidata/lima.env` into
+  `/run/lima-ssh-ready` and `/run/lima-boot-done` with mode 644. It lives in
+  `system.control` because `/etc/systemd/system` on this NixOS is a symlink into the
+  read-only store. Start now takes 18 s to READY. Revert:
+  `limactl shell mynixos -- sudo rm -r /etc/systemd/system.control/lima-init.service.d`.
+
+### The hive container "cannot reach the Mac" on 2222; no forwarder needed on colima
+- **Symptom:** from the container, `host.docker.internal:2222` (192.168.5.2) is
+  refused. `scripts/mac-open-mynixos.sh` was written to forward `0.0.0.0:2223` in
+  response.
+- **Cause:** the VM was stopped, so nothing listened. Lima's user-mode network NATs the
+  gateway address 192.168.5.2 to the Mac's loopback, so the existing
+  `127.0.0.1:2222` is reachable from containers directly (measured 2026-09-16, along
+  with other loopback-only Mac ports such as ollama's 11434).
+- **Fix:** start the VM and use `MYNIXOS_SSH_PORT=2222`; no forwarder process. Caveat:
+  that NAT exposes every `127.0.0.1`-bound Mac service to every colima container.
+  It is colima behaviour, not something this repo controls. A `DOCKER-USER`
+  iptables rule inside the colima VM could restrict it to port 2222.
+
+### The Mac home share is attached to `mynixos` but its mount fails
+- **Symptom:** `/Users/timurseitosmanov` inside the VM is an empty directory;
+  `Users-timurseitosmanov.mount` failed with `virtio-fs: tag <mount0> not found`.
+- **Cause:** the guest's hand-written fstab expects the Lima 1.x tag `mount0`. Lima 2.x
+  names virtio-fs tags via `limayaml.MountTag()`; this VM receives
+  `lima-ca99ed217e0ba0ca` (see `/sys/fs/virtiofs/*/tag`). The guest never runs
+  Lima's `boot.sh`, which would regenerate fstab.
+- **Consequence:** `build-iso.sh` does not need it (tar over SSH). Security: the
+  share is still attached read-write, and the Lima user has passwordless sudo, so
+  anyone holding `.mynixos-key` can mount the whole Mac home with one command. The
+  key is not a narrow grant. Either drop the mount from `~/.lima/mynixos/lima.yaml`
+  (`mounts: []`) or fix the fstab tag; today it is unusable *and* exposed.
 
 ### `limactl shell` prints `cd: …/phylactery: No such file or directory`
 - **Cause:** limactl tries to `cd` to the host CWD inside the guest (path doesn't exist).

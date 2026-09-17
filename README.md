@@ -68,7 +68,7 @@ Self-hosting has a gap between resilience and security that commercial platforms
 | Tool | Why |
 | ---- | --- |
 | [Nix](https://nixos.org/download) with flakes | Build the installer ISO |
-| [Lima](https://lima-vm.io) (`mynixos`) | Only on Mac — can't build Linux closures natively. **Building `x86_64-linux` needs Rosetta binfmt + `extra-platforms` inside that VM, configured outside this repo** ([gotcha](docs/technical-challenges.md#the-x86_64-iso-build-depends-on-undocumented-mynixos-vm-state)) |
+| [Lima](https://lima-vm.io) (`mynixos`) | Only on Mac — can't build Linux closures natively. **Building `x86_64-linux` needs Rosetta binfmt + `extra-platforms` inside that VM, configured outside this repo** ([gotcha](docs/technical-challenges.md#the-x86_64-iso-build-depends-on-undocumented-mynixos-vm-state)). From a hive container: [docs/build-from-hive.md](docs/build-from-hive.md) |
 | `keys/admin.pub` | Your SSH pubkey, before `build-iso.sh` |
 
 **Initrd emergency shell:** off on production hosts (locked root, the NixOS
