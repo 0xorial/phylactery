@@ -323,6 +323,68 @@ in
           exit 1
         '';
       };
+
+      # Put the enrollment state ON THE SCREEN. The three-boot dance otherwise
+      # ends every boot at a bare `terra login:` with the state buried in the
+      # journal - and console login is disabled, so a person at the machine
+      # cannot even look. This writes /etc/issue.d/phylactery.issue, which
+      # agetty prints above the prompt (it reads /etc/issue.d whenever
+      # /etc/issue exists, which NixOS provides), and holds getty@tty1 until
+      # enrollment has run so the banner is the final state, not a snapshot.
+      systemd.services.phylactery-console-status = {
+        description = "Phylactery: enrollment state on the console login prompt";
+        wantedBy = [ "multi-user.target" ];
+        after = [ "tpm-unlock-status.service" "secureboot-enroll.service" ];
+        before = [ "getty@tty1.service" "getty.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        path = with pkgs; [ coreutils cryptsetup gnugrep iproute2 ];
+        script = ''
+          efi=/sys/firmware/efi/efivars
+          efivar() { od -An -tu1 -j4 "$efi/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c" 2>/dev/null | tr -d '[:space:]'; }
+          sb=$(efivar SecureBoot); setup=$(efivar SetupMode)
+          keyfile="${cfg.firstBootKeyFile}"
+          unbound=""
+          ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: dev: ''
+            cryptsetup luksDump ${dev} 2>/dev/null | grep -qi tpm2 || unbound="$unbound ${name}"
+          '') cfg.devices)}
+          booted=$(readlink -f /run/booted-system 2>/dev/null || true)
+          fb=$(readlink -f /nix/var/nix/profiles/system/specialisation/firstboot 2>/dev/null || true)
+          profile=default; [ -n "$fb" ] && [ "$booted" = "$fb" ] && profile=firstboot
+          ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}')
+
+          if [ "$sb" != 1 ]; then
+            if [ "$setup" = 1 ]; then
+              stage="BOOT 1 - PROBLEM: Secure Boot keys did NOT enroll (firmware still in setup mode)."
+              next="NEXT: journalctl -u secureboot-enroll, then reboot."
+            else
+              stage="BOOT 1 done: Secure Boot keys enrolled, Secure Boot not enforcing yet."
+              next="NEXT: reboot (Ctrl+Alt+Del). If this line comes back, enable Secure Boot in the firmware."
+            fi
+          elif [ -n "$unbound" ] || [ -f "$keyfile" ]; then
+            stage="BOOT 2 - INCOMPLETE: Secure Boot enforcing, but TPM binding did not finish (unbound:$unbound; key file $([ -f "$keyfile" ] && echo present || echo gone))."
+            next="NEXT: journalctl -u tpm-auto-enroll. Still boots via the ESP key until this is fixed."
+          elif [ "$profile" = firstboot ]; then
+            stage="BOOT 2 done: TPM bound, first-boot key wiped."
+            next="NEXT: reboot once more (Ctrl+Alt+Del) - boots the clean TPM-only profile."
+          else
+            stage="SECURED: Secure Boot enforcing, TPM-only unlock, no key on disk."
+            next="Nothing to do."
+          fi
+
+          mkdir -p /etc/issue.d
+          {
+            echo "== Phylactery: $(hostname) =="
+            echo "$stage"
+            echo "$next"
+            echo "Secure Boot: $([ "$sb" = 1 ] && echo enforcing || echo OFF)   profile: $profile   TPM-bound: $([ -z "$unbound" ] && echo all || echo "missing$unbound")"
+            echo "Console login is disabled. SSH: ssh root@''${ip:-<ip>}   (key-only)"
+            echo
+          } > /etc/issue.d/phylactery.issue
+        '';
+      };
     })
   ];
 }
