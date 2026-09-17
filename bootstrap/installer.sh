@@ -139,7 +139,23 @@ set_next_boot_to_esp() {
   return 0
 }
 
+# Kernel name of the disk the live ISO is running from (e.g. sda), or empty.
+# Never an install target: it is the stick you booted.
+live_medium() {
+  local src
+  src=$(findmnt -no SOURCE /iso 2>/dev/null) || return 0
+  [ -b "$src" ] || return 0
+  lsblk -no PKNAME "$src" 2>/dev/null | grep -m1 . || basename "$src"
+}
+
+# One by-id name per physical disk. A single NVMe shows up under several
+# aliases (model_serial, model_serial_1, nvme-eui.*); listing each as its own
+# drive made a one-SSD laptop look like a 3-disk box - and offered the same SSD
+# as its own mirror. Keep the first alias per kernel device (glob order puts
+# model_serial ahead of the eui form), and drop the live medium.
 get_disks() {
+  local live seen=" " id target dev
+  live=$(live_medium)
   for id in /dev/disk/by-id/*; do
     case "$id" in
       *-part*|*wwn*) continue ;;
@@ -147,10 +163,14 @@ get_disks() {
     [ -e "$id" ] || continue
     target=$(readlink -f "$id")
     case "$target" in
-      /dev/sd[a-z]|/dev/vd[a-z]|/dev/nvme[0-9]n[0-9]|/dev/hd[a-z])
-        basename "$id"
-        ;;
+      /dev/sd[a-z]|/dev/vd[a-z]|/dev/nvme[0-9]n[0-9]|/dev/hd[a-z]) ;;
+      *) continue ;;
     esac
+    dev=$(basename "$target")
+    [ "$dev" = "$live" ] && continue
+    case "$seen" in *" $dev "*) continue ;; esac
+    seen="$seen$dev "
+    basename "$id"
   done
 }
 
@@ -187,23 +207,16 @@ show_disks() {
   echo ""
   lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINT
   echo ""
-  echo "Disk IDs:"
-  echo "---------"
-  for id in /dev/disk/by-id/*; do
-    case "$id" in
-      *-part*|*wwn*) continue ;;
-    esac
-    [ -e "$id" ] || continue
-    target=$(readlink -f "$id")
-    case "$target" in
-      /dev/sd[a-z]|/dev/vd[a-z]|/dev/nvme[0-9]n[0-9]|/dev/hd[a-z])
-        name=$(basename "$id")
-        size=$(lsblk -dno SIZE "$target" || echo "?")
-        dev_name=$(basename "$target")
-        echo "  $dev_name -> $name ($size)"
-        ;;
-    esac
-  done
+  echo "Disks (one line per physical disk; the boot stick is excluded):"
+  echo "----------------------------------------------------------------"
+  local live name target size
+  live=$(live_medium)
+  while IFS= read -r name; do
+    target=$(readlink -f "/dev/disk/by-id/$name")
+    size=$(lsblk -dno SIZE "$target" 2>/dev/null || echo "?")
+    echo "  $(basename "$target") -> $name ($size)"
+  done < <(get_disks)
+  [ -n "$live" ] && echo "  $live -> (installer medium, excluded)"
   echo ""
 }
 
@@ -236,12 +249,15 @@ select_disk() {
   echo "${disks[$((selection-1))]}"
 }
 
+# Advisory only - the menu decides. With the aliases deduplicated the count is
+# real, but one disk is a valid terra now, so say what is there, not what to pick.
 detect_host() {
-  local disk_count=$(get_disks | wc -l)
-  if [ "$disk_count" -ge 2 ]; then
-    echo "terra"
+  local n
+  n=$(get_disks | wc -l)
+  if [ "$n" -ge 2 ]; then
+    echo "$n disks - terra can mirror, or luna"
   else
-    echo "luna"
+    echo "$n disk - terra installs single-device (mirror later), or luna"
   fi
 }
 
@@ -503,8 +519,7 @@ main_menu() {
   
   show_disks
   
-  local suggested=$(detect_host)
-  echo "Detected: $suggested (based on disk count)"
+  echo "Found: $(detect_host)"
   echo ""
   echo "Select host to install:"
   echo "  1) terra (primary; 1 disk, or 2 for a ZFS data mirror)"
@@ -530,6 +545,7 @@ main_menu() {
         echo "    recovery passphrase printed at the end of this install)."
       else
         read -p "Add a data mirror disk now? (yes/no): " want_mirror
+        case "$want_mirror" in y|Y|yes|YES) want_mirror=yes ;; esac
         if [ "$want_mirror" = "yes" ]; then
           disk2=$(select_disk "Select SECONDARY disk (data mirror):" "$disk1")
           [ -z "$disk2" ] && return 1

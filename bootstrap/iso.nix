@@ -10,6 +10,27 @@ let
   # Bound here because a systemd unit's PATH does not include the system
   # profile, so the unit must reference the store path, not `config-volume`.
   configVolume = pkgs.writeShellScriptBin "config-volume" (builtins.readFile ./config-volume.sh);
+
+  # Console login programs for the getty overrides below.
+  installerThenShell = pkgs.writeScript "installer-login" ''
+    #!${pkgs.bashInteractive}/bin/bash
+    /run/current-system/sw/bin/installer || true
+    exec ${pkgs.bashInteractive}/bin/bash -l
+  '';
+  installerOnce = pkgs.writeScript "installer-login-once" ''
+    #!${pkgs.bashInteractive}/bin/bash
+    exec /run/current-system/sw/bin/installer
+  '';
+  installerConsole = login: restart: {
+    overrideStrategy = "asDropin";
+    serviceConfig = {
+      ExecStart = [
+        ""
+        "@${pkgs.util-linux}/sbin/agetty agetty --login-program ${login} --autologin root --noclear %I $TERM"
+      ];
+      Restart = restart;
+    };
+  };
 in
 {
   imports = [
@@ -108,21 +129,22 @@ in
     script = "exec ${configVolume}/bin/config-volume installer-network";
   };
 
-  # Auto-login root and run installer via custom agetty on serial console
-  systemd.services."serial-getty@ttyAMA0" = {
-    overrideStrategy = "asDropin";
-    serviceConfig = {
-      ExecStart = [
-        ""
-        "@${pkgs.util-linux}/sbin/agetty agetty --login-program ${pkgs.writeScript "installer-login" ''
-          #!${pkgs.bashInteractive}/bin/bash
-          exec /run/current-system/sw/bin/installer
-        ''} --autologin root --noclear %I $TERM"
-      ];
-      Restart = "no";
-    };
-  };
-  
+  # Auto-login root and run the installer on the consoles a person or a
+  # harness actually sits at. Each is a drop-in over the stock getty instance
+  # (which would otherwise auto-login the unprivileged `nixos` user and show
+  # the generic NixOS banner - the installer then refuses to run without sudo).
+  #
+  #   tty1      the screen: x86 laptops/desktops, ARM boards with a display
+  #   ttyS0     x86 serial console
+  #   ttyAMA0   ARM serial console - what the e2e harness drives
+  #
+  # Screen and x86 serial run the installer and then drop to a root shell, so
+  # "exit to shell" and a crashed installer both leave a usable console. The
+  # ARM serial keeps the original one-shot behaviour the e2e expects.
+  systemd.services."getty@tty1" = installerConsole installerThenShell "always";
+  systemd.services."serial-getty@ttyS0" = installerConsole installerThenShell "always";
+  systemd.services."serial-getty@ttyAMA0" = installerConsole installerOnce "no";
+
   # Disable unnecessary services
   services.udisks2.enable = false;
   security.polkit.enable = lib.mkForce false;
