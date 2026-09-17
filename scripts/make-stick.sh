@@ -101,4 +101,11 @@ mdir -i stick.img@@\$(( start * 512 )) ::/ | sed 's/^/   /'
 
 echo "==> Streaming image -> $out"
 guest "cat '$work/stick.img'" > "$out"
+
+# The kernel reads the MBR entry above; macOS reads only the (valid) GPT and
+# would not see the partition. Mirror it into the GPT so both agree - this
+# also grows the image by 1 MiB for a relocated backup header.
+echo "==> Mirroring the config partition into the GPT"
+python3 "$repo/scripts/gpt-add-partition.py" "$out" 3 PHYLACTERY
+
 echo "==> Done: $(ls -lh "$out" | awk '{print $5, $NF}')"
