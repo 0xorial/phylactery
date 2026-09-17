@@ -65,6 +65,17 @@
     NixOS label: ${label}
   '';
 
+  # Reachable by name on the LAN: `ssh root@<host>.local`. Without this the
+  # only way to find a headless box is a ping sweep or the router's DHCP table.
+  services.avahi = {
+    enable = true;
+    nssmdns4 = true;
+    publish = {
+      enable = true;
+      addresses = true;
+    };
+  };
+
   # SSH
   services.openssh = {
     enable = true;
