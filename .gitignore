@@ -16,3 +16,7 @@ hosts/*/disks.json
 
 # Lima/mynixos SSH key handed in from the Mac
 .mynixos-key
+
+# Config-volume contents (may hold a site address); stick images
+config-volume/
+result*.img
