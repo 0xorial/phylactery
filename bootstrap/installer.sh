@@ -3,6 +3,18 @@ set -euo pipefail
 
 export PATH="/run/current-system/sw/bin:$PATH"
 
+# Config-volume helpers (bootstrap/config-volume.sh). On the ISO both scripts
+# live in /run/current-system/sw/bin; from a checkout (unit tests) they sit
+# side by side. Sourcing defines functions only.
+for _cv in "$(command -v config-volume 2>/dev/null || true)" \
+           "$(dirname "${BASH_SOURCE[0]}")/config-volume.sh"; do
+  if [ -n "$_cv" ] && [ -f "$_cv" ]; then
+    # shellcheck source=/dev/null
+    source "$_cv"
+    break
+  fi
+done
+
 # Local cache: set to <gateway>:15959 so VM reaches Mac proxy (pull-through cache.nixos.org)
 LOCAL_CACHE="${LOCAL_CACHE:-}"
 
@@ -282,6 +294,32 @@ EOF
   
   # Copy disk config to flake
   cp /tmp/config/disks.json "$FLAKE_DIR/hosts/$host/disks.json"
+
+  # Config volume (bootstrap/config-volume.sh): a different admin key and/or
+  # site settings from removable media, applied to the working copy so they
+  # take effect without an ISO rebuild. Validated BEFORE any disk is touched:
+  # a bad admin.pub would install a box nobody can log into.
+  CV_USED=0
+  if cv_dev="$(cv_mount)"; then
+    echo_info "Config volume found on $cv_dev"
+    if [ -f "$CV_MNT/admin.pub" ]; then
+      if cv_validate_pubkey "$CV_MNT/admin.pub"; then
+        install -m644 "$CV_MNT/admin.pub" "$FLAKE_DIR/keys/admin.pub"
+        echo_info "Using admin.pub from the config volume:"
+        ssh-keygen -lf "$FLAKE_DIR/keys/admin.pub" 2>/dev/null || cat "$FLAKE_DIR/keys/admin.pub"
+        CV_USED=1
+      else
+        echo_err "admin.pub on the config volume is not a valid OpenSSH public key - refusing to install with it."
+        exit 1
+      fi
+    fi
+    if [ -f "$CV_MNT/phylactery.conf" ]; then
+      cv_write_site_nix "$host" "$FLAKE_DIR"
+      echo_info "Site settings from the config volume (hosts/$host/site.nix):"
+      sed 's/^/    /' "$FLAKE_DIR/hosts/$host/site.nix"
+      CV_USED=1
+    fi
+  fi
   
   # Determine architecture
   ARCH="$(uname -m)-linux"
@@ -332,6 +370,10 @@ require-sigs = false
 download-buffer-size = 67108864"
 
   if [ "${HERMETIC_CACHE:-0}" = 1 ]; then
+    if [ "$CV_USED" = 1 ]; then
+      echo_err "FATAL: config volume overrides cannot apply in hermetic mode - the system closure was pre-built without them."
+      exit 1
+    fi
     # Hermetic test mode: the harness pre-evaluated the system in phase A and
     # published the store paths next to the cache. Consume them directly — no
     # in-guest flake eval (slow and variance-prone on emulated CPU). Missing
@@ -360,6 +402,15 @@ download-buffer-size = 67108864"
     nixos-install --flake "$FLAKE_DIR#$HOST_ATTR" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
   fi
   
+  # Keep the install-time inputs that are NOT in git (disks.json, and site.nix
+  # when a config volume supplied one) on the installed system, so a later
+  # rebuild from a fresh clone can get them back: /etc/phylactery/.
+  install -d -m755 /mnt/etc/phylactery
+  install -m644 "$FLAKE_DIR/hosts/$host/disks.json" /mnt/etc/phylactery/disks.json
+  [ "${CV_USED:-0}" = 1 ] && [ -f "$FLAKE_DIR/hosts/$host/site.nix" ] \
+    && install -m644 "$FLAKE_DIR/hosts/$host/site.nix" /mnt/etc/phylactery/site.nix
+  echo_info "Saved disks.json${CV_USED:+ and site.nix} to /etc/phylactery on the installed system."
+
   # Stage the first-boot key on the (unencrypted) ESP. The initrd reads it from
   # there to unlock unattended; tpm-auto-enroll wipes it after binding the TPM.
   # Uppercase 8.3 name so the initrd's vfat driver reads it via the short entry.

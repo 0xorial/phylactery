@@ -72,7 +72,9 @@
     disko nixos-install-tools rsync gnutar gzip curl
     coreutils util-linux parted e2fsprogs dosfstools cryptsetup lvm2 zfs
     efibootmgr
+    openssh   # ssh-keygen, to show the fingerprint of an admin.pub override
     (writeShellScriptBin "installer" (builtins.readFile ./installer.sh))
+    (writeShellScriptBin "config-volume" (builtins.readFile ./config-volume.sh))
   ]);
   environment.defaultPackages = lib.mkForce [];
   
@@ -83,6 +85,23 @@
   # Flakes
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   
+  # Config volume: if removable media carries a phylactery.conf with `ip=`,
+  # bring that static address up before sshd so a headless install is
+  # reachable where there is no DHCP. No volume or no `ip=` is a no-op.
+  # See bootstrap/config-volume.sh.
+  systemd.services.phylactery-config-network = {
+    description = "Static network from the Phylactery config volume";
+    wantedBy = [ "multi-user.target" ];
+    before = [ "sshd.service" ];
+    after = [ "systemd-udevd.service" "local-fs.target" ];
+    path = with pkgs; [ bash util-linux iproute2 coreutils gnugrep gawk ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    script = "exec config-volume installer-network";
+  };
+
   # Auto-login root and run installer via custom agetty on serial console
   systemd.services."serial-getty@ttyAMA0" = {
     overrideStrategy = "asDropin";

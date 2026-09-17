@@ -4,6 +4,10 @@
   imports = [
     ./disko.nix
     ./hardware-configuration.nix
+    # `{ }` in git. The installer overwrites it in its working copy with site
+    # settings from the config volume (static network, Secure Boot quirks);
+    # the generated copy is saved to /etc/phylactery/site.nix on the box.
+    ./site.nix
   ];
 
   networking.hostName = "luna";

@@ -99,6 +99,22 @@ nix flake check -L
 
 Devcontainer (Colima/Docker + optional KVM): [.devcontainer/README.md](.devcontainer/README.md).
 
+## Config volume (optional)
+
+Per-site settings that would otherwise mean rebuilding the ISO. Put a FAT32
+stick (or a second partition) labelled `PHYLACTERY` in the machine at install
+time, holding at its root:
+
+| File | Effect |
+| ---- | ------ |
+| `admin.pub` | Replaces `keys/admin.pub` - the SSH key(s) that can log into the installed box. Validated before any disk is touched. |
+| `phylactery.conf` | `ip=192.168.1.10/24`, `gateway=`, `dns=192.168.1.1 1.1.1.1`, `interface=` (optional) - static network for **both** the installer ISO (so it is reachable headless without DHCP) and the installed system. `enroll_microsoft_keys=yes` for firmware whose option ROMs need Microsoft's UEFI CA. |
+
+The label is preferred; any filesystem carrying either file works. Values are
+whitelisted, nothing is sourced. The generated `hosts/<host>/site.nix` and
+`disks.json` are saved to `/etc/phylactery/` on the installed system - copy them
+back into a fresh clone before rebuilding. Details: `bootstrap/config-volume.sh`.
+
 ## Post-install
 
 1. **Save the recovery passphrase** printed once at install time
