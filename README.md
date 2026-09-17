@@ -110,7 +110,7 @@ partition with the same label works too. At its root:
 | File | Effect |
 | ---- | ------ |
 | `admin.pub` | Replaces `keys/admin.pub` - the SSH key(s) that can log into the installed box. Validated before any disk is touched. |
-| `phylactery.conf` | `ip=192.168.1.10/24`, `gateway=`, `dns=192.168.1.1 1.1.1.1`, `interface=` (optional) - static network for **both** the installer ISO (so it is reachable headless without DHCP) and the installed system. `enroll_microsoft_keys=yes` for firmware whose option ROMs need Microsoft's UEFI CA. |
+| `phylactery.conf` | `ip=192.168.1.10/24`, `gateway=`, `dns=192.168.1.1 1.1.1.1`, `interface=` (optional) - static network for **both** the installer ISO (so it is reachable headless without DHCP) and the installed system. `enroll_microsoft_keys=yes` for firmware whose option ROMs need Microsoft's UEFI CA. `cache=<mac-ip>:15959` points the install at `./scripts/serve-cache.sh` running on the Mac - on real hardware the default guess (the gateway) is the router, not the Mac. |
 
 The label is preferred; any filesystem carrying either file works. Values are
 whitelisted, nothing is sourced. The generated `hosts/<host>/site.nix` and

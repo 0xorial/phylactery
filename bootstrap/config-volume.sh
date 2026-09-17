@@ -11,6 +11,9 @@
 #                      dns=192.168.1.1 1.1.1.1
 #                      interface=enp3s0          optional; default: first NIC
 #                      enroll_microsoft_keys=yes secure-boot.enrollMicrosoftKeys
+#                      cache=192.168.1.50:15959  local nix cache for the INSTALL
+#                        (scripts/serve-cache.sh on the Mac); host:port, no scheme.
+#                        Install-time only - the installed system never sees it.
 # A volume labelled PHYLACTERY is tried first; otherwise the first filesystem
 # holding either file wins.
 #
@@ -34,6 +37,7 @@ cv_key_pattern() {
     dns)       echo '^[0-9]{1,3}(\.[0-9]{1,3}){3}( +[0-9]{1,3}(\.[0-9]{1,3}){3})*$' ;;
     interface) echo '^[A-Za-z0-9._-]{1,15}$' ;;
     enroll_microsoft_keys) echo '^(yes|no|true|false)$' ;;
+    cache)     echo '^[A-Za-z0-9.-]+:[0-9]{1,5}$' ;;
     *) return 1 ;;
   esac
 }

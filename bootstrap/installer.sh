@@ -330,6 +330,13 @@ EOF
       fi
     fi
     if [ -f "$CV_MNT/phylactery.conf" ]; then
+      # Local nix cache for this install. The default probe below guesses
+      # <gateway>:15959, which is right in the VM setups (the Mac is the
+      # gateway) and wrong on real hardware (the router is).
+      if cv_cache="$(cv_get cache)"; then
+        LOCAL_CACHE="$cv_cache"
+        echo_info "Local cache from the config volume: http://$LOCAL_CACHE"
+      fi
       cv_write_site_nix "$host" "$FLAKE_DIR"
       echo_info "Site settings from the config volume (hosts/$host/site.nix):"
       sed 's/^/    /' "$FLAKE_DIR/hosts/$host/site.nix"
