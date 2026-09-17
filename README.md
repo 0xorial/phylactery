@@ -101,9 +101,11 @@ Devcontainer (Colima/Docker + optional KVM): [.devcontainer/README.md](.devconta
 
 ## Config volume (optional)
 
-Per-site settings that would otherwise mean rebuilding the ISO. Put a FAT32
-stick (or a second partition) labelled `PHYLACTERY` in the machine at install
-time, holding at its root:
+Per-site settings that would otherwise mean rebuilding the ISO. The easy way is
+one stick: put the files in `config-volume/` and run `./scripts/make-stick.sh`
+(same env as `build-iso.sh`), which appends a FAT32 partition labelled
+`PHYLACTERY` to the ISO as a single `dd`-able image. A separate stick or
+partition with the same label works too. At its root:
 
 | File | Effect |
 | ---- | ------ |
