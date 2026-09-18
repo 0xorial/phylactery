@@ -31,6 +31,17 @@
       };
     };
 
+    lab = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Test-only. Opens the initrd emergency shell (unauthenticated root) so a
+        failed unlock can be debugged from a serial console. Never on a real
+        machine: that shell can ask the TPM to unseal the disk. The flake's
+        `<host>-<system>-lab` configurations set it; the e2e installs those.
+      '';
+    };
+
     adminKeyFiles = lib.mkOption {
       type = lib.types.listOf lib.types.path;
       default = [ ];

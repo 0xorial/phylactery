@@ -1,7 +1,4 @@
-# `lab` comes from mkHost in flake.nix: the `<host>-<system>-lab` configurations
-# set it, plain `<host>-<system>` does not. It must only ever loosen things for
-# testing - never change what a production host installs.
-{ config, lib, pkgs, lab ? false, ... }:
+{ config, lib, pkgs, ... }:
 
 {
   # Lanzaboote (Secure Boot) has Rust components; use Cachix to avoid building from source
@@ -39,15 +36,16 @@
   # So production hosts keep the locked-root default, which blocks that path:
   # modifying the boot chain to get in changes PCR7, and then the TPM refuses to
   # unseal at all. Headless hosts lose nothing anyway - there is no console to
-  # read that shell from. The `-lab` configurations open it for test installs,
-  # where a serial console is how a failed unlock gets diagnosed.
+  # read that shell from. The `-lab` configurations (phylactery.lab = true)
+  # open it for test installs, where a serial console is how a failed unlock
+  # gets diagnosed.
   #
   # A middle option, if a console-recoverable production host is ever wanted:
   # gate it behind a password instead of opening it -
   #   boot.initrd.systemd.emergencyAccess = "$y$j9T$...";  # mkpasswd -m yescrypt
   # noting the hash ships in the initrd on the unencrypted ESP, so it is
   # extractable for offline attack and wants a real passphrase.
-  boot.initrd.systemd.emergencyAccess = lab;
+  boot.initrd.systemd.emergencyAccess = config.phylactery.lab;
 
   # Basic system
   time.timeZone = "UTC";

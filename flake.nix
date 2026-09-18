@@ -73,14 +73,14 @@
 
     # The flake's own configurations (also exported as lib.mkHost).
     #
-    # `lab = true` is the test-only variant: same host, but modules/common.nix
-    # opens the initrd emergency shell so a failed unlock can be debugged from a
+    # `lab = true` is the test-only variant (phylactery.lab): same host, but the
+    # initrd emergency shell is open so a failed unlock can be debugged from a
     # serial console. Production installs must use the plain configuration - that
     # shell would let anyone holding the hardware have the TPM unseal the disk.
     mkHost = { system, name, lab ? false, modules ? [ ] }: lib.nixosSystem {
       inherit system;
-      specialArgs = { inherit inputs lab; };
-      modules = [ (hostModule name) (siteModule name) revisionModule ] ++ modules;
+      specialArgs = { inherit inputs; };
+      modules = [ (hostModule name) (siteModule name) revisionModule { phylactery.lab = lab; } ] ++ modules;
     };
 
     # Host names
