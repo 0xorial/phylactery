@@ -514,11 +514,27 @@ def remove_fast_kdf(cs_bin: str) -> None:
         raise RuntimeError("failed to remove fast-KDF shim before closure copy")
 
 
+def wait_iso_ssh(timeout: int = 120) -> None:
+    """The installer menu only waits for DHCP; sshd on the ISO can come up a
+    few seconds later. Poll it rather than assume."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if "ISO_SSH_OK" in ssh_iso("echo ISO_SSH_OK"):
+                return
+        except Exception:
+            pass
+        time.sleep(3)
+    raise RuntimeError("ISO sshd did not come up")
+
+
 def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
     """Drive the real interactive menu; return the recovery passphrase."""
     log("waiting for installer menu")
     child.expect(r"Choice \[1-3\]:", timeout=300)
     if cs_bin:
+        log("waiting for the ISO's sshd")
+        wait_iso_ssh()
         log(f"injecting test-only fast-KDF cryptsetup shim over {cs_bin}")
         inject_fast_kdf(cs_bin)
     child.sendline("2" if HOST == "luna" else "1")  # luna single disk

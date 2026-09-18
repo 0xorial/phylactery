@@ -187,8 +187,9 @@ if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
   set -euo pipefail
   case "${1:-}" in
     installer-network)
-      # The stick can appear a moment after udev starts; give it a few seconds.
-      for _ in 1 2 3 4 5 6 7 8 9 10; do
+      # The stick is usually the boot medium, so it is there already; allow a
+      # couple of seconds for a separate one udev is still enumerating.
+      for _ in 1 2 3; do
         if dev="$(cv_mount)"; then
           echo "config volume: $dev"
           cv_installer_network
