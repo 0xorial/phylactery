@@ -5,6 +5,11 @@
 
 {
   # Lanzaboote (Secure Boot) has Rust components; use Cachix to avoid building from source
+  # Flakes on the installed host too. The installer ISO (bootstrap/iso.nix) and
+  # the scripts enable them for their own nix calls, and nixos-rebuild --flake
+  # injects the flags itself, so deploys never noticed - but a plain `nix` on
+  # the box (an operator, an agent) failed with "nix-command is disabled".
+  nix.settings.experimental-features = [ "nix-command" "flakes" ];
   nix.settings.extra-substituters = [ "https://lanzaboote.cachix.org" ];
   nix.settings.trusted-public-keys = [ "lanzaboote.cachix.org-1:Nt9//zGmqkg1k5iu+B3bkj3OmHKjSw9pvf3faffLLNk=" ];
 

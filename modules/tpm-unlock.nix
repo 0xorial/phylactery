@@ -340,7 +340,7 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
         };
-        path = with pkgs; [ coreutils cryptsetup gnugrep iproute2 ];
+        path = with pkgs; [ coreutils cryptsetup gawk gnugrep iproute2 ];
         script = ''
           efi=/sys/firmware/efi/efivars
           efivar() { od -An -tu1 -j4 "$efi/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c" 2>/dev/null | tr -d '[:space:]'; }
