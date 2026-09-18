@@ -117,6 +117,39 @@ whitelisted, nothing is sourced. The generated `hosts/<host>/site.nix` and
 `disks.json` are saved to `/etc/phylactery/` on the installed system - copy them
 back into a fresh clone before rebuilding. Details: `bootstrap/config-volume.sh`.
 
+## Use from your own flake
+
+The hosts are exported as NixOS modules, so a private site flake can hold the
+per-machine facts and nothing else - and evaluate from this repo's git tree,
+with none of the files the installer writes:
+
+```nix
+{
+  inputs.phylactery.url = "github:0xorial/phylactery";
+  inputs.nixpkgs.follows = "phylactery/nixpkgs";
+
+  outputs = { nixpkgs, phylactery, ... }: {
+    nixosConfigurations.terra = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        phylactery.nixosModules.terra   # common + disko + lanzaboote + tpm-unlock + secure-boot
+        {
+          phylactery.disks.disk1 = "nvme-Samsung_SSD_990_PRO_2TB_S7PJNJ0L405655E";  # disk2 optional
+          users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAA... you@laptop" ];
+        }
+        ./site.nix            # static network, enrollMicrosoftKeys, ... - plain NixOS config
+      ];
+    };
+  };
+}
+```
+
+`phylactery.nixosModules.luna` and `.common` likewise; `phylactery.lib.mkHost`
+is the flake's own wrapper (revision label, plus `disks.json`/`site.nix`/
+`keys/admin.pub` from your tree when present). After an install the box keeps
+the values it was installed with in `/etc/phylactery/`. A root with no SSH key
+refuses to evaluate: console login is disabled on these hosts.
+
 ## Post-install
 
 1. **Save the recovery passphrase** printed once at install time

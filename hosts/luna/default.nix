@@ -4,10 +4,6 @@
   imports = [
     ./disko.nix
     ./hardware-configuration.nix
-    # `{ }` in git. The installer overwrites it in its working copy with site
-    # settings from the config volume (static network, Secure Boot quirks);
-    # the generated copy is saved to /etc/phylactery/site.nix on the box.
-    ./site.nix
   ];
 
   networking.hostName = "luna";
@@ -38,8 +34,6 @@
     };
   };
 
-  users.users.root.openssh.authorizedKeys.keyFiles = [
-    ../../keys/admin.pub
-    ../../keys/syncoid.pub
-  ];
+  users.users.root.openssh.authorizedKeys.keyFiles =
+    config.phylactery.adminKeyFiles ++ [ ../../keys/syncoid.pub ];
 }

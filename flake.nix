@@ -25,31 +25,64 @@
     # Generate attribute sets for all systems
     forAllSystems = f: lib.genAttrs systems f;
     
-    # Helper to create a NixOS configuration for a given system.
+    # Reusable host modules. Each is self-contained - it pulls in the disko and
+    # lanzaboote modules it needs - so a consumer flake lists exactly one:
+    #   modules = [ phylactery.nixosModules.terra { phylactery.disks.disk1 = "..."; } ... ];
+    # The site-specific inputs are options (modules/phylactery.nix); nothing
+    # here reads a gitignored file, so these evaluate from a plain git source.
+    hostModule = name: {
+      imports = [
+        disko.nixosModules.disko
+        lanzaboote.nixosModules.lanzaboote
+        ./modules/common.nix
+        ./hosts/${name}
+      ];
+    };
+
+    # What the flake's OWN configurations add on top: the install-time files the
+    # installer writes into its working copy of this tree. They are gitignored -
+    # absent from a git source, present in the installer's, the e2e's and
+    # deploy.sh's path-based copies - so each is read only when it exists.
+    siteModule = name: { lib, ... }:
+      let
+        disksFile = ./hosts/${name}/disks.json;
+        siteFile = ./hosts/${name}/site.nix;
+        adminKey = ./keys/admin.pub;
+        disks = builtins.fromJSON (builtins.readFile disksFile);
+      in {
+        imports = lib.optional (builtins.pathExists siteFile) siteFile;
+        config = lib.mkMerge [
+          (lib.mkIf (builtins.pathExists disksFile) {
+            phylactery.disks = {
+              disk1 = disks.disk1;
+              disk2 = if (disks ? disk2) && disks.disk2 != "" then disks.disk2 else null;
+            };
+          })
+          { phylactery.adminKeyFiles = lib.optional (builtins.pathExists adminKey) adminKey; }
+        ];
+      };
+
+    # Track flake source revision
+    revisionModule = {
+      system.configurationRevision = self.rev or self.dirtyRev or "unknown";
+      system.nixos.label =
+        if self ? rev then "git-${builtins.substring 0 7 self.rev}"
+        else if self ? dirtyRev then "dirty-${builtins.substring 0 7 self.dirtyRev}"
+        else "unknown";
+    };
+
+    # The flake's own configurations (also exported as lib.mkHost).
     #
     # `lab = true` is the test-only variant: same host, but modules/common.nix
     # opens the initrd emergency shell so a failed unlock can be debugged from a
     # serial console. Production installs must use the plain configuration - that
     # shell would let anyone holding the hardware have the TPM unseal the disk.
-    mkHost = { system, name, lab ? false }: lib.nixosSystem {
+    mkHost = { system, name, lab ? false, modules ? [ ] }: lib.nixosSystem {
       inherit system;
       specialArgs = { inherit inputs lab; };
-      modules = [
-        disko.nixosModules.disko
-        lanzaboote.nixosModules.lanzaboote
-        ./hosts/${name}
-        ./modules/common.nix
-        # Track flake source revision
-        {
-          system.configurationRevision = self.rev or self.dirtyRev or "unknown";
-          system.nixos.label = 
-            if self ? rev then "git-${builtins.substring 0 7 self.rev}"
-            else if self ? dirtyRev then "dirty-${builtins.substring 0 7 self.dirtyRev}"
-            else "unknown";
-        }
-      ];
+      modules = [ (hostModule name) (siteModule name) revisionModule ] ++ modules;
     };
-    
+
     # Host names
     hosts = [ "terra" "luna" ];
     
@@ -66,6 +99,20 @@
     ));
   in {
     nixosConfigurations = allHostConfigs;
+
+    # For other flakes: see README "Use from your own flake".
+    nixosModules = {
+      common = {
+        imports = [
+          disko.nixosModules.disko
+          lanzaboote.nixosModules.lanzaboote
+          ./modules/common.nix
+        ];
+      };
+      terra = hostModule "terra";
+      luna = hostModule "luna";
+    };
+    lib = { inherit mkHost; };
 
     # Packages (generated for all systems)
     packages = forAllSystems (system: let
@@ -134,12 +181,9 @@
 
         nodes = {
           terra = { config, pkgs, lib, ... }: {
-            imports = [ 
-              disko.nixosModules.disko
-              lanzaboote.nixosModules.lanzaboote
-              ./hosts/terra
-              ./modules/common.nix
-            ];
+            imports = [ self.nixosModules.terra ];
+            phylactery.disks.disk1 = "virtio-test";
+            users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA nixos-test" ];
             
             disko.devices = lib.mkVMOverride { };
             tpm-unlock.devices = lib.mkVMOverride { };
@@ -154,12 +198,9 @@
           };
 
           luna = { config, pkgs, lib, ... }: {
-            imports = [
-              disko.nixosModules.disko
-              lanzaboote.nixosModules.lanzaboote
-              ./hosts/luna
-              ./modules/common.nix
-            ];
+            imports = [ self.nixosModules.luna ];
+            phylactery.disks.disk1 = "virtio-test";
+            users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA nixos-test" ];
             
             disko.devices = lib.mkVMOverride { };
             tpm-unlock.devices = lib.mkVMOverride { };

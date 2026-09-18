@@ -1,11 +1,13 @@
 # Luna disk layout:
 # - disk1: boot (ESP) + sys (encrypted root) + store (ZFS)
 #
-# Disk IDs are read from disks.json (see disks.json.example; installer.sh writes it)
-{ lib, ... }:
+# Disk ID comes from phylactery.disks.disk1 (modules/phylactery.nix): filled
+# from disks.json by the flake's own configs when the installer has written it,
+# set directly by a consumer flake.
+{ config, lib, ... }:
 
 let
-  disks = builtins.fromJSON (builtins.readFile ./disks.json);
+  disks = config.phylactery.disks;
 in
 {
   disko.devices = {

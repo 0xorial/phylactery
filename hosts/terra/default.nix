@@ -1,20 +1,15 @@
 { config, lib, pkgs, ... }:
 
 let
-  # Mirrors the optional-second-disk logic in disko.nix: data2-crypt only exists
-  # when disks.json names a disk2, so it must not be enrolled for TPM unlock (or
-  # get a systemd-cryptsetup override) otherwise.
-  disks = builtins.fromJSON (builtins.readFile ./disks.json);
-  hasDisk2 = (disks ? disk2) && disks.disk2 != null && disks.disk2 != "";
+  # data2-crypt only exists when a second disk is declared
+  # (phylactery.disks.disk2), so it must not be enrolled for TPM unlock (or get
+  # a systemd-cryptsetup override) otherwise. Same switch disko.nix uses.
+  hasDisk2 = config.phylactery.disks.disk2 != null;
 in
 {
   imports = [
     ./disko.nix
     ./hardware-configuration.nix
-    # `{ }` in git. The installer overwrites it in its working copy with site
-    # settings from the config volume (static network, Secure Boot quirks);
-    # the generated copy is saved to /etc/phylactery/site.nix on the box.
-    ./site.nix
   ];
 
   networking.hostName = "terra";
@@ -125,7 +120,5 @@ in
     neofetch
   ];
 
-  users.users.root.openssh.authorizedKeys.keyFiles = [
-    ../../keys/admin.pub
-  ];
+  users.users.root.openssh.authorizedKeys.keyFiles = config.phylactery.adminKeyFiles;
 }

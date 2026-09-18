@@ -23,3 +23,6 @@ result*.img
 
 # streaming build outputs in flight
 result*.part
+
+# throwaway consumer flake lock
+test/consumer/flake.lock

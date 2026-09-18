@@ -2,11 +2,13 @@
 # - disk1: boot (512M) + sys (50G, LUKS) + data1 (LUKS + ZFS)
 # - disk2 (OPTIONAL): data2 (LUKS + ZFS mirror of data1)
 #
-# Disk IDs are read from disks.json (see disks.json.example; installer.sh writes it)
-{ lib, ... }:
+# Disk IDs come from the phylactery.disks options (modules/phylactery.nix):
+# the flake's own configs fill them from disks.json when the installer has
+# written it; a consumer flake sets them directly.
+{ config, lib, ... }:
 
 let
-  disks = builtins.fromJSON (builtins.readFile ./disks.json);
+  disks = config.phylactery.disks;
 
   # The second disk is optional. With only `disk1` in disks.json, `tank` is a
   # single-device pool; `zpool attach` converts it to a mirror later, online and
@@ -16,7 +18,7 @@ let
   #
   # Either way the mirror only ever covers /data: ESP and root live on disk1
   # alone, so losing disk1 still costs the system (not the pool).
-  hasDisk2 = (disks ? disk2) && disks.disk2 != null && disks.disk2 != "";
+  hasDisk2 = disks.disk2 != null;
 in
 {
   disko.devices = {

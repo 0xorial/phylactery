@@ -14,6 +14,7 @@
   nix.settings.trusted-public-keys = [ "lanzaboote.cachix.org-1:Nt9//zGmqkg1k5iu+B3bkj3OmHKjSw9pvf3faffLLNk=" ];
 
   imports = [
+    ./phylactery.nix
     ./secure-boot.nix
     ./tpm-unlock.nix
   ];
