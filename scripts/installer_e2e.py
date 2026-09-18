@@ -525,6 +525,10 @@ def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
     child.expect(r"Select \(1-", timeout=60)
     child.sendline("1")
     if HOST == "terra":
+        # terra is single-disk capable now; with a second disk present the
+        # installer asks before using it as the mirror. The e2e tests the mirror.
+        child.expect(r"Add a data mirror disk now\? \(yes/no\):", timeout=60)
+        child.sendline("yes")
         child.expect(r"Select \(1-", timeout=60)
         child.sendline("1")
     child.expect(r"Continue\? \(yes/no\):", timeout=60)
