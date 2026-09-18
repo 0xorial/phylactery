@@ -376,7 +376,7 @@ in
 
           mkdir -p /etc/issue.d
           {
-            echo "== Phylactery: $(hostname) =="
+            echo "== Phylactery: $(cat /proc/sys/kernel/hostname) =="
             echo "$stage"
             echo "$next"
             echo "Secure Boot: $([ "$sb" = 1 ] && echo enforcing || echo OFF)   profile: $profile   TPM-bound: $([ -z "$unbound" ] && echo all || echo "missing$unbound")"

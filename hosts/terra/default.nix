@@ -24,10 +24,10 @@ in
   networking.hostId = "a1b2c3d4";
 
   # terra is a laptop. Without this, closing the lid suspends the server.
-  services.logind = {
-    lidSwitch = "ignore";
-    lidSwitchExternalPower = "ignore";
-    lidSwitchDocked = "ignore";
+  services.logind.settings.Login = {
+    HandleLidSwitch = "ignore";
+    HandleLidSwitchExternalPower = "ignore";
+    HandleLidSwitchDocked = "ignore";
   };
 
   # TPM unlock for encrypted partitions
