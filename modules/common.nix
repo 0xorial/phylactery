@@ -47,6 +47,13 @@
   # extractable for offline attack and wants a real passphrase.
   boot.initrd.systemd.emergencyAccess = config.phylactery.lab;
 
+  # The e2e drives the serial console. ARM's virt machine hands the kernel its
+  # console itself; x86 has none unless asked, so a lab install there would show
+  # neither the initrd's prompts, nor the emergency shell, nor the login on the
+  # serial port. ttyS0 last = /dev/console (systemd status, emergency shell).
+  boot.kernelParams = lib.mkIf (config.phylactery.lab && pkgs.stdenv.hostPlatform.isx86)
+    [ "console=tty0" "console=ttyS0,115200" ];
+
   # Basic system
   time.timeZone = "UTC";
   i18n.defaultLocale = "en_US.UTF-8";

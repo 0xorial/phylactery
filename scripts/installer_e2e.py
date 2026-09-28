@@ -35,12 +35,20 @@ UTM's own edk2 build instead of AAVMF and reproduce UTM's exact behavior.
 Run inside the Lima/devcontainer VM via scripts/installer-e2e.sh (which provides
 qemu, swtpm, OVMFFull, sshpass and pexpect). Phase gating: set
 E2E_STOP_AFTER=install|firstboot|sb-enroll|tpm-bind to stop early.
+
+Remote VM host (E2E_VM_HOST=user@host, E2E_VM_SSH_OPTS): the harness runs where it is
+launched and builds there; the test VM runs on that host, started through the host's
+e2e launcher (terra-config site/e2e-launcher.py): qemu, swtpm and QMP go over ssh,
+the serial console is the qemu ssh session, the guest's sshd is reached through the
+launcher's `connect`. E2E_STATE must be a directory both sides see (/e2e on terra's
+dev VM); the ISO and firmware are copied into it. scripts/vmhost-e2e.sh is the wrapper.
 """
 from __future__ import annotations
 
 import json
 import os
 import re
+import shlex
 import socket
 import shutil
 import subprocess
@@ -63,6 +71,23 @@ ARCH = os.environ.get("E2E_ARCH", "aarch64-linux")
 # qemu running natively on macOS (one virtualization level, near-native CPU).
 ACCEL = os.environ.get("E2E_ACCEL", "kvm")
 
+# Remote VM host: see the module docstring. Unset -> qemu runs here, as before.
+VM_HOST = os.environ.get("E2E_VM_HOST", "")
+VM_SSH_OPTS = shlex.split(os.environ.get("E2E_VM_SSH_OPTS", ""))
+REMOTE = bool(VM_HOST)
+
+
+def vm_ssh(*args: str) -> list[str]:
+    """ssh to the VM host's launcher; `-e none`: the serial stream must never hit an
+    ssh escape sequence."""
+    return ["ssh", "-e", "none", "-o", "BatchMode=yes", *VM_SSH_OPTS, VM_HOST, *args]
+
+
+# The fast-KDF cryptsetup shim is for NESTED KVM (see inject_fast_kdf). A remote VM
+# host runs the test VM on its own KVM, one level, like hvf on a Mac.
+FAST_KDF = os.environ.get(
+    "E2E_FAST_KDF", "1" if ACCEL == "kvm" and not REMOTE else "0") == "1"
+
 # Firmware: E2E_CODE/E2E_VARS win when set (e.g. UTM's edk2 on a Mac);
 # otherwise both derive from the OVMFFull store path in E2E_OVMF.
 _ovmf = os.environ.get("E2E_OVMF")
@@ -74,10 +99,14 @@ def _fw(env_key: str, fv_name: str) -> Path:
     if OVMF:
         return OVMF / "FV" / fv_name
     sys.exit(f"{env_key} is not set and E2E_OVMF is missing to derive it")
-CODE = _fw("E2E_CODE", "AAVMF_CODE.fd")
-VARS_TEMPLATE = _fw("E2E_VARS", "AAVMF_VARS.fd")  # empty -> setup mode
+_FW_NAMES = {"aarch64-linux": ("AAVMF_CODE.fd", "AAVMF_VARS.fd"),
+             "x86_64-linux": ("OVMF_CODE.fd", "OVMF_VARS.fd")}
+CODE = _fw("E2E_CODE", _FW_NAMES[ARCH][0])
+VARS_TEMPLATE = _fw("E2E_VARS", _FW_NAMES[ARCH][1])  # empty -> setup mode
 
 VARS = STATE / "vars.fd"
+# The VM host reads firmware only from the shared state dir.
+CODE_USED = STATE / "code.fd" if REMOTE else CODE
 DISK = STATE / "disk1.qcow2"
 DISK2 = STATE / "disk2.qcow2"  # terra is a 2-disk ZFS mirror
 TWO_DISKS = HOST == "terra"
@@ -142,22 +171,28 @@ def record_pcr7(phase: str) -> None:
 # --------------------------------------------------------------------------- #
 class Qmp:
     def __init__(self, path: Path):
-        for _ in range(100):
-            try:
-                self.s = socket.socket(socket.AF_UNIX)
-                self.s.connect(str(path))
-                break
-            except OSError:
-                time.sleep(0.1)
+        if REMOTE:
+            # the launcher's `qmp` relays stdin/stdout to the socket on the VM host
+            self.proc = subprocess.Popen(vm_ssh("qmp", str(path)), text=True,
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+            self.r, self.w = self.proc.stdout, self.proc.stdin
         else:
-            raise RuntimeError("QMP socket never appeared")
-        self.f = self.s.makefile("rw")
+            for _ in range(100):
+                try:
+                    self.s = socket.socket(socket.AF_UNIX)
+                    self.s.connect(str(path))
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise RuntimeError("QMP socket never appeared")
+            self.r = self.w = self.s.makefile("rw")
         self._recv()  # greeting
         self._cmd("qmp_capabilities")
 
     def _recv(self) -> dict:
         while True:
-            line = self.f.readline()
+            line = self.r.readline()
             if not line:
                 raise RuntimeError("QMP closed")
             obj = json.loads(line)
@@ -166,8 +201,8 @@ class Qmp:
             return obj
 
     def _cmd(self, execute: str, **args) -> dict:
-        self.f.write(json.dumps({"execute": execute, "arguments": args}) + "\n")
-        self.f.flush()
+        self.w.write(json.dumps({"execute": execute, "arguments": args}) + "\n")
+        self.w.flush()
         return self._recv()
 
     def quit(self) -> None:
@@ -184,6 +219,8 @@ SSH_BASE = [
     "-o", "StrictHostKeyChecking=no",
     "-o", "UserKnownHostsFile=/dev/null",
     "-o", "ConnectTimeout=5",
+    # remote VM host: the guest's forwarded sshd is on the VM host's loopback
+    *(["-o", "ProxyCommand=" + shlex.join(vm_ssh("connect", str(SSH_PORT)))] if REMOTE else []),
     "-p", str(SSH_PORT), "root@localhost",
 ]
 
@@ -259,16 +296,21 @@ def reboot_and_expect_unattended(child: pexpect.spawn, phase: str) -> None:
 # QEMU
 # --------------------------------------------------------------------------- #
 def qemu_cmd(with_cd: bool, iso: Path) -> list[str]:
+    x86 = ARCH == "x86_64-linux"
     args = [
-        "qemu-system-aarch64",
-        "-machine", f"virt,accel={ACCEL},gic-version=3",
+        "qemu-system-x86_64" if x86 else "qemu-system-aarch64",
+        # OVMFFull (x86) is built with SMM_REQUIRE: q35 with SMM, and the varstore
+        # flash writable from SMM only, or Secure Boot enrollment cannot persist.
+        *(["-machine", f"q35,accel={ACCEL},smm=on",
+           "-global", "driver=cfi.pflash01,property=secure,value=on"] if x86 else
+          ["-machine", f"virt,accel={ACCEL},gic-version=3"]),
         # 8 GiB: the full-system flake eval in the guest is memory-hungry and
         # GC-thrashes (CPU pegged, no progress) at 4 GiB. argon2id's RAM-scaled
         # KDF cost — the original reason to starve the guest — is pinned by the
         # fast-KDF cryptsetup shim, so more RAM is now safe and much faster.
         "-cpu", "host", "-smp", str(os.environ.get("E2E_SMP", "4")),
         "-m", os.environ.get("E2E_MEM_MB", "8192"),
-        "-drive", f"if=pflash,format=raw,readonly=on,file={CODE}",
+        "-drive", f"if=pflash,format=raw,readonly=on,file={CODE_USED}",
         "-drive", f"if=pflash,format=raw,file={VARS}",
         "-drive", f"if=none,id=d1,file={DISK},format=qcow2",
         # serial= -> /dev/disk/by-id/virtio-<serial>, which the installer's
@@ -281,15 +323,20 @@ def qemu_cmd(with_cd: bool, iso: Path) -> list[str]:
         "-device", "virtio-rng-pci",
         "-chardev", f"socket,id=chrtpm,path={TPM_DIR}/swtpm.sock",
         "-tpmdev", "emulator,id=tpm0,chardev=chrtpm",
-        "-device", "tpm-tis-device,tpmdev=tpm0",
-        "-nic", f"user,model=virtio-net-pci,hostfwd=tcp::{SSH_PORT}-:22",
+        "-device", "tpm-tis,tpmdev=tpm0" if x86 else "tpm-tis-device,tpmdev=tpm0",
+        "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22",
         "-qmp", f"unix:{QMP_SOCK},server,nowait",
         "-display", "none", "-monitor", "none", "-serial", "stdio",
+        # x86: the ISO boots without console=ttyS0, so systemd would start no serial
+        # getty (where the ISO runs the installer). The credential getty.ttys.serial,
+        # read by systemd from SMBIOS type 11 in a VM, starts one on ttyS0. ARM's
+        # virt machine gets its serial console from the firmware.
+        *(["-smbios", "type=11,value=io.systemd.credential:getty.ttys.serial=ttyS0"] if x86 else []),
     ]
     if with_cd:
         args += [
             "-device", "virtio-scsi-pci,id=scsi0",
-            "-drive", f"if=none,id=cd0,media=cdrom,readonly=on,file={iso}",
+            "-drive", f"if=none,id=cd0,media=cdrom,readonly=on,format=raw,file={iso}",
             "-device", "scsi-cd,drive=cd0,id=cd0",
         ]
     return args
@@ -314,6 +361,12 @@ def build_iso() -> Path:
     ).stdout.strip().splitlines()[-1]
     iso = next(Path(out, "iso").glob("*.iso"))
     log(f"ISO: {iso}")
+    if REMOTE:  # the VM host reads it from the shared state dir
+        STATE.mkdir(parents=True, exist_ok=True)
+        shared = STATE / "installer.iso"
+        shutil.copyfile(iso, shared)
+        log(f"ISO copied for the VM host: {shared}")
+        return shared
     return iso
 
 
@@ -428,6 +481,9 @@ def setup_state() -> None:
     # shutil instead of `cp --no-preserve=mode`: BSD cp (macOS) lacks the flag.
     shutil.copyfile(VARS_TEMPLATE, VARS)
     os.chmod(VARS, 0o644)
+    if REMOTE:
+        shutil.copyfile(CODE, CODE_USED)
+        os.chmod(CODE_USED, 0o444)
     # luna's disko sizes sys=100G + ESP + store(rest); qcow2 is thin so the
     # large virtual size costs almost nothing until written.
     size = os.environ.get("E2E_DISK_SIZE", "128G")
@@ -441,6 +497,13 @@ def setup_state() -> None:
 
 
 def start_swtpm() -> subprocess.Popen:
+    if REMOTE:
+        p = subprocess.Popen(vm_ssh("swtpm", str(TPM_DIR)), stdin=subprocess.DEVNULL)
+        for _ in range(100):  # qemu must not start before the socket exists
+            if (TPM_DIR / "swtpm.sock").exists():
+                return p
+            time.sleep(0.1)
+        raise RuntimeError("swtpm on the VM host: socket never appeared")
     return subprocess.Popen([
         "swtpm", "socket", "--tpm2",
         "--tpmstate", f"dir={TPM_DIR}",
@@ -620,11 +683,17 @@ def main() -> int:
     # NESTED KVM. Under hvf (native macOS, one virt level) the CPU is
     # near-native, the benchmark behaves, and skipping the shim also avoids
     # poisoning the store path for the later /mnt copy.
-    cs_bin = disko_cryptsetup_path() if ACCEL == "kvm" else None
+    cs_bin = disko_cryptsetup_path() if FAST_KDF else None
+    if REMOTE:  # leftovers of an aborted run hold the TPM socket and the ssh port
+        subprocess.run(vm_ssh("cleanup"), check=False)
     tpm = start_swtpm()
     time.sleep(1)
 
-    child = pexpect.spawn(" ".join(qemu_cmd(with_cd=True, iso=iso)),
+    cmd = qemu_cmd(with_cd=True, iso=iso)
+    if REMOTE:
+        cmd = vm_ssh(*cmd)
+    # echo off: over ssh the local pty stays cooked and would echo what we send
+    child = pexpect.spawn(cmd[0], cmd[1:], echo=not REMOTE,
                           encoding="utf-8", codec_errors="replace", timeout=120)
     child.logfile = open(SERIAL_LOG, "w")
     qmp = Qmp(QMP_SOCK)
@@ -796,6 +865,8 @@ def main() -> int:
         except Exception:
             pass
         tpm.terminate()
+        if REMOTE:
+            subprocess.run(vm_ssh("cleanup"), check=False)
         if cache:
             cache.terminate()
         log(f"serial log: {SERIAL_LOG}")
