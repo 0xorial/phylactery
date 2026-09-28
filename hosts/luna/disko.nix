@@ -70,6 +70,12 @@ in
           "com.sun:auto-snapshot" = "true";
           acltype = "posixacl";
           xattr = "sa";
+          # legacy => ZFS does NOT auto-mount this; the systemd .mount unit that
+          # disko generates from `mountpoint` owns it. Without this, both
+          # zfs-mount.service and data.mount race to mount store at /data; the
+          # loser fails, local-fs.target fails, and the box drops to emergency
+          # (the e2e on x86 hit it in phase 3, 2026-09-28). Same as terra.
+          mountpoint = "legacy";
         };
         mountpoint = "/data";
         
@@ -77,6 +83,8 @@ in
           backup = {
             type = "zfs_fs";
             mountpoint = "/data/backup";
+            # Same reason as the pool root: mount via systemd only, no race.
+            options.mountpoint = "legacy";
           };
           # NOTE: backup/terra is intentionally NOT declared — syncoid creates
           # it on the first zfs receive, and receive fails if it pre-exists.
