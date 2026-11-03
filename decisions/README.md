@@ -7,6 +7,7 @@ was chosen, what was rejected, the ticket. A superseded decision says
 ## Status page and UI
 
 - [2026-11-03 status document, JSON Schema as the source](2026-11-03-status-document-json-schema.md) — one state document every surface renders; fixtures and a state gallery; #11
+- [2026-11-03 the stick is the operator console](2026-11-03-stick-operator-console.md) — boot states, operations on the console only, Verify backups by checksum, Svelte page + Python console; #11
 
 ## Superseded
 

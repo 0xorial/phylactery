@@ -44,8 +44,11 @@ everywhere." Go: "Build".
 
 ## Open (Timur's call, not yet taken)
 
-- Page readable on the LAN without login, or over an SSH forward only.
-- Svelte+Vite static page (the agent's pick, assumed for the mockup) or HTML
-  rendered on the Nix side.
-- State texts keyed by enum value in one JSON every renderer reads (the agent's
-  pick) or in the TypeScript renderer only.
+- The installed box's page readable on the LAN without login, or over an SSH
+  forward only.
+
+## Superseded in part
+
+The order (installed box's page first) and the renderer choices: see
+`2026-11-03-stick-operator-console.md` (stick console first; Svelte page and
+Python console renderer sharing one texts file keyed by enum value).

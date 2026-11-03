@@ -3,16 +3,27 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Phylactery status page, mockup</title>
+<title>Phylactery operator console, mockup</title>
 <!--
-  MOCKUP, not the renderer. One throwaway render function draws every sample
-  document below so each state can be reviewed side by side. The real page,
-  the schema and the fixtures are built after this is corrected (ticket #11).
+  MOCKUP, not the renderer (ticket #11). One throwaway render function draws
+  every sample document below in both surfaces so each state can be reviewed
+  side by side:
 
-  What each click does on the real page: there are no controls. Two links:
-  "raw document" opens /status.json; a remedy's doc link opens the section of
-  docs/install-enrollment-flow.md or docs/technical-challenges.md it names.
-  Light/dark follows the system; the toggle here is for review only.
+    * the CONSOLE (tty1 on the stick): text, drawn by the Python renderer; the
+      only place operations run (physical presence).
+    * the PAGE (a laptop browser on the stick's IP, or the installed box's IP):
+      read-only, drawn by the Svelte renderer.
+
+  Both read the same document and the same texts file keyed by enum value.
+
+  Keys on the console: a digit selects the operation with that number; Enter
+  confirms; "0" returns to this screen from any operation; Ctrl+Alt+Del reboots.
+  "Install the system" opens the installer UI (today the prompts of
+  bootstrap/installer.sh; its own mockup follows). On a disk that carries an
+  install it first asks you to type the disk's name to confirm the wipe.
+  Links on the page: "raw document" opens /status.json; a remedy's doc link
+  opens the section of docs/ it names. Light/dark follows the system; the
+  toggle here is for review only.
 -->
 <style>
   :root {
@@ -20,7 +31,7 @@
     --bg: #f4f4f1; --fg: #1b1b1b; --muted: #5f5f5a; --card: #ffffff; --line: #d6d6d0;
     --ok: #1d7a3c; --warn: #8f5b00; --bad: #b3261e; --none: #6c6c66;
     --ok-bg: #e6f3ea; --warn-bg: #fbf0dc; --bad-bg: #fbe5e3; --none-bg: #ececea;
-    --code: #ebebe7; --accent: #2d55c8;
+    --code: #ebebe7; --accent: #2d55c8; --tty-bg: #101418; --tty-fg: #d7dde3;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
@@ -42,17 +53,20 @@
   code, pre { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
   pre { background: var(--code); padding: 8px 10px; border-radius: 6px; overflow-x: auto; margin: 6px 0 0; white-space: pre-wrap; }
 
-  /* gallery chrome (review only) */
   .gallery-bar { position: sticky; top: 0; z-index: 2; background: var(--card); border-bottom: 1px solid var(--line); padding: 8px 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
   .gallery-bar b { margin-right: 4px; }
   .gallery-bar a { font-size: 13px; }
   .gallery-bar button { margin-left: auto; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 6px; cursor: pointer; }
-  .fixture { max-width: 960px; margin: 28px auto; padding: 0 16px; }
+  .fixture { max-width: 1100px; margin: 28px auto; padding: 0 16px; }
   .fixture > h2 { font-size: 14px; font-weight: 600; color: var(--muted); margin: 0 0 8px; }
   .fixture > h2 .src { font-weight: 400; }
+  .surfaces { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+  .surfaces.one { grid-template-columns: minmax(0, 1fr); }
+  .surface-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 0 0 4px; }
   .frame { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--bg); }
+  .tty { background: var(--tty-bg); color: var(--tty-fg); margin: 0; padding: 14px 16px; border-radius: 10px; font-size: 12.5px; line-height: 1.4; white-space: pre; overflow-x: auto; min-height: 100%; }
+  @media (max-width: 900px) { .surfaces { grid-template-columns: minmax(0, 1fr); } }
 
-  /* the page itself */
   .page { padding: 20px 24px 28px; }
   .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-bottom: 4px; }
   .head h1 { font-size: 22px; margin: 0; }
@@ -86,8 +100,7 @@
   .whole { padding: 40px 24px; }
   .whole h1 { font-size: 18px; margin: 0 0 8px; }
 
-  /* appendix */
-  .appendix { max-width: 960px; margin: 36px auto 60px; padding: 0 16px; }
+  .appendix { max-width: 1100px; margin: 36px auto 60px; padding: 0 16px; }
   .appendix h2 { font-size: 16px; }
   .appendix h3 { font-size: 14px; margin: 18px 0 4px; }
   .appendix table { font-size: 13px; }
@@ -101,13 +114,23 @@
 <div class="appendix" id="appendix"></div>
 
 <script>
-// ---------- state texts: one table per enum. The real renderer has one text
-// function per enum, checked exhaustive against the schema at build. ----------
+// ---------- state texts: one table per enum. In the build: one texts file both
+// renderers read, checked exhaustive against the schema. ----------
 const G = { ok: '●', warn: '▲', bad: '✖', none: '○' };   // ● ▲ ✖ ○
 const WORD = { ok: 'OK', warn: 'Attention', bad: 'Failed', none: 'Not read' };
 
 const TEXT = {
-  // unlock.stage: what boot the box is on and what that boot's units did.
+  // env.kind: where the probe ran
+  env_kind: { installed: 'installed system', stick: 'Phylactery stick (live)' },
+  // env.volumes: what the stick has done with the volumes it found
+  volumes: {
+    none_found:       ['none', 'no Phylactery volumes on these disks'],
+    locked:           ['warn', 'Phylactery volumes found, locked'],
+    passphrase_refused: ['bad', 'the recovery passphrase did not open a volume'],
+    opened_readonly:  ['ok',   'volumes opened read-only with the recovery passphrase'],
+    open_failed:      ['bad',  'a volume opened but its pool did not import read-only'],
+  },
+  // unlock.stage (installed system): which boot the box is on and what that boot did
   stage: {
     secured:                 { g: 'ok',   text: 'Secure Boot enforcing, every volume TPM-bound, no key on the ESP.', next: null },
     boot1_keys_enrolled:     { g: 'warn', text: 'Boot 1 done: Secure Boot keys written to firmware, not enforcing yet.', next: 'Reboot once. If this line comes back after the reboot, enable Secure Boot in the firmware.' },
@@ -116,7 +139,6 @@ const TEXT = {
     boot2_bound_reboot_pending: { g: 'warn', text: 'Boot 2 done: TPM bound, first-boot key wiped, still on the first-boot profile.', next: 'Reboot once more. The clean TPM-only profile boots.' },
     not_read:                { g: 'none', text: 'Unlock state not read.', next: 'See the probe errors at the top.' },
   },
-  // unlock.enroll_failure: why secureboot-enroll failed, classified from its journal.
   enroll_failure: {
     efivars_immutable: 'The kernel marks the firmware variables PK, KEK, db and dbx immutable, so sbctl could not write the keys (first bare-metal install, 2026-09-17). Clear the flag and run the enrollment again, then reboot:',
     not_setup_mode:    'The firmware is not in setup mode. In the firmware setup, clear the Secure Boot keys ("Reset to Setup Mode"), save, and reboot. Enrollment runs again by itself.',
@@ -132,20 +154,45 @@ const TEXT = {
   profile:     { default: 'default (TPM-only)', firstboot: 'firstboot (ESP key)' },
   tpm_bound:   { bound: 'bound', unbound: 'not bound', not_read: 'not read' },
   unit_result: { success: 'succeeded', failed: 'failed', skipped: 'skipped', not_run: 'did not run' },
-  // pools
   pool_state:  { ONLINE: ['ok','online'], DEGRADED: ['bad','degraded'], FAULTED: ['bad','faulted'], SUSPENDED: ['bad','suspended'], UNAVAIL: ['bad','unavailable'], not_imported: ['bad','not imported'] },
   vdev_state:  { ONLINE: ['ok','online'], DEGRADED: ['bad','degraded'], FAULTED: ['bad','faulted'], OFFLINE: ['warn','offline'], UNAVAIL: ['bad','unavailable'], REMOVED: ['bad','removed'] },
   scrub_state: { never: 'never scrubbed', in_progress: 'scrub in progress', completed: 'last scrub completed', canceled: 'last scrub canceled' },
-  // snapshots / replication: age = latest against the expected interval (over = older than 2x interval)
+  // age = latest against the expected interval (over = older than 2x the interval)
   age:         { within: ['ok','within the expected interval'], over: ['warn','older than twice the expected interval'], never: ['bad','none yet'], not_read: ['none','not read'] },
   run_result:  { success: ['ok','succeeded'], failed: ['bad','failed'], never: ['warn','never ran'], not_read: ['none','not read'] },
   probe_state: { ok: 'every section read', partial: 'some sections not read', failed: 'probe failed; document carries no sections' },
+  // operations on the console; the number is the key
+  op: {
+    unlock:          'Unlock with the recovery passphrase (opens every volume read-only; proves the passphrase)',
+    install:         'Install the system (opens the installer; wipes the disks you choose, after confirmation)',
+    verify_backups:  'Verify backups (restore the latest snapshot into RAM, compare every file’s checksum with the source)',
+    headers_backup:  'Back up LUKS headers (to a path you name)',
+    headers_restore: 'Restore a LUKS header (from a backup you name)',
+    replace_disk:    'Replace a disk',
+    shell:           'Shell (root; type phylactery to come back)',
+    reboot:          'Reboot',
+  },
+  // verify_backups.result
+  verify_result: {
+    equal:        ['ok',  'every file restored from the snapshot equals the source'],
+    differs:      ['bad', 'restored files differ from the source'],
+    did_not_fit:  ['warn','the snapshot is larger than the RAM pool; nothing compared'],
+    restore_failed: ['bad', 'zfs receive into the RAM pool failed'],
+  },
+};
+const MENUS = {
+  none_found: ['install', 'shell'],
+  locked: ['unlock', 'install', 'shell'],
+  passphrase_refused: ['unlock', 'install', 'shell'],
+  open_failed: ['unlock', 'headers_restore', 'install', 'shell'],
+  opened_readonly: ['verify_backups', 'headers_backup', 'headers_restore', 'replace_disk', 'install', 'shell', 'reboot'],
 };
 
-// ---------- sample documents (the fixtures of the real gallery) ----------
-const base = (over) => Object.assign({
+// ---------- sample documents ----------
+const installedBase = (over) => Object.assign({
   schema_version: 1,
   generated_at: '2026-11-03T12:04:11Z',
+  env: { kind: 'installed' },
   host: { name: 'terra', role: 'terra', ip: '10.0.0.100', uptime_s: 193420,
           generation: { label: 'git-86c2b26', commit: '86c2b26f1a9e', profile: 'default', built: '2026-10-19T14:56:00Z' } },
   probe: { state: 'ok', errors: [] },
@@ -166,12 +213,72 @@ const base = (over) => Object.assign({
   system: { read: { ok: true }, failed_units: [], root_used_pct: 31, boot_used_pct: 12 },
 }, over);
 
-const FIXTURES = [
-  { id: 'terra-secured', src: 'captured (e2e, boot 3)', title: 'terra, secured, everything within interval', now: '2026-11-03T12:04:51Z',
-    view: { kind: 'document', doc: base({}) } },
+const stickDisks = [
+  { dev: 'nvme0n1', model: 'Samsung SSD 990 PRO 2TB', size_b: 2.0e12, partlabels: ['ESP', 'sys', 'data1'] },
+  { dev: 'sda', model: 'SanDisk Ultra (this stick)', size_b: 32e9, partlabels: ['PHYLACTERY'], is_boot_medium: true },
+];
+const stickVolumes = [
+  { name: 'sys-crypt', device: '/dev/disk/by-partlabel/sys', luks_uuid: '7b1c…e2a4', tpm_bound: 'bound' },
+  { name: 'data1-crypt', device: '/dev/disk/by-partlabel/data1', luks_uuid: '9f03…118c', tpm_bound: 'bound' },
+];
+const stickBase = (over) => Object.assign({
+  schema_version: 1,
+  generated_at: '2026-11-03T12:03:40Z',
+  env: { kind: 'stick', ip: '10.0.0.57', volumes: 'locked', host_guess: 'terra', install_found: true, passphrase_attempts: 0, passphrase_error: null,
+         disks: stickDisks, volumes_found: stickVolumes, opened_at: null, installed_generation: null },
+  host: { name: 'terra', role: 'terra', ip: null, uptime_s: null, generation: null },
+  probe: { state: 'ok', errors: [] },
+  unlock: { read: { ok: false, error: 'volumes locked; TPM state of the installed system is read from its volumes once opened' } },
+  pools: { read: { ok: false, error: 'volumes locked' }, items: [] },
+  snapshots: { read: { ok: false, error: 'volumes locked' }, items: [] },
+  replication: { read: { ok: false, error: 'volumes locked' }, role: 'none', jobs: [], received: [] },
+  system: { read: { ok: false, error: 'volumes locked' } },
+}, over);
 
-  { id: 'terra-boot1-efivars', src: 'synthetic, from the 2026-09-17 journal', title: 'terra, boot 1, enrollment failed: efivars immutable', now: '2026-09-17T15:12:00Z',
-    view: { kind: 'document', doc: base({ generated_at: '2026-09-17T15:11:40Z',
+const FIXTURES = [
+  { id: 'stick-none', src: 'synthetic', title: 'stick: no Phylactery install on these disks', now: '2026-11-03T12:04:00Z',
+    view: { kind: 'document', doc: stickBase({ env: Object.assign({}, stickBase({}).env, { volumes: 'none_found', host_guess: null, install_found: false, volumes_found: [],
+      disks: [ { dev: 'nvme0n1', model: 'Samsung SSD 990 PRO 2TB', size_b: 2.0e12, partlabels: [] }, stickDisks[1] ] }),
+      host: { name: null, role: null, ip: null, uptime_s: null, generation: null } }) } },
+
+  { id: 'stick-locked', src: 'synthetic', title: 'stick: install found, volumes locked', now: '2026-11-03T12:04:00Z',
+    view: { kind: 'document', doc: stickBase({}) } },
+
+  { id: 'stick-refused', src: 'synthetic', title: 'stick: recovery passphrase refused', now: '2026-11-03T12:06:10Z',
+    view: { kind: 'document', doc: stickBase({ generated_at: '2026-11-03T12:06:02Z', env: Object.assign({}, stickBase({}).env, { volumes: 'passphrase_refused', passphrase_attempts: 2,
+      passphrase_error: 'cryptsetup open --readonly --test-passphrase /dev/disk/by-partlabel/sys: No key available with this passphrase (exit 2)' }) }) } },
+
+  { id: 'stick-opened', src: 'synthetic', title: 'stick: opened read-only, terra’s state read from its disks', now: '2026-11-03T12:09:30Z',
+    view: { kind: 'document', doc: installedBase({ generated_at: '2026-11-03T12:09:20Z',
+      env: Object.assign({}, stickBase({}).env, { volumes: 'opened_readonly', opened_at: '2026-11-03T12:08:55Z', passphrase_attempts: 1,
+        installed_generation: { label: 'git-86c2b26', commit: '86c2b26f1a9e', built: '2026-10-19T14:56:00Z' } }),
+      host: { name: 'terra', role: 'terra', ip: null, uptime_s: null, generation: { label: 'git-86c2b26', commit: '86c2b26f1a9e', profile: 'default', built: '2026-10-19T14:56:00Z' } },
+      unlock: { read: { ok: true }, stage: 'secured', secure_boot: 'not_read', esp_key: 'absent',
+        devices: [ { name: 'sys-crypt', device: '/dev/disk/by-partlabel/sys', tpm_bound: 'bound' }, { name: 'data1-crypt', device: '/dev/disk/by-partlabel/data1', tpm_bound: 'bound' } ],
+        units: { 'secureboot-enroll': { result: 'skipped', last_line: 'Secure Boot already enforcing, nothing to enroll (installed journal, boot of 2026-11-01 06:12)' },
+                 'tpm-auto-enroll':  { result: 'skipped', last_line: 'all devices carry a systemd-tpm2 token (installed journal)' } } },
+      replication: { read: { ok: true }, role: 'sender', jobs: [ { dataset: 'tank/docker', target: 'root@luna:store/backup/terra', expected_every: 'daily',
+        last_run_at: '2026-11-03T00:00:41Z', last_result: 'success', age: 'within', error_tail: null, source: 'installed journal' } ], received: [] },
+      system: { read: { ok: true }, failed_units: [], root_used_pct: 31, boot_used_pct: 12 } }) } },
+
+  { id: 'stick-verify-ok', src: 'synthetic', title: 'stick: Verify backups, every file equal', now: '2026-11-03T12:14:00Z',
+    view: { kind: 'document', doc: installedBase({ generated_at: '2026-11-03T12:13:50Z',
+      env: Object.assign({}, stickBase({}).env, { volumes: 'opened_readonly', opened_at: '2026-11-03T12:08:55Z', passphrase_attempts: 1 }),
+      host: { name: 'terra', role: 'terra', ip: null, uptime_s: null, generation: { label: 'git-86c2b26', commit: '86c2b26f1a9e', profile: 'default', built: '2026-10-19T14:56:00Z' } },
+      verify_backups: { result: 'equal', snapshot: 'tank/docker@autosnap_2026-11-03_12:00:03_hourly', ram_pool_b: 4e9, snapshot_b: 2.9e9, files: 18234, equal: 18234, differ: 0, seconds: 211, differing: [] } }) } },
+
+  { id: 'stick-verify-bad', src: 'synthetic', title: 'stick: Verify backups, files differ', now: '2026-11-03T12:14:00Z',
+    view: { kind: 'document', doc: installedBase({ generated_at: '2026-11-03T12:13:50Z',
+      env: Object.assign({}, stickBase({}).env, { volumes: 'opened_readonly', opened_at: '2026-11-03T12:08:55Z', passphrase_attempts: 1 }),
+      host: { name: 'terra', role: 'terra', ip: null, uptime_s: null, generation: { label: 'git-86c2b26', commit: '86c2b26f1a9e', profile: 'default', built: '2026-10-19T14:56:00Z' } },
+      verify_backups: { result: 'differs', snapshot: 'tank/docker@autosnap_2026-11-03_12:00:03_hourly', ram_pool_b: 4e9, snapshot_b: 2.9e9, files: 18234, equal: 18231, differ: 3, seconds: 214,
+        differing: ['volumes/gitea/data/gitea.db', 'volumes/gitea/data/gitea.db-wal', 'volumes/paperless/index/segments_7'] } }) } },
+
+  { id: 'installed-secured', src: 'captured (e2e, boot 3)', title: 'installed terra, secured (page only; the console banner is a later slice)', now: '2026-11-03T12:04:51Z',
+    view: { kind: 'document', doc: installedBase({}) } },
+
+  { id: 'installed-boot1-efivars', src: 'synthetic, from the 2026-09-17 journal', title: 'installed terra, boot 1, enrollment failed: efivars immutable', now: '2026-09-17T15:12:00Z',
+    view: { kind: 'document', doc: installedBase({ generated_at: '2026-09-17T15:11:40Z',
       host: { name: 'terra', role: 'terra', ip: '10.0.0.100', uptime_s: 95, generation: { label: 'git-6972919', commit: '6972919c0d2b', profile: 'firstboot', built: '2026-09-17T13:02:00Z' } },
       unlock: { read: { ok: true }, stage: 'boot1_enroll_failed', enroll_failure: 'efivars_immutable', secure_boot: 'off_setup_mode', esp_key: 'present',
         devices: [ { name: 'sys-crypt', device: '/dev/disk/by-partlabel/sys', tpm_bound: 'unbound' }, { name: 'data1-crypt', device: '/dev/disk/by-partlabel/data1', tpm_bound: 'unbound' } ],
@@ -182,17 +289,8 @@ const FIXTURES = [
       pools: { read: { ok: true }, items: [ { name: 'tank', state: 'ONLINE', used_b: 1.2e9, size_b: 1.77e12, vdevs: [ { name: 'data1-crypt', kind: 'disk', state: 'ONLINE', read_err: 0, write_err: 0, cksum_err: 0 } ], scrub: { state: 'never', completed_at: null, errors: null, progress_pct: null } } ] },
       system: { read: { ok: true }, failed_units: ['secureboot-enroll.service', 'tpm-unlock-status.service'], root_used_pct: 9, boot_used_pct: 11 } }) } },
 
-  { id: 'terra-boot2-bind', src: 'captured (e2e, harness race of 2026-07-18 reproduced)', title: 'terra, boot 2, TPM binding incomplete', now: '2026-11-03T09:40:30Z',
-    view: { kind: 'document', doc: base({ generated_at: '2026-11-03T09:40:10Z',
-      host: { name: 'terra', role: 'terra', ip: '10.0.0.100', uptime_s: 140, generation: { label: 'git-86c2b26', commit: '86c2b26f1a9e', profile: 'firstboot', built: '2026-10-19T14:56:00Z' } },
-      unlock: { read: { ok: true }, stage: 'boot2_bind_incomplete', bind_failure: 'unit_failed', secure_boot: 'enforcing', esp_key: 'present',
-        devices: [ { name: 'sys-crypt', device: '/dev/disk/by-partlabel/sys', tpm_bound: 'unbound' }, { name: 'data1-crypt', device: '/dev/disk/by-partlabel/data1', tpm_bound: 'bound' } ],
-        units: { 'secureboot-enroll': { result: 'skipped', last_line: 'Secure Boot already enforcing, nothing to enroll' },
-                 'tpm-auto-enroll': { result: 'failed', last_line: 'systemd-cryptenroll: Failed to unseal secret using TPM2: Device busy (sys)' } } },
-      system: { read: { ok: true }, failed_units: ['tpm-auto-enroll.service', 'tpm-unlock-status.service'], root_used_pct: 30, boot_used_pct: 12 } }) } },
-
-  { id: 'terra-degraded', src: 'synthetic, from terra-config#125 (2026-10-15)', title: 'terra, mirror half faulted, replication failed', now: '2026-10-17T10:30:00Z',
-    view: { kind: 'document', doc: base({ generated_at: '2026-10-17T10:29:50Z',
+  { id: 'installed-degraded', src: 'synthetic, from terra-config#125 (2026-10-15)', title: 'installed terra, mirror half faulted, replication failed', now: '2026-10-17T10:30:00Z',
+    view: { kind: 'document', doc: installedBase({ generated_at: '2026-10-17T10:29:50Z',
       unlock: { read: { ok: true }, stage: 'secured', secure_boot: 'enforcing', esp_key: 'absent',
         devices: [ { name: 'sys-crypt', device: '/dev/disk/by-partlabel/sys', tpm_bound: 'bound' }, { name: 'data1-crypt', device: '/dev/disk/by-partlabel/data1', tpm_bound: 'bound' }, { name: 'data2-crypt', device: '/dev/disk/by-partlabel/data2', tpm_bound: 'bound' } ],
         units: { 'secureboot-enroll': { result: 'skipped', last_line: 'Secure Boot already enforcing, nothing to enroll' }, 'tpm-auto-enroll': { result: 'skipped', last_line: 'all devices carry a systemd-tpm2 token' } } },
@@ -207,45 +305,33 @@ const FIXTURES = [
           error_tail: 'ssh: connect to host luna port 22: No route to host\ncannot receive: failed to read from stream\nCRITICAL ERROR: zfs send ... | ssh root@luna zfs receive ... exited 255' } ], received: [] },
       system: { read: { ok: true }, failed_units: ['syncoid-tank-docker.service'], root_used_pct: 33, boot_used_pct: 12 } }) } },
 
-  { id: 'luna-secured', src: 'captured (e2e, luna, boot 3)', title: 'luna, secured, receiving', now: '2026-11-03T12:05:02Z',
-    view: { kind: 'document', doc: base({
-      host: { name: 'luna', role: 'luna', ip: '10.0.0.101', uptime_s: 902110, generation: { label: 'git-86c2b26', commit: '86c2b26f1a9e', profile: 'default', built: '2026-10-19T15:10:00Z' } },
-      unlock: { read: { ok: true }, stage: 'secured', secure_boot: 'enforcing', esp_key: 'absent',
-        devices: [ { name: 'sys-crypt', device: '/dev/disk/by-partlabel/sys', tpm_bound: 'bound' }, { name: 'store-crypt', device: '/dev/disk/by-partlabel/store', tpm_bound: 'bound' } ],
-        units: { 'secureboot-enroll': { result: 'skipped', last_line: 'Secure Boot already enforcing, nothing to enroll' }, 'tpm-auto-enroll': { result: 'skipped', last_line: 'all devices carry a systemd-tpm2 token' } } },
-      pools: { read: { ok: true }, items: [ { name: 'store', state: 'ONLINE', used_b: 405e9, size_b: 3.6e12, vdevs: [ { name: 'store-crypt', kind: 'disk', state: 'ONLINE', read_err: 0, write_err: 0, cksum_err: 0 } ], scrub: { state: 'in_progress', completed_at: '2026-10-26T03:10:00Z', errors: 0, progress_pct: 43 } } ] },
-      snapshots: { read: { ok: true }, items: [] },
-      replication: { read: { ok: true }, role: 'receiver', jobs: [], received: [ { dataset: 'store/backup/terra/docker', from: 'terra', expected_every: 'daily', latest_at: '2026-11-03T00:01:19Z', age: 'within', count: 41 } ] },
-      system: { read: { ok: true }, failed_units: [], root_used_pct: 22, boot_used_pct: 12 } }) } },
-
-  { id: 'terra-probe-partial', src: 'synthetic', title: 'terra, probe could not read the pools', now: '2026-11-03T12:04:51Z',
-    view: { kind: 'document', doc: base({
+  { id: 'installed-probe-partial', src: 'synthetic', title: 'installed terra, probe could not read the pools', now: '2026-11-03T12:04:51Z',
+    view: { kind: 'document', doc: installedBase({
       probe: { state: 'partial', errors: [ { section: 'pools', operation: 'zpool status -pP -j', message: 'exit 1: cannot open \'tank\': pool I/O is currently suspended' } ] },
       pools: { read: { ok: false, error: 'zpool status -pP -j: exit 1: cannot open \'tank\': pool I/O is currently suspended' }, items: [] },
       system: { read: { ok: true }, failed_units: ['zfs-import-tank.service'], root_used_pct: 31, boot_used_pct: 12 } }) } },
 
-  { id: 'terra-stale', src: 'synthetic', title: 'terra, document older than the probe interval', now: '2026-11-03T12:31:00Z',
-    view: { kind: 'document', doc: base({}) } },
-
-  { id: 'page-no-document', src: 'synthetic', title: 'page: no document', now: null, view: { kind: 'http_error', status: 404, url: '/status.json' } },
-  { id: 'page-invalid', src: 'synthetic', title: 'page: document does not match the schema', now: null, view: { kind: 'invalid', path: '/pools/items/0/state', message: 'value "ONLINE " is not one of the enum values', schema_version: 1 } },
-  { id: 'page-version', src: 'synthetic', title: 'page: document is a newer schema', now: null, view: { kind: 'version', page: 1, doc: 2 } },
+  { id: 'page-stale', src: 'synthetic', title: 'page: document older than the probe interval', now: '2026-11-03T12:31:00Z', view: { kind: 'document', doc: installedBase({}) }, pageOnly: true },
+  { id: 'page-no-document', src: 'synthetic', title: 'page: no document', now: null, view: { kind: 'http_error', status: 404, url: '/status.json' }, pageOnly: true },
+  { id: 'page-invalid', src: 'synthetic', title: 'page: document does not match the schema', now: null, view: { kind: 'invalid', path: '/pools/items/0/state', message: 'value "ONLINE " is not one of the enum values', schema_version: 1 }, pageOnly: true },
+  { id: 'page-version', src: 'synthetic', title: 'page: document is a newer schema', now: null, view: { kind: 'version', page: 1, doc: 2 }, pageOnly: true },
 ];
 
-// ---------- rendering (throwaway) ----------
+// ---------- helpers ----------
 const PROBE_EVERY_S = 60;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmtTs = iso => iso ? iso.replace('T', ' ').replace(/:\d\dZ$/, ' UTC') : '—';
-const ago = (iso, now) => { if (!iso) return ''; const s = (new Date(now) - new Date(iso)) / 1000;
+const ago = (iso, now) => { if (!iso || !now) return ''; const s = (new Date(now) - new Date(iso)) / 1000;
   if (s < 90) return `${Math.round(s)} s ago`; if (s < 5400) return `${Math.round(s/60)} min ago`; if (s < 172800) return `${(s/3600).toFixed(1)} h ago`; return `${(s/86400).toFixed(1)} d ago`; };
-const gb = b => b == null ? '—' : (b >= 1e12 ? (b/1e12).toFixed(2) + ' TB' : (b/1e9).toFixed(0) + ' GB');
-const dur = s => s < 3600 ? `${Math.round(s/60)} min` : s < 86400 ? `${(s/3600).toFixed(1)} h` : `${(s/86400).toFixed(1)} d`;
+const gb = b => b == null ? '—' : (b >= 1e12 ? (b/1e12).toFixed(2) + ' TB' : (b/1e9).toFixed(1).replace(/\.0$/, '') + ' GB');
+const dur = s => s == null ? '—' : s < 3600 ? `${Math.round(s/60)} min` : s < 86400 ? `${(s/3600).toFixed(1)} h` : `${(s/86400).toFixed(1)} d`;
 const glyph = (g, word) => `<span class="glyph ${g}" aria-hidden="true">${G[g]}</span><span class="word">${esc(word ?? WORD[g])}</span>`;
 const stateLine = (g, word, text) => `<div class="state ${g}">${glyph(g, word)}<span>${esc(text)}</span></div>`;
 const notRead = (sec) => `<div class="state none">${glyph('none', 'Not read')}<span>${esc(sec.read.error)}</span></div>`;
 const next = (html) => `<div class="next"><div class="lbl">Next</div>${html}</div>`;
 
-function unlockSection(u) {
+// ---------- page sections ----------
+function unlockSection(u, profile) {
   if (!u.read.ok) return `<section class="card"><h2>Disk unlock</h2>${notRead(u)}</section>`;
   const t = TEXT.stage[u.stage];
   let nextHtml = '';
@@ -265,9 +351,9 @@ function unlockSection(u) {
   return `<section class="card ${t.g}"><h2>Disk unlock</h2>
     ${stateLine(t.g, null, t.text)}${nextHtml ? next(nextHtml) : ''}
     <table><tr><th>Secure Boot</th><th>First-boot key</th><th>Boot profile</th></tr>
-      <tr><td>${esc(TEXT.secure_boot[u.secure_boot])}</td><td>${esc(TEXT.esp_key[u.esp_key])}</td><td>${esc(TEXT.profile[u.__profile])}</td></tr></table>
+      <tr><td>${esc(TEXT.secure_boot[u.secure_boot])}</td><td>${esc(TEXT.esp_key[u.esp_key])}</td><td>${profile ? esc(TEXT.profile[profile]) : '<span class="notread">not booted</span>'}</td></tr></table>
     <table><tr><th>Volume</th><th>Device</th><th>TPM</th></tr>${dev}</table>
-    <table><tr><th>Unit this boot</th><th>Result</th><th>Last line</th></tr>${units}</table>
+    <table><tr><th>Unit, last boot</th><th>Result</th><th>Last line</th></tr>${units}</table>
   </section>`;
 }
 
@@ -279,9 +365,10 @@ function poolsSection(p) {
     const sc = pool.scrub; let scrubText = TEXT.scrub_state[sc.state];
     if (sc.state === 'completed') scrubText += ` ${fmtTs(sc.completed_at)}, ${sc.errors} error${sc.errors === 1 ? '' : 's'}`;
     if (sc.state === 'in_progress') scrubText += `, ${sc.progress_pct} %`;
-    const faulted = pool.vdevs.filter(v => v.kind === 'disk' && v.state !== 'ONLINE');
+    const disks = pool.vdevs.filter(v => v.kind === 'disk');
+    const faulted = disks.filter(v => v.state !== 'ONLINE');
     const nx = pool.state !== 'ONLINE' && faulted.length
-      ? next(`<div>${esc(faulted.map(v => v.name).join(', '))} ${faulted.length === 1 ? 'is' : 'are'} ${esc(TEXT.vdev_state[faulted[0].state][1])}; the pool runs on the remaining ${pool.vdevs.filter(v => v.kind==='disk' && v.state==='ONLINE').length} of ${pool.vdevs.filter(v => v.kind==='disk').length} disks. One copy of the data until the disk is back.</div><pre>zpool status -v ${esc(pool.name)}</pre><div class="sub"><a href="#">docs: add-mirror-disk (replace a disk)</a></div>`)
+      ? next(`<div>${esc(faulted.map(v => v.name).join(', '))} ${faulted.length === 1 ? 'is' : 'are'} ${esc(TEXT.vdev_state[faulted[0].state][1])}; the pool runs on ${disks.length - faulted.length} of ${disks.length} disks. One copy of the data until the disk is back.</div><pre>zpool status -v ${esc(pool.name)}</pre><div class="sub"><a href="#">docs: add-mirror-disk (replace a disk)</a></div>`)
       : '';
     const rows = pool.vdevs.map(v => { const [vg, vw] = TEXT.vdev_state[v.state];
       return `<tr><td>${v.kind === 'disk' ? '&nbsp;&nbsp;' : ''}<code>${esc(v.name)}</code></td><td>${glyph(vg, vw)}</td><td class="num">${v.read_err}</td><td class="num">${v.write_err}</td><td class="num">${v.cksum_err}</td></tr>`; }).join('');
@@ -294,7 +381,8 @@ function poolsSection(p) {
 function snapshotsSection(s, now) {
   if (!s.read.ok) return `<section class="card"><h2>Snapshots</h2>${notRead(s)}</section>`;
   if (!s.items.length) return `<section class="card"><h2>Snapshots</h2>${stateLine('none', 'None', 'This host takes no snapshots of its own (prune-only); received history is under Replication.')}</section>`;
-  const worst = s.items.map(i => TEXT.age[i.age][0]).includes('bad') ? 'bad' : s.items.map(i => TEXT.age[i.age][0]).includes('warn') ? 'warn' : 'ok';
+  const gs = s.items.map(i => TEXT.age[i.age][0]);
+  const worst = gs.includes('bad') ? 'bad' : gs.includes('warn') ? 'warn' : 'ok';
   const rows = s.items.map(i => { const [g, w] = TEXT.age[i.age];
     return `<tr><td><code>${esc(i.dataset)}</code></td><td>${esc(i.expected_every)}</td><td>${fmtTs(i.latest_at)} <span class="sub">${ago(i.latest_at, now)}</span></td><td>${glyph(g, w)}</td><td class="num">${i.count}</td></tr>`; }).join('');
   const nx = s.items.some(i => i.age !== 'within') ? next(`<div>sanoid runs from a timer; its journal:</div><pre>journalctl -u sanoid</pre>`) : '';
@@ -312,10 +400,11 @@ function replicationSection(r, now) {
     const never = r.jobs.filter(j => j.last_result === 'never');
     const g = failed.length ? 'bad' : (never.length || r.jobs.some(j => j.age === 'over')) ? 'warn' : 'ok';
     const text = failed.length ? `Last run failed for ${failed.map(j => j.dataset).join(', ')}.` : never.length ? 'No run yet.' : g === 'warn' ? 'A run is behind its interval.' : 'Every job ran within its interval and succeeded.';
-    const nx = failed.length ? next(`<div>Tail of the failed run:</div><pre>${esc(failed[0].error_tail)}</pre><div class="sub">Full journal: <code>journalctl -u syncoid-${esc(failed[0].dataset.replace('/', '-'))}</code>. luna is unreachable from here; check luna&rsquo;s own status page.</div>`)
+    const nx = failed.length ? next(`<div>Tail of the failed run:</div><pre>${esc(failed[0].error_tail)}</pre><div class="sub">Full journal: <code>journalctl -u syncoid-${esc(failed[0].dataset.replace('/', '-'))}</code>. luna is unreachable from here; check luna&rsquo;s own page.</div>`)
       : never.length ? next(`<div>syncoid runs daily at 00:00. Before the first run: terra&rsquo;s key must be in luna&rsquo;s <code>keys/syncoid.pub</code> (README, post-install 4).</div>`) : '';
+    const src = r.jobs.some(j => j.source) ? `<div class="sub">Run results read from the installed system&rsquo;s journal on the opened sys volume.</div>` : '';
     return `<section class="card ${g}"><h2>Replication <span class="n">syncoid, this host sends</span></h2>${stateLine(g, null, text)}${nx}
-      <table><tr><th>Dataset</th><th>Expected</th><th>Last run</th><th>Result</th><th>Age</th></tr>${rows}</table></section>`;
+      <table><tr><th>Dataset</th><th>Expected</th><th>Last run</th><th>Result</th><th>Age</th></tr>${rows}</table>${src}</section>`;
   }
   if (r.role === 'receiver') {
     const rows = r.received.map(i => { const [g, w] = TEXT.age[i.age];
@@ -335,22 +424,51 @@ function systemSection(s) {
     <table><tr><th>Root filesystem</th><th>ESP</th></tr><tr><td>${s.root_used_pct} % used</td><td>${s.boot_used_pct} % used</td></tr></table></section>`;
 }
 
+function verifySection(v) {
+  if (!v) return '';
+  const [g, w] = TEXT.verify_result[v.result];
+  const diff = v.differing.length ? `<ul style="margin:4px 0 0 30px">${v.differing.map(f => `<li><code>${esc(f)}</code></li>`).join('')}</ul>${next('<div>A file that differs between a snapshot and its restore means the send stream or the RAM pool is wrong, not the data on disk. Run a scrub on the pool and repeat; if it differs again, keep the snapshot name and the file list for the ticket.</div>')}` : '';
+  return `<section class="card ${g}"><h2>Verify backups <span class="n">run on the stick, ${fmtTs(v.finished_at || null) === '—' ? `${v.seconds} s` : ''}</span></h2>
+    ${stateLine(g, w, `${esc(v.snapshot)}: ${v.files.toLocaleString('en')} files, ${gb(v.snapshot_b)} restored into a ${gb(v.ram_pool_b)} RAM pool, ${v.equal.toLocaleString('en')} equal, ${v.differ} differ, ${v.seconds} s.`)}${diff}</section>`;
+}
+
+function stickBanner(doc, now) {
+  const e = doc.env; const [g, w] = TEXT.volumes[e.volumes];
+  let detail = '';
+  if (e.volumes === 'none_found') detail = 'Operations are on the console at the machine.';
+  if (e.volumes === 'locked') detail = `Install of <b>${esc(e.host_guess)}</b> found (partition labels). Unlock on the console at the machine; this page then shows its state.`;
+  if (e.volumes === 'passphrase_refused') detail = `${e.passphrase_attempts} attempts. <code>${esc(e.passphrase_error)}</code>`;
+  if (e.volumes === 'opened_readonly') detail = `Opened ${fmtTs(e.opened_at)} after ${e.passphrase_attempts} attempt${e.passphrase_attempts === 1 ? '' : 's'}: the recovery passphrase opens every volume. Nothing is written to the disks.`;
+  return `<div class="banner ${g === 'ok' ? 'none' : g}">${glyph(g, w)}<div>${detail}</div></div>`;
+}
+
+function disksTable(e) {
+  const rows = e.disks.map(d => `<tr><td><code>${esc(d.dev)}</code></td><td>${esc(d.model)}</td><td class="num">${gb(d.size_b)}</td><td>${d.partlabels.length ? d.partlabels.map(p => `<code>${esc(p)}</code>`).join(' ') : '<span class="muted">no partitions</span>'}${d.is_boot_medium ? ' <span class="sub">(boot medium)</span>' : ''}</td></tr>`).join('');
+  return `<section class="card"><h2>Disks seen by the stick</h2><table><tr><th>Device</th><th>Model</th><th class="num">Size</th><th>Partition labels</th></tr>${rows}</table></section>`;
+}
+
 function renderDoc(doc, now) {
-  doc.unlock.__profile = doc.host.generation.profile;
   const genS = (new Date(now) - new Date(doc.generated_at)) / 1000;
   const stale = genS > 3 * PROBE_EVERY_S;
   const probeBanner = doc.probe.state !== 'ok'
     ? `<div class="banner ${doc.probe.state === 'failed' ? 'bad' : 'warn'}">${glyph(doc.probe.state === 'failed' ? 'bad' : 'warn', 'Probe')}<div>${esc(TEXT.probe_state[doc.probe.state])}: ${doc.probe.errors.map(e => `<b>${esc(e.section)}</b> &middot; <code>${esc(e.operation)}</code> &middot; ${esc(e.message)}`).join('; ')}</div></div>` : '';
   const staleBanner = stale ? `<div class="banner warn">${glyph('warn', 'Stale')}<div>This document was written ${ago(doc.generated_at, now)}; the probe runs every ${dur(PROBE_EVERY_S)}. The timer <code>phylactery-status.timer</code> may have stopped. The sections below show the last state written.</div></div>` : '';
+  const isStick = doc.env.kind === 'stick';
   const g = doc.host.generation;
-  return `<div class="page">
-    <div class="head"><h1>${esc(doc.host.name)}</h1><span class="role">Phylactery ${esc(doc.host.role)}</span></div>
-    <div class="meta"><span>Probed ${fmtTs(doc.generated_at)} <span class="muted">(${ago(doc.generated_at, now)})</span></span>
+  const name = doc.host.name || 'No Phylactery install';
+  const meta = isStick
+    ? `<span>${esc(TEXT.env_kind.stick)} at ${esc(doc.env.ip)}</span><span>Probed ${fmtTs(doc.generated_at)} <span class="muted">(${ago(doc.generated_at, now)})</span></span>${g ? `<span>Installed generation <code>${esc(g.label)}</code>, built ${fmtTs(g.built)}</span>` : ''}`
+    : `<span>Probed ${fmtTs(doc.generated_at)} <span class="muted">(${ago(doc.generated_at, now)})</span></span>
       <span>Generation <code>${esc(g.label)}</code>${g.commit ? ` commit <code>${esc(g.commit.slice(0, 7))}</code>` : ' <span class="notread">no commit recorded</span>'}, built ${fmtTs(g.built)}</span>
-      <span>Up ${dur(doc.host.uptime_s)}</span><span>${esc(doc.host.ip)}</span></div>
-    ${staleBanner}${probeBanner}
-    ${unlockSection(doc.unlock)}${poolsSection(doc.pools)}${snapshotsSection(doc.snapshots, now)}${replicationSection(doc.replication, now)}${systemSection(doc.system)}
-    <div class="foot"><a href="#">raw document</a><span>schema ${doc.schema_version}</span><span>Console login is disabled; SSH as root, key only.</span></div>
+      <span>Up ${dur(doc.host.uptime_s)}</span><span>${esc(doc.host.ip)}</span>`;
+  const locked = isStick && doc.env.volumes !== 'opened_readonly';
+  const body = locked ? disksTable(doc.env)
+    : `${verifySection(doc.verify_backups)}${unlockSection(doc.unlock, g && g.profile && !isStick ? g.profile : null)}${poolsSection(doc.pools)}${snapshotsSection(doc.snapshots, now)}${replicationSection(doc.replication, now)}${systemSection(doc.system)}`;
+  return `<div class="page">
+    <div class="head"><h1>${esc(name)}</h1><span class="role">${doc.host.role ? `Phylactery ${esc(doc.host.role)}` : ''}</span></div>
+    <div class="meta">${meta}</div>
+    ${isStick ? stickBanner(doc, now) : ''}${staleBanner}${probeBanner}${body}
+    <div class="foot"><a href="#">raw document</a><span>schema ${doc.schema_version}</span><span>${isStick ? 'Read-only page. Operations run on the console at the machine.' : 'Console login is disabled; SSH as root, key only.'}</span></div>
   </div>`;
 }
 
@@ -361,10 +479,49 @@ function renderView(v, now) {
   if (v.kind === 'version') return `<div class="whole"><div class="state warn">${glyph('warn', 'Reload')}<div><h1>This page reads schema ${v.page}; the document is schema ${v.doc}</h1>The box was updated after this page was loaded. Reload the page.</div></div></div>`;
 }
 
+// ---------- console (text renderer) ----------
+const pad = (s, n) => String(s).padEnd(n);
+function consoleText(doc, now) {
+  const e = doc.env; const L = [];
+  const [g, w] = TEXT.volumes[e.volumes];
+  L.push(`== Phylactery stick ==   page: http://${e.ip}/   ${fmtTs(doc.generated_at)}`);
+  L.push('');
+  L.push(`${G[g]} ${w}` + (e.host_guess && e.volumes !== 'opened_readonly' ? `  (install of ${e.host_guess}, by partition labels)` : ''));
+  if (e.volumes === 'passphrase_refused') { L.push(`  ${e.passphrase_attempts} attempts. ${e.passphrase_error}`); L.push('  The passphrase is the one printed once at install time. Type it exactly; it is long.'); }
+  L.push('');
+  L.push('Disks');
+  for (const d of e.disks) L.push(`  ${pad(d.dev, 9)} ${pad(d.model, 28)} ${pad(gb(d.size_b), 8)} ${d.partlabels.length ? d.partlabels.join(' ') : 'no partitions'}${d.is_boot_medium ? '  (boot medium)' : ''}`);
+  if (e.volumes_found.length && e.volumes !== 'opened_readonly') { L.push(''); L.push('Volumes (LUKS)'); for (const v of e.volumes_found) L.push(`  ${pad(v.name, 12)} ${pad(v.device, 32)} uuid ${v.luks_uuid}  locked`); }
+  if (e.volumes === 'opened_readonly') {
+    L.push(''); L.push(`Opened read-only ${fmtTs(e.opened_at)} (${e.passphrase_attempts} attempt${e.passphrase_attempts === 1 ? '' : 's'}). Nothing is written to the disks.`);
+    L.push(`${doc.host.name}: installed generation ${doc.host.generation.label}, built ${fmtTs(doc.host.generation.built)}`);
+    L.push('');
+    if (doc.verify_backups) { const v = doc.verify_backups; const [vg, vw] = TEXT.verify_result[v.result];
+      L.push(`Verify backups  ${G[vg]} ${vw}`); L.push(`  ${v.snapshot}`); L.push(`  ${v.files.toLocaleString('en')} files, ${gb(v.snapshot_b)} into a ${gb(v.ram_pool_b)} RAM pool, ${v.equal.toLocaleString('en')} equal, ${v.differ} differ, ${v.seconds} s`);
+      for (const f of v.differing) L.push(`    differs: ${f}`);
+      if (v.differing.length) L.push('  Scrub the pool and repeat; if it differs again keep the snapshot name and the file list for the ticket.');
+      L.push(''); }
+    const u = doc.unlock; if (u.read.ok) { const t = TEXT.stage[u.stage]; L.push(`Disk unlock     ${G[t.g]} ${t.text}`); for (const d of u.devices) L.push(`  ${pad(d.name, 12)} TPM ${TEXT.tpm_bound[d.tpm_bound]}`); } else L.push(`Disk unlock     ${G.none} not read: ${u.read.error}`);
+    for (const p of doc.pools.items) { const [pg, pw] = TEXT.pool_state[p.state]; const sc = p.scrub; L.push(`Pool ${pad(p.name, 11)} ${G[pg]} ${pw}, ${gb(p.used_b)} of ${gb(p.size_b)}, ${TEXT.scrub_state[sc.state]}${sc.state === 'completed' ? ` ${fmtTs(sc.completed_at)}, ${sc.errors} errors` : ''}`);
+      for (const v of p.vdevs) { const [vg, vw] = TEXT.vdev_state[v.state]; L.push(`  ${pad(v.name, 14)} ${G[vg]} ${pad(vw, 12)} errors r/w/c ${v.read_err}/${v.write_err}/${v.cksum_err}`); } }
+    if (doc.snapshots.read.ok) for (const s of doc.snapshots.items) { const [ag, aw] = TEXT.age[s.age]; L.push(`Snapshots       ${G[ag]} ${s.dataset}: latest ${fmtTs(s.latest_at)} (${ago(s.latest_at, now)}), ${s.expected_every}, ${s.count} kept`); }
+    if (doc.replication.read.ok) for (const j of doc.replication.jobs) { const [rg, rw] = TEXT.run_result[j.last_result]; L.push(`Replication     ${G[rg]} ${j.dataset} -> ${j.target}: ${rw} ${fmtTs(j.last_run_at)} (${ago(j.last_run_at, now)})${j.source ? ', from the installed journal' : ''}`); }
+    if (doc.system.read.ok) L.push(`System          ${doc.system.failed_units.length ? `${G.bad} failed units: ${doc.system.failed_units.join(', ')}` : `${G.ok} no failed units at the last boot`}`);
+  }
+  L.push(''); L.push('Operations');
+  MENUS[e.volumes].forEach((op, i) => L.push(`  ${i + 1}) ${TEXT.op[op]}`));
+  L.push(''); L.push('Type a number, then Enter. 0 returns here from any operation.');
+  return L.join('\n');
+}
+
+// ---------- gallery ----------
 const gallery = document.getElementById('gallery'), bar = document.getElementById('bar');
 for (const f of FIXTURES) {
   const el = document.createElement('div'); el.className = 'fixture'; el.id = f.id;
-  el.innerHTML = `<h2>${esc(f.title)} <span class="src">&middot; ${esc(f.src)}${f.now ? ` &middot; now = ${fmtTs(f.now)}` : ''}</span></h2><div class="frame">${renderView(f.view, f.now)}</div>`;
+  const isStick = f.view.kind === 'document' && f.view.doc.env.kind === 'stick';
+  const page = `<div><div class="surface-label">Page, read-only (browser on ${isStick ? 'the stick’s' : 'the box’s'} IP)</div><div class="frame">${renderView(f.view, f.now)}</div></div>`;
+  const con = isStick ? `<div><div class="surface-label">Console, tty1 on the stick</div><pre class="tty">${esc(consoleText(f.view.doc, f.now))}</pre></div>` : '';
+  el.innerHTML = `<h2>${esc(f.title)} <span class="src">&middot; ${esc(f.src)}${f.now ? ` &middot; now = ${fmtTs(f.now)}` : ''}</span></h2><div class="surfaces ${con ? '' : 'one'}">${con}${page}</div>`;
   gallery.appendChild(el);
   const a = document.createElement('a'); a.href = '#' + f.id; a.textContent = f.title; bar.insertBefore(a, document.getElementById('theme'));
 }
@@ -373,8 +530,9 @@ document.getElementById('theme').onclick = () => { const r = document.documentEl
 // appendix: every enum and its text, generated from the tables above
 const ap = document.getElementById('appendix');
 const row = (k, v) => `<tr><td><code>${esc(k)}</code></td><td>${esc(Array.isArray(v) ? `${WORD[v[0]]}: ${v[1]}` : typeof v === 'object' ? `${WORD[v.g]}: ${v.text}${v.next ? ' / Next: ' + v.next : ''}` : v)}</td></tr>`;
-ap.innerHTML = `<h2>Appendix: every state the page can show</h2>
-  <p class="sub">Page as a whole: document ok; no document (HTTP error); document invalid against the schema; document of a newer schema; document older than 3&times; the probe interval (stale banner, sections still drawn); probe partial (sections not read say so with the error); probe failed. Glyph + word + colour together on every state, never colour alone.</p>
+ap.innerHTML = `<h2>Appendix: every state the surfaces can show</h2>
+  <p class="sub">Stick console: the five volume states (none found, locked, passphrase refused, opened read-only, open failed), each with its operations menu; an operation's own screens (Verify backups result, the installer UI, the shell) return here with 0. Page as a whole: document ok; no document (HTTP error); invalid against the schema; newer schema; older than 3&times; the probe interval (stale banner, sections still drawn); probe partial (a section not read says so with the error); probe failed. Glyph + word + colour together on every state, never colour alone.</p>
+  <h3>Operations per volume state</h3><table><tr><th>Volume state</th><th>Menu</th></tr>${Object.entries(MENUS).map(([k, ops]) => `<tr><td><code>${esc(k)}</code></td><td>${ops.map((o, i) => `${i + 1}) ${esc(o)}`).join(' &nbsp; ')}</td></tr>`).join('')}</table>
   ${Object.entries(TEXT).map(([name, tbl]) => `<h3>${esc(name)}</h3><table><tr><th>Value</th><th>Text</th></tr>${Object.entries(tbl).map(([k, v]) => row(k, v)).join('')}</table>`).join('')}`;
 </script>
 </body>
