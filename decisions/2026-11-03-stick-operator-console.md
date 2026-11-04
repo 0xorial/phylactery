@@ -11,7 +11,9 @@ renderers: "Svelte+python". On verifying backups: "Yeah checksums".
 
 ## Chosen
 
-- The stick boots into the operator console (tty1). It scans the disks for
+- The stick boots into the operator console on every console (the screen and
+  the serial lines; the e2e drives it over serial and reaches the installer
+  through its Install entry). It scans the disks for
   Phylactery volumes and shows one of five volume states: none found; found,
   locked (host guessed from the partition labels); passphrase refused; opened
   read-only; a volume opened but its pool did not import. Each state has its

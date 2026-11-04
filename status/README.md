@@ -18,7 +18,7 @@ failing paths is published instead, and the failure is logged.
 | `tests/` | pytest: schema/texts/fixture contract, readers on real command output (`tests/samples/`, captured on terra), the console over every fixture. |
 | `../test/fixtures/status/` | One document per state, `captured` or `synthetic`. Every schema enum value needs a fixture or a stated reason (`tests/test_schema_and_texts.py`, `NOT_IN_FIXTURES`). |
 | `../modules/status.nix` | Installed host: writes `probe.json` from the host's options, runs the probe on a timer, installs `phylactery`. |
-| `../bootstrap/iso.nix` | The stick: `phylactery --stick` as tty1's login program, nginx serving the page and `/status.json`. |
+| `../bootstrap/iso.nix` | The stick: `phylactery --stick` as the login program of every console (tty1, ttyS0, ttyAMA0), nginx serving the page and `/status.json`. The e2e drives the console over serial by its menu texts. |
 
 ## Commands
 

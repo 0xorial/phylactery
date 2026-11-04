@@ -110,19 +110,25 @@ def stage_of(secure_boot: str, esp_key: str, devices: list[dict], profile: str |
 
 
 def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | OfflineJournal, *,
-                efivars: Path | None, key_file: Path, profile_root: Path | None) -> tuple[dict, list[dict]]:
+                efivars: Path | None, key_file: Path | None, profile_root: Path | None) -> tuple[dict, list[dict]]:
     """The section and the probe errors it produced. `efivars` None = do not read
-    the machine's firmware state (the stick); `profile_root` None = not booted."""
+    the machine's firmware state (the stick); `key_file` None = the ESP is not
+    mounted, so the key's presence is not read; `profile_root` None = not booted."""
     errors: list[dict] = []
     sb = secure_boot_state(efivars) if efivars is not None else "not_read"
     if efivars is not None and sb == "not_read":
         errors.append({"section": "unlock", "operation": f"read {efivars}/SecureBoot-{EFI_GUID}",
                        "message": "not present or not readable: no UEFI firmware state (BIOS boot, or efivarfs not mounted)"})
-    try:
-        esp_key = "present" if key_file.is_file() else "absent"
-    except OSError as e:
+    if key_file is None:
         esp_key = "not_read"
-        errors.append({"section": "unlock", "operation": f"stat {key_file}", "message": str(e)})
+        errors.append({"section": "unlock", "operation": f"stat {cfg.first_boot_key_file}",
+                       "message": "the ESP is not mounted; whether the first-boot key is still on it is not read"})
+    else:
+        try:
+            esp_key = "present" if key_file.is_file() else "absent"
+        except OSError as e:
+            esp_key = "not_read"
+            errors.append({"section": "unlock", "operation": f"stat {key_file}", "message": str(e)})
     devices = [{"name": name, "device": dev, "tpm_bound": tpm_bound(dev, runner)} for name, dev in cfg.devices.items()]
     for d in devices:
         if d["tpm_bound"] == "not_read":

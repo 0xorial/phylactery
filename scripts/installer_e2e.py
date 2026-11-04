@@ -14,6 +14,15 @@ unattended lifecycle:
          key, clears the firstboot boot-entry override
       -> reboot
       -> steady profile unlocks via the TPM only (no key file, no prompt)
+    -> power off; the stick boots again on the installed disks (status/, #11):
+       its console shows the install locked, Unlock with the recovery passphrase
+       opens everything read-only and shows the installed system's status, the
+       page and /status.json are served on :80, Verify backups restores the
+       latest snapshot into a RAM pool and compares every file.
+
+Every ISO console runs the stick's operator console (bootstrap/iso.nix); the
+harness drives it by the menu texts of status/texts.json and picks "Install"
+to reach the installer.
 
 The firmware is SB-capable but starts in *setup mode*, matching the real-world
 hard requirement: the installer refuses to touch a disk unless SB is in setup
@@ -34,7 +43,8 @@ UTM's own edk2 build instead of AAVMF and reproduce UTM's exact behavior.
 
 Run inside the Lima/devcontainer VM via scripts/installer-e2e.sh (which provides
 qemu, swtpm, OVMFFull, sshpass and pexpect). Phase gating: set
-E2E_STOP_AFTER=install|firstboot|sb-enroll|tpm-bind to stop early.
+E2E_STOP_AFTER=install|firstboot|sb-enroll|tpm-bind|lifecycle to stop early
+(lifecycle = after the TPM-only boot, before the stick phase).
 
 Remote VM host (E2E_VM_HOST=user@host, E2E_VM_SSH_OPTS): the harness runs where it is
 launched and builds there; the test VM runs on that host, started through the host's
@@ -63,7 +73,7 @@ REPO = Path(os.environ.get("E2E_REPO", os.getcwd()))
 # the live qmp.sock (a socket) makes `nix build` reject the source.
 STATE = Path(os.environ.get("E2E_STATE", f"{REPO}-e2e-state"))
 HOST = os.environ.get("E2E_HOST", "luna")  # single-disk = simplest real install
-STOP_AFTER = os.environ.get("E2E_STOP_AFTER", "")  # "", install, firstboot, sb-enroll, tpm-bind
+STOP_AFTER = os.environ.get("E2E_STOP_AFTER", "")  # "", install, firstboot, sb-enroll, tpm-bind, lifecycle
 SSH_PORT = int(os.environ.get("E2E_SSH_PORT", "2222"))  # host-side fwd to guest :22
 ARCH = os.environ.get("E2E_ARCH", "aarch64-linux")
 
@@ -138,6 +148,64 @@ NIX = ["nix", "--extra-experimental-features", "nix-command flakes"] + (
 
 def log(msg: str) -> None:
     print(f"\n=== [e2e] {msg} ===", flush=True)
+
+
+# --------------------------------------------------------------------------- #
+# The stick's operator console (status/phylactery_status/stick.py): the login
+# program of every ISO console. Driven by the texts of status/texts.json, so a
+# renamed menu entry fails here, loudly, instead of a typed number going astray.
+# --------------------------------------------------------------------------- #
+TEXTS = json.loads((REPO / "status" / "texts.json").read_text())
+CONSOLE_PROMPT = r"0 returns here from any operation\."
+
+
+def console_screen(child: pexpect.spawn, timeout: int) -> str:
+    """Wait until the console has drawn its menu; return that screen (from its
+    last clear-screen on), so state texts can be asserted against it."""
+    child.expect(CONSOLE_PROMPT, timeout=timeout)
+    return (child.before or "").rsplit("\x1b[2J", 1)[-1]
+
+
+def console_pick(child: pexpect.spawn, screen: str, op: str) -> None:
+    """Choose an operation by its menu line `N) <text>`."""
+    text = TEXTS["enums"]["op"][op]["text"]
+    m = re.search(r"(\d+)\) " + re.escape(text), screen)
+    if not m:
+        raise RuntimeError(f"console menu offers no {op} ({text!r}); screen:\n{screen}")
+    log(f"console: {m.group(1)}) {op}")
+    child.sendline(m.group(1))
+
+
+def expect_volumes(screen: str, state: str, tag: str) -> None:
+    text = TEXTS["enums"]["volumes"][state]["text"]
+    if text not in screen:
+        raise RuntimeError(f"{tag}: console does not show volumes={state} ({text!r}); screen:\n{screen}")
+    log(f"{tag}: console shows {text!r}")
+
+
+def save_console(tag: str, screen: str) -> None:
+    (STATE / f"console-{tag}.txt").write_text(screen)
+
+
+def capture_stick_status(tag: str) -> dict | None:
+    """The document the console published on the ISO (/run/phylactery/status.json),
+    saved under STATE as status-<tag>.json like capture_status does for the
+    installed system."""
+    out = ssh_iso("cat /run/phylactery/status.json")
+    start = out.find("{")
+    try:
+        doc = json.loads(out[start:]) if start >= 0 else None
+    except json.JSONDecodeError as e:
+        log(f"{tag}: stick document not understood ({e}): {out[-300:]}")
+        return None
+    if doc is None:
+        log(f"{tag}: stick document NOT captured: {out[-300:]}")
+        return None
+    path = STATE / f"status-{tag}.json"
+    path.write_text(json.dumps(doc, indent=2) + "\n")
+    log(f"{tag}: stick document saved to {path}: volumes {doc['env'].get('volumes')}, "
+        f"probe {doc['probe']['state']}, {len(doc['probe']['errors'])} probe error(s)")
+    return doc
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -221,7 +289,9 @@ SSH_BASE = [
     "-o", "ConnectTimeout=5",
     # remote VM host: the guest's forwarded sshd is on the VM host's loopback
     *(["-o", "ProxyCommand=" + shlex.join(vm_ssh("connect", str(SSH_PORT)))] if REMOTE else []),
-    "-p", str(SSH_PORT), "root@localhost",
+    # 127.0.0.1, not localhost: the hostfwd binds the IPv4 loopback, and a host
+    # whose `localhost` resolves to ::1 only (terra's compartments) never reaches it.
+    "-p", str(SSH_PORT), "root@127.0.0.1",
 ]
 
 
@@ -295,7 +365,9 @@ def reboot_and_expect_unattended(child: pexpect.spawn, phase: str) -> None:
 # --------------------------------------------------------------------------- #
 # QEMU
 # --------------------------------------------------------------------------- #
-def qemu_cmd(with_cd: bool, iso: Path) -> list[str]:
+def qemu_cmd(with_cd: bool, iso: Path, cd_first: bool = False) -> list[str]:
+    """`cd_first`: the CD gets bootindex 0, so OVMF boots it ahead of an installed
+    disk (the stick phase); the install boots leave the order to the firmware."""
     x86 = ARCH == "x86_64-linux"
     args = [
         "qemu-system-x86_64" if x86 else "qemu-system-aarch64",
@@ -337,7 +409,7 @@ def qemu_cmd(with_cd: bool, iso: Path) -> list[str]:
         args += [
             "-device", "virtio-scsi-pci,id=scsi0",
             "-drive", f"if=none,id=cd0,media=cdrom,readonly=on,format=raw,file={iso}",
-            "-device", "scsi-cd,drive=cd0,id=cd0",
+            "-device", "scsi-cd,drive=cd0,id=cd0" + (",bootindex=0" if cd_first else ""),
         ]
     return args
 
@@ -592,12 +664,19 @@ def wait_iso_ssh(timeout: int = 120) -> None:
 
 
 def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
-    """Drive the real interactive menu; return the recovery passphrase."""
+    """Drive the stick's console to the installer, then the real interactive
+    menu; return the recovery passphrase."""
+    log("waiting for the stick's console on the blank disks")
+    screen = console_screen(child, timeout=300)
+    save_console("stick-none-found", screen)
+    expect_volumes(screen, "none_found", "stick on blank disks")
+    console_pick(child, screen, "install")
     log("waiting for installer menu")
     child.expect(r"Choice \[1-3\]:", timeout=300)
+    log("waiting for the ISO's sshd")
+    wait_iso_ssh()
+    capture_stick_status("stick-none-found")
     if cs_bin:
-        log("waiting for the ISO's sshd")
-        wait_iso_ssh()
         log(f"injecting test-only fast-KDF cryptsetup shim over {cs_bin}")
         inject_fast_kdf(cs_bin)
     child.sendline("2" if HOST == "luna" else "1")  # luna single disk
@@ -647,6 +726,116 @@ def capture_status(phase: str) -> None:
             f"stage {doc['unlock'].get('stage')}, {len(doc['probe']['errors'])} probe error(s)")
     except (json.JSONDecodeError, KeyError) as e:
         log(f"{phase}: status document saved to {out} but not understood: {e}")
+
+
+def spawn_vm(iso: Path, with_cd: bool, cd_first: bool = False, append_log: bool = False) -> tuple[pexpect.spawn, Qmp]:
+    cmd = qemu_cmd(with_cd=with_cd, iso=iso, cd_first=cd_first)
+    if REMOTE:
+        cmd = vm_ssh(*cmd)
+    # echo off: over ssh the local pty stays cooked and would echo what we send
+    child = pexpect.spawn(cmd[0], cmd[1:], echo=not REMOTE,
+                          encoding="utf-8", codec_errors="replace", timeout=120)
+    child.logfile = open(SERIAL_LOG, "a" if append_log else "w")
+    return child, Qmp(QMP_SOCK)
+
+
+def stick_phase(child: pexpect.spawn, qmp: Qmp, tpm: subprocess.Popen, iso: Path,
+                passphrase: str) -> tuple[pexpect.spawn, Qmp, subprocess.Popen]:
+    """Phase 5: the installed box powered off, the stick booted on its disks as an
+    operator would. Unlock with the recovery passphrase, the page on :80, Verify
+    backups. Returns the new (child, qmp, tpm) for main's cleanup.
+
+    Secure Boot: the stick is unsigned, so the box's enforcing firmware refuses
+    it; an operator turns Secure Boot off in the firmware setup first. OVMF has
+    no such switch reachable from outside, so the harness resets the variable
+    store to the setup-mode template: Secure Boot off for this boot, as on real
+    hardware, but the enrolled keys are gone too (a real firmware keeps them).
+    The lifecycle assertions are complete before this; nothing after needs them.
+    """
+    # Snapshots for Verify backups: sanoid's timer may not have fired within the
+    # run, so run it once, as the timer would. luna's sanoid is prune-only.
+    r = ssh_installed("systemctl start sanoid.service; zfs list -H -t snapshot -o name", timeout=180)
+    snaps = [ln for ln in r.stdout.splitlines() if "@" in ln]
+    log(f"stick: sanoid ran (exit {r.returncode}); {len(snaps)} snapshot(s) on the box"
+        + (": " + ", ".join(snaps[:5]) if snaps else ""))
+    log("stick: powering the installed system off")
+    try:
+        ssh_installed("systemctl poweroff", timeout=10)  # drops the connection
+    except subprocess.TimeoutExpired as e:
+        log(f"stick: poweroff ssh did not return ({e}); waiting for qemu to exit anyway")
+    child.expect(pexpect.EOF, timeout=300)
+    child.logfile.close()
+    child.close()
+    qmp.quit()
+    tpm.terminate()
+    tpm.wait(timeout=30)
+    if REMOTE:
+        subprocess.run(vm_ssh("cleanup"), check=False)
+    log("stick: Secure Boot off for the stick's boot: variable store reset to the setup-mode template")
+    shutil.copyfile(VARS_TEMPLATE, VARS)
+    os.chmod(VARS, 0o644)
+    tpm = start_swtpm()
+    time.sleep(1)
+    child, qmp = spawn_vm(iso, with_cd=True, cd_first=True, append_log=True)
+    out = (child, qmp, tpm)
+
+    log("stick: waiting for the console on the installed disks")
+    screen = console_screen(child, timeout=420)
+    save_console("stick-locked", screen)
+    expect_volumes(screen, "locked", "stick on the installed disks")
+    if f"install of {HOST}" not in screen:
+        raise RuntimeError(f"stick: the console does not name the install ({HOST}); screen:\n{screen}")
+    wait_iso_ssh()
+    capture_stick_status("stick-locked")
+
+    console_pick(child, screen, "unlock")
+    child.expect(r"Recovery passphrase", timeout=60)
+    child.sendline(passphrase)
+    screen = console_screen(child, timeout=900)   # argon2 per volume, read-only imports, the probe
+    save_console("stick-opened", screen)
+    expect_volumes(screen, "opened_readonly", "stick after Unlock")
+    doc = capture_stick_status("stick-opened")
+    if not doc or doc["probe"]["state"] == "failed":
+        raise RuntimeError("stick: no document after Unlock, or its probe failed")
+    if doc["host"]["role"] != HOST:
+        raise RuntimeError(f"stick: the opened install's role is {doc['host']['role']!r}, expected {HOST!r}")
+    for err in doc["probe"]["errors"]:
+        log(f"stick: probe error after Unlock: {err['section']}: {err['operation']}: {err['message']}")
+    log(f"stick: {doc['host']['name']} opened read-only; stage {doc['unlock'].get('stage')}, "
+        f"pools {[p['name'] + ' ' + p['state'] for p in doc['pools'].get('items', [])]}")
+    r = ssh_iso("curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/; echo; "
+                "curl -s http://127.0.0.1/status.json | head -c 160")
+    if "200" not in r or '"schema_version"' not in r:
+        raise RuntimeError(f"stick: the page or /status.json is not served on :80: {r[-400:]}")
+    log("stick: page and /status.json served on :80")
+
+    console_pick(child, screen, "verify_backups")
+    i = child.expect([r"No snapshots in the imported pools\.", r"Number to verify, 0 to go back:"], timeout=600)
+    if i == 0:
+        log("stick: Verify backups found no snapshots (luna: prune-only sanoid, nothing received)")
+        child.expect(r"Enter to return", timeout=30)
+        child.sendline("")
+        console_screen(child, timeout=120)
+        log("STICK CONSOLE OK (no snapshot to verify): locked -> Unlock -> opened read-only, page served")
+        return out
+    offered = [ln.strip() for ln in (child.before or "").splitlines() if re.match(r"\s*\d+\) ", ln)]
+    log("stick: datasets offered: " + "; ".join(offered))
+    child.sendline("1")
+    child.expect(r"Enter to return to the console\.", timeout=int(os.environ.get("E2E_VERIFY_TIMEOUT", "1800")))
+    m = re.search(r"(equal|differs|did_not_fit|restore_failed): \d+ files, \d+ equal, \d+ differ, \d+ s", child.before or "")
+    log(f"stick: Verify backups said: {m.group(0) if m else (child.before or '')[-400:]}")
+    child.sendline("")
+    screen = console_screen(child, timeout=120)
+    save_console("stick-verified", screen)
+    doc = capture_stick_status("stick-verified")
+    v = (doc or {}).get("verify_backups")
+    if not v:
+        raise RuntimeError("stick: the document carries no verify_backups after Verify")
+    if v["result"] != "equal":
+        raise RuntimeError(f"stick: Verify backups {v['result']}: {v['error']}; differing: {v['differing'][:10]}")
+    log(f"STICK CONSOLE OK: Unlock, page served, Verify backups equal: {v['files']} files, "
+        f"{v['snapshot_b']} B restored into RAM in {v['seconds']} s")
+    return out
 
 
 def capture_diag(tag: str) -> None:
@@ -708,14 +897,7 @@ def main() -> int:
     tpm = start_swtpm()
     time.sleep(1)
 
-    cmd = qemu_cmd(with_cd=True, iso=iso)
-    if REMOTE:
-        cmd = vm_ssh(*cmd)
-    # echo off: over ssh the local pty stays cooked and would echo what we send
-    child = pexpect.spawn(cmd[0], cmd[1:], echo=not REMOTE,
-                          encoding="utf-8", codec_errors="replace", timeout=120)
-    child.logfile = open(SERIAL_LOG, "w")
-    qmp = Qmp(QMP_SOCK)
+    child, qmp = spawn_vm(iso, with_cd=True)
 
     try:
         passphrase = drive_install(child, cs_bin)
@@ -878,6 +1060,11 @@ def main() -> int:
 
         log("FULL LIFECYCLE OK: install -> unattended key unlock -> SB enroll "
             "-> TPM bind + key wipe -> TPM-only unlock")
+        if STOP_AFTER == "lifecycle":
+            return 0
+
+        # ---- Phase 5: the stick on the installed box ---- #
+        child, qmp, tpm = stick_phase(child, qmp, tpm, iso, passphrase)
         return 0
     finally:
         child.logfile.close()

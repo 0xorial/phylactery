@@ -16,7 +16,7 @@ import pytest
 from phylactery_status import config as config_mod
 from phylactery_status.run import fake_runner
 from phylactery_status.systemd import LiveJournal, OfflineJournal
-from phylactery_status.unlock import classify_enroll_failure, stage_of
+from phylactery_status.unlock import classify_enroll_failure, read_unlock, stage_of
 from phylactery_status.zfs import age_of, read_pools, read_snapshots
 
 HERE = Path(__file__).resolve().parent
@@ -158,6 +158,15 @@ def units(enroll="skipped", bind="skipped", enroll_line=None, bind_line=None):
 def test_stage_decision_table(sb, key, bound, profile, u, expected):
     on_stick = profile is None   # the stick rows have no booted profile
     assert stage_of(sb, key, [dev("sys-crypt", bound)], profile, u, on_stick=on_stick) == expected
+
+
+def test_key_state_is_not_read_without_the_esp():
+    """Wrong change: the stick concluding "wiped" from an empty <root>/boot while
+    the ESP was never mounted (the key lives on the ESP)."""
+    runner = fake_runner({"journalctl": "", "cryptsetup luksDump": "Tokens:\n"})
+    section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=None, key_file=None, profile_root=None)
+    assert section["esp_key"] == "not_read" and section["stage"] == "not_read"
+    assert any(e["section"] == "unlock" and "ESP is not mounted" in e["message"] for e in errors)
 
 
 def test_a_key_on_the_esp_is_never_secured():

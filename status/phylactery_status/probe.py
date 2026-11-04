@@ -69,6 +69,7 @@ class StickState:
     passphrase_error: str | None = None
     opened_at: datetime | None = None
     sys_mount: Path | None = None                 # the installed system's root, mounted read-only
+    esp_mounted: bool = False                     # its ESP, read-only at <sys_mount>/boot
     cfg: ProbeConfig | None = None                # from <sys_mount>/etc/phylactery/probe.json
     config_error: str | None = None
     verify_backups: dict | None = None
@@ -106,7 +107,9 @@ def stick_document(state: StickState, runner: Runner = run_mod.run) -> dict:
         return doc
     cfg, root = state.cfg, state.sys_mount
     journal = OfflineJournal(runner, str(root / "var/log/journal"))
-    unlock, e = read_unlock(cfg, runner, journal, efivars=None, key_file=root / "boot/LUKSKEY.BIN", profile_root=None); errors += e
+    # The key lives on the ESP; without that mount its absence under <root>/boot says nothing.
+    key_file = root / cfg.first_boot_key_file.lstrip("/") if state.esp_mounted else None
+    unlock, e = read_unlock(cfg, runner, journal, efivars=None, key_file=key_file, profile_root=None); errors += e
     pools, e = read_pools(cfg, runner); errors += e
     snapshots, e = read_snapshots(cfg, runner, now); errors += e
     replication, e = read_replication(cfg, runner, journal, now, source="installed_journal"); errors += e

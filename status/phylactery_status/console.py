@@ -162,7 +162,9 @@ def render(doc: dict, texts: dict, now: datetime | None = None) -> list[str]:
         L.append(f"{_g(texts, vt['glyph'])} {vt['text']}{guess}")
         if env["volumes"] == "passphrase_refused":
             L.append(f"  {env['passphrase_attempts']} attempts. {env['passphrase_error']}")
-        if vt["next"] and env["volumes"] != "locked":
+        # The next step of none_found and locked is "go to the console": said on
+        # the page, not on the console itself, whose menu is the next step.
+        if vt["next"] and env["volumes"] not in ("none_found", "locked"):
             L.append(f"  {vt['next']}")
         L.append("")
         L.append("Disks")

@@ -16,7 +16,7 @@ First time? Run through the install in a VM before touching real hardware ([Test
    ./scripts/build-iso.sh    # -> result.iso  (on Mac: needs Lima, see below)
    ```
 
-2. **Install terra** (1-2 disks) or **luna** (1 disk): boot `result.iso` on the target — UEFI, TPM, Secure Boot in **setup mode**. The installer menu opens; pick the host and map disks. Save the recovery passphrase. Reboot when prompted, then twice more ([timeline](docs/install-enrollment-flow.md)).
+2. **Install terra** (1-2 disks) or **luna** (1 disk): boot `result.iso` on the target — UEFI, TPM, Secure Boot in **setup mode**. The operator console opens; choose **Install the system**, then pick the host and map disks. Save the recovery passphrase. Reboot when prompted, then twice more ([timeline](docs/install-enrollment-flow.md)).
 
 | Boot | What happens |
 | ---- | ------------ |
@@ -62,7 +62,8 @@ Self-hosting has a gap between resilience and security that commercial platforms
 
 ## Operator console and status page
 
-Booting the stick lands on the operator console (tty1): it lists the disks,
+Booting the stick lands on the operator console (on the screen and on the
+serial consoles alike): it lists the disks,
 finds a Phylactery install by its partition labels, and offers the operations by
 number. **Unlock with the recovery passphrase** opens every volume read-only and
 imports the pools read-only; that is the recovery-passphrase check. **Verify

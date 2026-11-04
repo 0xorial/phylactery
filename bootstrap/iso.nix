@@ -11,20 +11,11 @@ let
   # profile, so the unit must reference the store path, not `config-volume`.
   configVolume = pkgs.writeShellScriptBin "config-volume" (builtins.readFile ./config-volume.sh);
 
-  # Console login programs for the getty overrides below.
-  installerThenShell = pkgs.writeScript "installer-login" ''
-    #!${pkgs.bashInteractive}/bin/bash
-    /run/current-system/sw/bin/installer || true
-    exec ${pkgs.bashInteractive}/bin/bash -l
-  '';
-  installerOnce = pkgs.writeScript "installer-login-once" ''
-    #!${pkgs.bashInteractive}/bin/bash
-    exec /run/current-system/sw/bin/installer
-  '';
-  # The operator console (status/phylactery_status/stick.py, ticket #11): scan,
-  # unlock read-only, verify backups, Install (hands over to the installer).
-  # On tty1 only: the serial consoles keep the installer as their login program
-  # because the e2e harness (scripts/installer_e2e.py) drives its prompts there.
+  # The login program of every console: the operator console
+  # (status/phylactery_status/stick.py, ticket #11): scan, unlock read-only,
+  # verify backups, Install (hands over to the installer). The e2e harness
+  # (scripts/installer_e2e.py) drives it over the serial console by its menu
+  # texts (status/texts.json), so the console must stay plain numbered text.
   statusPkg = pkgs.callPackage ../status/package.nix { };
   statusPage = pkgs.callPackage ../status/web/package.nix { };
   consoleThenShell = pkgs.writeScript "console-login" ''
@@ -144,21 +135,20 @@ in
     script = "exec ${configVolume}/bin/config-volume installer-network";
   };
 
-  # Auto-login root and run the installer on the consoles a person or a
+  # Auto-login root and run the operator console on the consoles a person or a
   # harness actually sits at. Each is a drop-in over the stock getty instance
   # (which would otherwise auto-login the unprivileged `nixos` user and show
   # the generic NixOS banner - the installer then refuses to run without sudo).
   #
   #   tty1      the screen: x86 laptops/desktops, ARM boards with a display
-  #   ttyS0     x86 serial console
-  #   ttyAMA0   ARM serial console - what the e2e harness drives
+  #   ttyS0     x86 serial console - what the e2e harness drives on x86
+  #   ttyAMA0   ARM serial console - what the e2e harness drives on ARM
   #
-  # Screen and x86 serial run the installer and then drop to a root shell, so
-  # "exit to shell" and a crashed installer both leave a usable console. The
-  # ARM serial keeps the original one-shot behaviour the e2e expects.
+  # The console exits only on reboot or a closed input; a crash drops to a
+  # root shell (consoleThenShell), so the console is never a dead end.
   systemd.services."getty@tty1" = installerConsole consoleThenShell "always";
-  systemd.services."serial-getty@ttyS0" = installerConsole installerThenShell "always";
-  systemd.services."serial-getty@ttyAMA0" = installerConsole installerOnce "no";
+  systemd.services."serial-getty@ttyS0" = installerConsole consoleThenShell "always";
+  systemd.services."serial-getty@ttyAMA0" = installerConsole consoleThenShell "always";
 
   # The read-only status page on the stick's address: the Svelte page plus the
   # document the console writes after every scan, unlock or operation.

@@ -91,6 +91,15 @@ def unlock(state: StickState, passphrase: str, runner: Runner) -> None:
     if not os.path.ismount(sys_mount):
         if Path("/dev/mapper/sys-crypt").exists():
             m = runner(["mount", "-o", "ro", "/dev/mapper/sys-crypt", str(sys_mount)], timeout=60)
+            if not m.ok and "journal" in (m.stderr or ""):
+                # The box was not shut down cleanly: ext4 wants to replay its journal,
+                # which a read-only LUKS mapping forbids. noload reads it as it lies.
+                log.warning("sys volume needs journal replay (%s); mounting with noload", m.describe())
+                m = runner(["mount", "-o", "ro,noload", "/dev/mapper/sys-crypt", str(sys_mount)], timeout=60)
+                if m.ok:
+                    state.extra_errors.append({"section": "config", "operation": "mount -o ro /dev/mapper/sys-crypt",
+                                               "message": "the installed system was not shut down cleanly; its files are read "
+                                                          "without journal replay (mount -o noload) and may be stale"})
         else:   # the mirrored layout: root is the dataset sys/root (terra-config:site/disk-layout.nix)
             m = runner(["mount", "-t", "zfs", "-o", "ro,zfsutil", "sys/root", str(sys_mount)], timeout=60)
         if not m.ok:
@@ -98,6 +107,7 @@ def unlock(state: StickState, passphrase: str, runner: Runner) -> None:
             log.error("sys volume not mounted: %s", m.describe())
     if os.path.ismount(sys_mount):
         state.sys_mount = sys_mount
+        state.esp_mounted = mount_esp(state, runner, sys_mount)
         try:
             state.cfg = config_mod.load(sys_mount / "etc/phylactery/probe.json")
         except config_mod.ConfigError as e:
@@ -106,6 +116,35 @@ def unlock(state: StickState, passphrase: str, runner: Runner) -> None:
     if state.cfg:
         failed += import_pools(state, state.cfg.pools, runner)
     state.volumes = "open_failed" if failed else "opened_readonly"
+
+
+def mount_esp(state: StickState, runner: Runner, sys_mount: Path) -> bool:
+    """Mount the install's ESP read-only at <sys_mount>/boot, where the first-boot
+    key (tpm-unlock.firstBootKeyFile) lives; disko labels it `disk-<disk>-ESP`."""
+    boot = sys_mount / "boot"
+    if os.path.ismount(boot):
+        return True
+    ls = runner(["lsblk", "-J", "-o", "PATH,FSTYPE,PARTLABEL"], timeout=30)
+    esps = []
+    if ls.ok:
+        try:
+            for d in json.loads(ls.stdout)["blockdevices"]:
+                for p in [d] + (d.get("children") or []):
+                    if p.get("fstype") == "vfat" and re.search(r"ESP$", p.get("partlabel") or ""):
+                        esps.append(p["path"])
+        except (json.JSONDecodeError, KeyError) as e:
+            ls.stderr = f"lsblk output not understood: {e}"
+    if not esps:
+        why = ls.describe() if not ls.ok or ls.stderr else "no vfat partition labelled *ESP on these disks"
+        state.extra_errors.append({"section": "unlock", "operation": "find the ESP (lsblk -J -o PATH,FSTYPE,PARTLABEL)", "message": why})
+        log.error("ESP not found: %s", why)
+        return False
+    m = runner(["mount", "-o", "ro", sorted(esps)[0], str(boot)], timeout=60)
+    if not m.ok:
+        state.extra_errors.append({"section": "unlock", "operation": " ".join(m.argv), "message": m.describe()})
+        log.error("ESP not mounted: %s", m.describe())
+        return False
+    return True
 
 
 def import_pools(state: StickState, pools: list[str], runner: Runner) -> list[str]:
@@ -209,6 +248,7 @@ def main_loop(runner: Runner = run_mod.run) -> int:
             state_after.passphrase_attempts, state_after.opened_at = state.passphrase_attempts, state.opened_at
             if state.volumes in ("opened_readonly", "open_failed") and Path("/dev/mapper/sys-crypt").exists():
                 state_after.volumes, state_after.sys_mount, state_after.cfg = state.volumes, state.sys_mount, state.cfg
+                state_after.esp_mounted = state.esp_mounted
             state = state_after
         elif op == "reboot":
             subprocess.call(["systemctl", "reboot"])

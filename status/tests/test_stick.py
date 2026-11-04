@@ -9,7 +9,8 @@ import json
 from pathlib import Path
 
 from phylactery_status.run import fake_runner
-from phylactery_status.stick import LABEL_RE, scan
+from phylactery_status.probe import StickState
+from phylactery_status.stick import LABEL_RE, mount_esp, scan
 
 SAMPLES = Path(__file__).resolve().parent / "samples"
 LSBLK_COLS = "lsblk -J -b -o NAME,PATH,TYPE,SIZE,MODEL,PARTLABEL,PKNAME,FSTYPE"
@@ -60,3 +61,30 @@ def test_scan_luna_label():
 def test_label_family():
     assert all(LABEL_RE.match(l) for l in ["sys", "sys1", "sys2", "data1", "data2", "bulk1", "bulk2", "store"])
     assert not any(LABEL_RE.match(l) for l in ["ESP", "disk-disk1-ESP", "sys3", "data", "PHYLACTERY", ""])
+
+
+def test_mount_esp_picks_the_vfat_esp_partition(tmp_path):
+    """Wrong change: mounting a non-ESP vfat partition (a config stick) or giving
+    up when the partlabel carries disko's disk prefix (disk-disk1-ESP)."""
+    calls = []
+    def runner(argv, timeout=30, stdin=None, env=None):
+        calls.append(argv)
+        if argv[0] == "lsblk":
+            return fake_runner({"lsblk": json.dumps({"blockdevices": [
+                {"path": "/dev/vda", "fstype": None, "partlabel": None, "children": [
+                    {"path": "/dev/vda1", "fstype": "vfat", "partlabel": "disk-disk1-ESP"},
+                    {"path": "/dev/vda2", "fstype": "crypto_LUKS", "partlabel": "sys"}]},
+                {"path": "/dev/sdb", "fstype": None, "partlabel": None, "children": [
+                    {"path": "/dev/sdb1", "fstype": "vfat", "partlabel": "PHYLACTERY-CONF"}]}]})})(argv)
+        return fake_runner({"mount": ""})(argv)
+    st = StickState(None, "opened_readonly", "luna", True, [], [])
+    assert mount_esp(st, runner, tmp_path) is True
+    assert calls[-1] == ["mount", "-o", "ro", "/dev/vda1", str(tmp_path / "boot")]
+    assert st.extra_errors == []
+
+
+def test_mount_esp_without_an_esp_is_an_error(tmp_path):
+    runner = fake_runner({"lsblk": json.dumps({"blockdevices": [{"path": "/dev/vda", "fstype": None, "partlabel": None, "children": []}]})})
+    st = StickState(None, "opened_readonly", "luna", True, [], [])
+    assert mount_esp(st, runner, tmp_path) is False
+    assert st.extra_errors and st.extra_errors[0]["section"] == "unlock" and "ESP" in st.extra_errors[0]["message"]
