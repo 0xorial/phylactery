@@ -14,6 +14,7 @@
     ./phylactery.nix
     ./secure-boot.nix
     ./tpm-unlock.nix
+    ./status.nix
   ];
   
   # Note: secure-boot.nix sets boot.loader.systemd-boot.enable = false

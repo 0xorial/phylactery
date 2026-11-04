@@ -1,0 +1,65 @@
+/* Tokens on :root and on .theme-light / .theme-dark wrappers, so the gallery can
+   show both themes on one page. Dark follows the system unless data-theme says. */
+:root, .theme-light {
+  color-scheme: light;
+  --bg: #f4f4f1; --fg: #1b1b1b; --muted: #5f5f5a; --card: #ffffff; --line: #d6d6d0;
+  --ok: #1d7a3c; --warn: #8f5b00; --bad: #b3261e; --none: #6c6c66;
+  --ok-bg: #e6f3ea; --warn-bg: #fbf0dc; --bad-bg: #fbe5e3; --none-bg: #ececea;
+  --code: #ebebe7; --accent: #2d55c8;
+}
+:root[data-theme="dark"], .theme-dark {
+  color-scheme: dark;
+  --bg: #141414; --fg: #e7e7e2; --muted: #a3a39c; --card: #1d1d1d; --line: #363636;
+  --ok: #5fcf7e; --warn: #e7b04a; --bad: #ff857c; --none: #9a9a93;
+  --ok-bg: #16301e; --warn-bg: #352a10; --bad-bg: #3a1a18; --none-bg: #262626;
+  --code: #262626; --accent: #86a9ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #141414; --fg: #e7e7e2; --muted: #a3a39c; --card: #1d1d1d; --line: #363636;
+    --ok: #5fcf7e; --warn: #e7b04a; --bad: #ff857c; --none: #9a9a93;
+    --ok-bg: #16301e; --warn-bg: #352a10; --bad-bg: #3a1a18; --none-bg: #262626;
+    --code: #262626; --accent: #86a9ff;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+a { color: var(--accent); }
+code, pre { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+pre { background: var(--code); padding: 8px 10px; border-radius: 6px; overflow-x: auto; margin: 6px 0 0; white-space: pre-wrap; }
+
+.page { padding: 20px 24px 28px; max-width: 960px; margin: 0 auto; }
+.head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px; margin-bottom: 4px; }
+.head h1 { font-size: 22px; margin: 0; }
+.head .role { color: var(--muted); font-size: 14px; }
+.meta { color: var(--muted); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 16px; }
+.meta code { font-size: 12px; }
+.banner { border-radius: 8px; padding: 10px 14px; margin: 0 0 16px; border: 1px solid var(--line); }
+.banner .state { margin: 0; }
+.banner.warn { background: var(--warn-bg); border-color: var(--warn); }
+.banner.bad { background: var(--bad-bg); border-color: var(--bad); }
+.banner.none { background: var(--none-bg); }
+.page-error { white-space: pre-wrap; font-family: ui-monospace, Menlo, monospace; font-size: 12px; margin: 12px; }
+section.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 0 0 12px; }
+section.card h2 { font-size: 15px; margin: 0 0 8px; display: flex; align-items: center; gap: 10px; }
+section.card h2 .n { color: var(--muted); font-weight: 400; font-size: 13px; }
+.state { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 8px; }
+td .state { margin: 0; gap: 6px; }
+.glyph { display: inline-block; min-width: 20px; font-weight: 700; text-align: center; flex: none; }
+.ok .glyph { color: var(--ok); } .warn .glyph { color: var(--warn); } .bad .glyph { color: var(--bad); } .none .glyph { color: var(--none); }
+.state .word { font-weight: 600; }
+.next { margin: 6px 0 0 30px; padding: 8px 12px; border-left: 3px solid var(--line); }
+.next .lbl { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.bad .next { border-color: var(--bad); } .warn .next { border-color: var(--warn); }
+table { border-collapse: collapse; width: 100%; margin: 6px 0 0; font-size: 14px; }
+th, td { text-align: left; padding: 5px 10px 5px 0; border-top: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 600; color: var(--muted); font-size: 12px; border-top: 0; padding-top: 0; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.sub { color: var(--muted); font-size: 13px; }
+.notread, .muted { color: var(--muted); }
+.units { margin: 4px 0 0 30px; padding: 0 0 0 16px; }
+.foot { color: var(--muted); font-size: 13px; margin-top: 14px; display: flex; gap: 18px; flex-wrap: wrap; }
+.whole { padding: 40px 24px; max-width: 960px; margin: 0 auto; }
+.whole h1 { font-size: 18px; margin: 0 0 8px; }
+@media (max-width: 600px) { .page { padding: 14px 16px 20px; } th, td { padding-right: 6px; } }

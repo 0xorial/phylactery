@@ -116,6 +116,7 @@
 
     # Packages (generated for all systems)
     packages = forAllSystems (system: let
+      pkgs = nixpkgs.legacyPackages.${system};
       # Self-contained installer ISO with embedded flake.
       #
       # bareMetal = false: lean, virtio-only, no firmware blobs (~540 MiB) - the
@@ -159,6 +160,11 @@
 
       # Alias for backwards compatibility
       minimalIso = self.packages.${system}.installerIso;
+
+      # The status slice (ticket #11): the probe + console, and the Svelte page
+      # with its state gallery (dist/gallery.html).
+      phylactery-status = pkgs.callPackage ./status/package.nix { };
+      status-page = pkgs.callPackage ./status/web/package.nix { };
     });
 
     # Dev shell for the devcontainer/QEMU harness (see .devcontainer/README.md)
@@ -176,6 +182,19 @@
     checks = forAllSystems (system: let
       pkgs = nixpkgs.legacyPackages.${system};
     in {
+      # status/: schema, texts, fixtures, readers and the console renderer.
+      status-tests = pkgs.runCommand "phylactery-status-tests" {
+        nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.jsonschema p.pytest ])) ];
+        src = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [ ./status/pyproject.toml ./status/phylactery_status ./status/schema ./status/texts.json ./status/tests ./test/fixtures/status ];
+        };
+      } ''
+        cp -r $src source && chmod -R u+w source && cd source/status
+        PYTHONDONTWRITEBYTECODE=1 pytest -q -p no:cacheprovider tests
+        touch $out
+      '';
+
       integration = pkgs.testers.nixosTest {
         name = "terra-luna-integration";
 

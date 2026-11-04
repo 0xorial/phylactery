@@ -21,6 +21,18 @@ let
     #!${pkgs.bashInteractive}/bin/bash
     exec /run/current-system/sw/bin/installer
   '';
+  # The operator console (status/phylactery_status/stick.py, ticket #11): scan,
+  # unlock read-only, verify backups, Install (hands over to the installer).
+  # On tty1 only: the serial consoles keep the installer as their login program
+  # because the e2e harness (scripts/installer_e2e.py) drives its prompts there.
+  statusPkg = pkgs.callPackage ../status/package.nix { };
+  statusPage = pkgs.callPackage ../status/web/package.nix { };
+  consoleThenShell = pkgs.writeScript "console-login" ''
+    #!${pkgs.bashInteractive}/bin/bash
+    export PATH=/run/current-system/sw/bin:$PATH
+    phylactery --stick || echo "The console exited with $?; its log: journalctl -t phylactery. Root shell below; type phylactery --stick to return."
+    exec ${pkgs.bashInteractive}/bin/bash -l
+  '';
   installerConsole = login: restart: {
     overrideStrategy = "asDropin";
     serviceConfig = {
@@ -102,6 +114,7 @@ in
     openssh   # ssh-keygen, to show the fingerprint of an admin.pub override
     (writeShellScriptBin "installer" (builtins.readFile ./installer.sh))
     configVolume
+    statusPkg
   ]);
   environment.defaultPackages = lib.mkForce [];
   
@@ -143,9 +156,25 @@ in
   # Screen and x86 serial run the installer and then drop to a root shell, so
   # "exit to shell" and a crashed installer both leave a usable console. The
   # ARM serial keeps the original one-shot behaviour the e2e expects.
-  systemd.services."getty@tty1" = installerConsole installerThenShell "always";
+  systemd.services."getty@tty1" = installerConsole consoleThenShell "always";
   systemd.services."serial-getty@ttyS0" = installerConsole installerThenShell "always";
   systemd.services."serial-getty@ttyAMA0" = installerConsole installerOnce "no";
+
+  # The read-only status page on the stick's address: the Svelte page plus the
+  # document the console writes after every scan, unlock or operation.
+  # Operations are not reachable from here (decisions/2026-11-03-stick-operator-console.md).
+  services.nginx = {
+    enable = true;
+    virtualHosts."_" = {
+      default = true;
+      root = "${statusPage}";
+      locations."= /status.json" = {
+        alias = "/run/phylactery/status.json";
+        extraConfig = "add_header Cache-Control no-store;";
+      };
+    };
+  };
+  networking.firewall.allowedTCPPorts = [ 80 ];
 
   # Disable unnecessary services
   services.udisks2.enable = false;

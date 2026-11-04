@@ -60,6 +60,23 @@ Self-hosting has a gap between resilience and security that commercial platforms
 - **TPM Unlock**: Unattended boot — a `firstboot` profile unlocks via an ESP key file until the TPM is bound (PCR7), then the cleartext key is wiped and boot switches to a clean TPM-only profile; recovery passphrase as fallback
 - **ZFS**: Live snapshotting (point-in-time copies while the pool stays online), compression, sanoid schedules, checksummed replication (syncoid), auto-scrub
 
+## Operator console and status page
+
+Booting the stick lands on the operator console (tty1): it lists the disks,
+finds a Phylactery install by its partition labels, and offers the operations by
+number. **Unlock with the recovery passphrase** opens every volume read-only and
+imports the pools read-only; that is the recovery-passphrase check. **Verify
+backups** restores the latest snapshot of a dataset into a RAM pool and compares
+every file's checksum with the source. **Install the system** opens the
+installer (a disk that carries an install is wiped only after you type its
+name). Nothing on the console writes to the disks except Install.
+
+The stick also serves a read-only page on its address (`http://<stick ip>/`):
+the same state the console shows, for a laptop browser. Operations are not
+reachable from the page. An installed host writes the same document to
+`/run/phylactery/status.json` every minute; `phylactery` over SSH prints it.
+Details, tests and how to add a state: [status/README.md](status/README.md).
+
 ## Prerequisites
 
 **Target hardware:** UEFI, TPM 2.0, Secure Boot capable. Firmware in setup mode before install.

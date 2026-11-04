@@ -1,0 +1,61 @@
+<script lang="ts">
+  import type { Doc } from '../lib/view';
+  import { text } from '../lib/texts';
+  import Next from './Next.svelte';
+  import NotRead from './NotRead.svelte';
+  import StateLine from './StateLine.svelte';
+
+  let { unlock, profile }: { unlock: Doc['unlock']; profile: 'default' | 'firstboot' | null } = $props();
+
+  const stage = $derived(unlock.read.ok && unlock.stage ? text('stage', unlock.stage) : null);
+  const failure = $derived(
+    unlock.enroll_failure ? text('enroll_failure', unlock.enroll_failure)
+    : unlock.bind_failure ? text('bind_failure', unlock.bind_failure)
+    : null,
+  );
+  const failedUnit = $derived(unlock.enroll_failure ? 'secureboot-enroll' : unlock.bind_failure ? 'tpm-auto-enroll' : null);
+  const unbound = $derived((unlock.devices ?? []).filter((d) => d.tpm_bound !== 'bound').map((d) => d.name).join(', '));
+</script>
+
+{#if !unlock.read.ok}
+  <NotRead title="Disk unlock" error={unlock.read.error} />
+{:else if stage && unlock.stage && unlock.secure_boot && unlock.esp_key && unlock.devices && unlock.units}
+  <section class="card {stage.glyph ?? 'none'}">
+    <h2>Disk unlock</h2>
+    <StateLine glyph={stage.glyph ?? 'none'} text={stage.text} />
+    {#if failure}
+      <Next text={failure.text} commands={failure.next}
+        note={`Last journal line of ${failedUnit}: ${unlock.units[failedUnit === 'secureboot-enroll' ? 'secureboot-enroll' : 'tpm-auto-enroll'].last_line ?? '(none)'}${unbound ? `. Not bound: ${unbound}` : ''}${unlock.esp_key === 'present' ? '. The box still boots through the key on the ESP until this is fixed.' : ''}`} />
+    {:else if stage.next}
+      <Next text={stage.next} />
+    {/if}
+    <table>
+      <thead><tr><th>Secure Boot</th><th>First-boot key</th><th>Boot profile</th></tr></thead>
+      <tbody><tr>
+        <td>{text('secure_boot', unlock.secure_boot).text}</td>
+        <td>{text('esp_key', unlock.esp_key).text}</td>
+        <td>{#if profile}{text('profile', profile).text}{:else}<span class="notread">not booted</span>{/if}</td>
+      </tr></tbody>
+    </table>
+    <table>
+      <thead><tr><th>Volume</th><th>Device</th><th>TPM</th></tr></thead>
+      <tbody>
+        {#each unlock.devices as d (d.name)}
+          {@const t = text('tpm_bound', d.tpm_bound)}
+          <tr><td><code>{d.name}</code></td><td class="sub"><code>{d.device}</code></td>
+            <td><StateLine glyph={t.glyph ?? 'none'} word={t.text} text="" /></td></tr>
+        {/each}
+      </tbody>
+    </table>
+    <table>
+      <thead><tr><th>Unit, last boot</th><th>Result</th><th>Last line</th></tr></thead>
+      <tbody>
+        {#each Object.entries(unlock.units) as [name, r] (name)}
+          <tr><td><code>{name}</code></td><td>{text('unit_result', r.result).text}</td><td class="sub">{r.last_line ?? ''}</td></tr>
+        {/each}
+      </tbody>
+    </table>
+  </section>
+{:else}
+  <NotRead title="Disk unlock" error="document says read but carries no unlock facts" />
+{/if}
