@@ -630,6 +630,25 @@ def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
     return passphrase
 
 
+def capture_status(phase: str) -> None:
+    """Save the installed system's status document (status/, #11) for this boot
+    phase under STATE as status-<phase>.json: the captured fixtures of the state
+    gallery (copy into test/fixtures/status/ with a `fixture` header). Runs the
+    probe first so the document is of this moment, not the timer's last one."""
+    r = ssh_installed("systemctl start phylactery-status.service; cat /run/phylactery/status.json", timeout=120)
+    if r.returncode != 0 or not r.stdout.strip():
+        log(f"{phase}: status document NOT captured (exit {r.returncode}): {r.stderr.strip()[-300:]}")
+        return
+    out = STATE / f"status-{phase}.json"
+    out.write_text(r.stdout)
+    try:
+        doc = json.loads(r.stdout)
+        log(f"{phase}: status document saved to {out}: probe {doc['probe']['state']}, "
+            f"stage {doc['unlock'].get('stage')}, {len(doc['probe']['errors'])} probe error(s)")
+    except (json.JSONDecodeError, KeyError) as e:
+        log(f"{phase}: status document saved to {out} but not understood: {e}")
+
+
 def capture_diag(tag: str) -> None:
     """Dump comprehensive guest diagnostics to STATE/diag-<tag>.txt so a failure
     can be analysed offline (the old `journalctl | tail -15` hid the cause)."""
@@ -782,6 +801,7 @@ def main() -> int:
                                "-> disko/zfs-mount vs systemd .mount race (use "
                                "mountpoint=legacy)")
         record_pcr7("phase2")  # SB still in setup mode; unlock is via the key file
+        capture_status("phase2")
 
         if STOP_AFTER == "firstboot":
             return 0
@@ -819,6 +839,7 @@ def main() -> int:
         if "KEY_WIPED" not in r:
             raise RuntimeError("phase3: first-boot key was not wiped after TPM bind")
         record_pcr7("phase3")  # SB enforcing, TPM just bound to THIS PCR7
+        capture_status("phase3")
 
         if STOP_AFTER in ("sb-enroll", "tpm-bind"):
             return 0
@@ -841,6 +862,7 @@ def main() -> int:
         if "KEY_WIPED" not in r or "TPM2_BOUND" not in r:
             raise RuntimeError("phase4: unexpected state (key present or TPM token missing)")
         record_pcr7("phase4")  # SB enforcing, unsealed via the TPM only
+        capture_status("phase4")
 
         # Hard evidence: did PCR7 actually move? The bind boot (phase3) and the
         # TPM-unlock boot (phase4) must report the SAME PCR7 or the unseal in

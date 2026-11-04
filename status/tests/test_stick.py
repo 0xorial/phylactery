@@ -1,0 +1,62 @@
+"""The stick's scan on real `lsblk -J` output (terra, two mirrored NVMe disks,
+a SATA SSD, a USB stick), and on an empty disk.
+
+Wrong changes this catches: a scan that misses the mirrored layout's labels
+(sys1/sys2, bulk1/bulk2), mistakes the boot medium, or guesses luna for a
+terra; an unlock that calls `install` targets wrong.
+"""
+import json
+from pathlib import Path
+
+from phylactery_status.run import fake_runner
+from phylactery_status.stick import LABEL_RE, scan
+
+SAMPLES = Path(__file__).resolve().parent / "samples"
+LSBLK_COLS = "lsblk -J -b -o NAME,PATH,TYPE,SIZE,MODEL,PARTLABEL,PKNAME,FSTYPE"
+
+
+def test_scan_terra_two_disk_layout():
+    runner = fake_runner({
+        LSBLK_COLS: (SAMPLES / "lsblk-terra.json").read_text(),
+        "findmnt -n -o SOURCE /iso": "/dev/sdb\n",
+        "ip -j -4 route get 1.1.1.1": '[{"prefsrc":"10.0.0.57"}]',
+        "cryptsetup luksUUID": "7b1c0000-0000-0000-0000-00000000e2a4\n",
+    })
+    st = scan(runner)
+    assert st.ip == "10.0.0.57"
+    assert st.volumes == "locked" and st.install_found and st.host_guess == "terra"
+    assert [d["dev"] for d in st.disks] == ["sda", "sdb", "nvme0n1", "nvme1n1"]
+    assert [d["is_boot_medium"] for d in st.disks] == [False, True, False, False]
+    assert sorted(v["name"] for v in st.volumes_found) == ["bulk1-crypt", "bulk2-crypt", "data1-crypt", "data2-crypt", "sys1-crypt", "sys2-crypt"]
+    assert all(v["luks_uuid"] == "7b1c0000-0000-0000-0000-00000000e2a4" for v in st.volumes_found)
+    nvme = next(d for d in st.disks if d["dev"] == "nvme1n1")
+    assert nvme["partlabels"] == ["disk-disk1-ESP", "sys1", "data1", "bulk1"]
+    assert nvme["size_b"] == 2000398934016
+
+
+def test_scan_blank_disk_is_none_found():
+    devs = {"blockdevices": [
+        {"name": "vda", "path": "/dev/vda", "type": "disk", "size": 64424509440, "model": None, "partlabel": None, "fstype": None, "children": []},
+        {"name": "sr0", "path": "/dev/sr0", "type": "rom", "size": 900000000, "model": "QEMU DVD-ROM", "fstype": "iso9660"},
+    ]}
+    runner = fake_runner({LSBLK_COLS: json.dumps(devs), "findmnt -n -o SOURCE /iso": "/dev/sr0\n", "ip -j -4 route get 1.1.1.1": "[]"})
+    st = scan(runner)
+    assert st.volumes == "none_found" and not st.install_found and st.host_guess is None
+    assert st.disks == [{"dev": "vda", "model": "unknown model", "size_b": 64424509440, "partlabels": [], "is_boot_medium": False}]
+    assert st.ip is None
+
+
+def test_scan_luna_label():
+    devs = {"blockdevices": [{"name": "sda", "path": "/dev/sda", "type": "disk", "size": 4e12, "model": "WD", "children": [
+        {"name": "sda1", "path": "/dev/sda1", "type": "part", "partlabel": "ESP", "fstype": "vfat"},
+        {"name": "sda2", "path": "/dev/sda2", "type": "part", "partlabel": "sys", "fstype": "crypto_LUKS"},
+        {"name": "sda3", "path": "/dev/sda3", "type": "part", "partlabel": "store", "fstype": "crypto_LUKS"}]}]}
+    runner = fake_runner({LSBLK_COLS: json.dumps(devs), "findmnt -n -o SOURCE /iso": (1, "", ""), "ip -j -4 route get 1.1.1.1": "[]",
+                          "cryptsetup luksUUID": "x\n"})
+    st = scan(runner)
+    assert st.host_guess == "luna" and [v["name"] for v in st.volumes_found] == ["sys-crypt", "store-crypt"]
+
+
+def test_label_family():
+    assert all(LABEL_RE.match(l) for l in ["sys", "sys1", "sys2", "data1", "data2", "bulk1", "bulk2", "store"])
+    assert not any(LABEL_RE.match(l) for l in ["ESP", "disk-disk1-ESP", "sys3", "data", "PHYLACTERY", ""])

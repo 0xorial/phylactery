@@ -1,0 +1,212 @@
+{
+   "blockdevices": [
+      {
+         "name": "sda",
+         "path": "/dev/sda",
+         "type": "disk",
+         "size": 240057409536,
+         "model": "CT240BX200SSD1",
+         "partlabel": null,
+         "pkname": null,
+         "fstype": null,
+         "children": [
+            {
+               "name": "sda1",
+               "path": "/dev/sda1",
+               "type": "part",
+               "size": 171798691840,
+               "model": null,
+               "partlabel": null,
+               "pkname": "sda",
+               "fstype": "ext4"
+            },{
+               "name": "sda2",
+               "path": "/dev/sda2",
+               "type": "part",
+               "size": 68257669120,
+               "model": null,
+               "partlabel": null,
+               "pkname": "sda",
+               "fstype": null
+            }
+         ]
+      },{
+         "name": "sdb",
+         "path": "/dev/sdb",
+         "type": "disk",
+         "size": 128177930240,
+         "model": "Mass-Storage",
+         "partlabel": null,
+         "pkname": null,
+         "fstype": null
+      },{
+         "name": "nvme0n1",
+         "path": "/dev/nvme0n1",
+         "type": "disk",
+         "size": 2000398934016,
+         "model": "Samsung SSD 990 PRO with Heatsink 2TB",
+         "partlabel": null,
+         "pkname": null,
+         "fstype": null,
+         "children": [
+            {
+               "name": "nvme0n1p1",
+               "path": "/dev/nvme0n1p1",
+               "type": "part",
+               "size": 1073741824,
+               "model": null,
+               "partlabel": "disk-disk2-ESP",
+               "pkname": "nvme0n1",
+               "fstype": "vfat"
+            },{
+               "name": "nvme0n1p2",
+               "path": "/dev/nvme0n1p2",
+               "type": "part",
+               "size": 161061273600,
+               "model": null,
+               "partlabel": "sys2",
+               "pkname": "nvme0n1",
+               "fstype": "crypto_LUKS",
+               "children": [
+                  {
+                     "name": "sys2-crypt",
+                     "path": "/dev/mapper/sys2-crypt",
+                     "type": "crypt",
+                     "size": 161044496384,
+                     "model": null,
+                     "partlabel": null,
+                     "pkname": "nvme0n1p2",
+                     "fstype": "zfs_member"
+                  }
+               ]
+            },{
+               "name": "nvme0n1p3",
+               "path": "/dev/nvme0n1p3",
+               "type": "part",
+               "size": 751619276800,
+               "model": null,
+               "partlabel": "data2",
+               "pkname": "nvme0n1",
+               "fstype": "crypto_LUKS",
+               "children": [
+                  {
+                     "name": "data2-crypt",
+                     "path": "/dev/mapper/data2-crypt",
+                     "type": "crypt",
+                     "size": 751602499584,
+                     "model": null,
+                     "partlabel": null,
+                     "pkname": "nvme0n1p3",
+                     "fstype": "zfs_member"
+                  }
+               ]
+            },{
+               "name": "nvme0n1p4",
+               "path": "/dev/nvme0n1p4",
+               "type": "part",
+               "size": 322122547200,
+               "model": null,
+               "partlabel": "bulk2",
+               "pkname": "nvme0n1",
+               "fstype": "crypto_LUKS",
+               "children": [
+                  {
+                     "name": "bulk2-crypt",
+                     "path": "/dev/mapper/bulk2-crypt",
+                     "type": "crypt",
+                     "size": 322105769984,
+                     "model": null,
+                     "partlabel": null,
+                     "pkname": "nvme0n1p4",
+                     "fstype": "zfs_member"
+                  }
+               ]
+            }
+         ]
+      },{
+         "name": "nvme1n1",
+         "path": "/dev/nvme1n1",
+         "type": "disk",
+         "size": 2000398934016,
+         "model": "Samsung SSD 990 PRO 2TB",
+         "partlabel": null,
+         "pkname": null,
+         "fstype": null,
+         "children": [
+            {
+               "name": "nvme1n1p1",
+               "path": "/dev/nvme1n1p1",
+               "type": "part",
+               "size": 1073741824,
+               "model": null,
+               "partlabel": "disk-disk1-ESP",
+               "pkname": "nvme1n1",
+               "fstype": "vfat"
+            },{
+               "name": "nvme1n1p2",
+               "path": "/dev/nvme1n1p2",
+               "type": "part",
+               "size": 161061273600,
+               "model": null,
+               "partlabel": "sys1",
+               "pkname": "nvme1n1",
+               "fstype": "crypto_LUKS",
+               "children": [
+                  {
+                     "name": "sys1-crypt",
+                     "path": "/dev/mapper/sys1-crypt",
+                     "type": "crypt",
+                     "size": 161044496384,
+                     "model": null,
+                     "partlabel": null,
+                     "pkname": "nvme1n1p2",
+                     "fstype": "zfs_member"
+                  }
+               ]
+            },{
+               "name": "nvme1n1p3",
+               "path": "/dev/nvme1n1p3",
+               "type": "part",
+               "size": 751619276800,
+               "model": null,
+               "partlabel": "data1",
+               "pkname": "nvme1n1",
+               "fstype": "crypto_LUKS",
+               "children": [
+                  {
+                     "name": "data1-crypt",
+                     "path": "/dev/mapper/data1-crypt",
+                     "type": "crypt",
+                     "size": 751602499584,
+                     "model": null,
+                     "partlabel": null,
+                     "pkname": "nvme1n1p3",
+                     "fstype": "zfs_member"
+                  }
+               ]
+            },{
+               "name": "nvme1n1p4",
+               "path": "/dev/nvme1n1p4",
+               "type": "part",
+               "size": 322122547200,
+               "model": null,
+               "partlabel": "bulk1",
+               "pkname": "nvme1n1",
+               "fstype": "crypto_LUKS",
+               "children": [
+                  {
+                     "name": "bulk1-crypt",
+                     "path": "/dev/mapper/bulk1-crypt",
+                     "type": "crypt",
+                     "size": 322105769984,
+                     "model": null,
+                     "partlabel": null,
+                     "pkname": "nvme1n1p4",
+                     "fstype": "zfs_member"
+                  }
+               ]
+            }
+         ]
+      }
+   ]
+}

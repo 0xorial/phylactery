@@ -117,8 +117,10 @@ def verify_snapshot(snapshot: str, runner: Runner, progress: Callable[[str], Non
     if size_c.ok and size_c.stdout.strip().isdigit():
         result["snapshot_b"] = int(size_c.stdout.strip())
     else:
+        # No size, no restore: the RAM pool is sized from it.
         errors.append(f"size of {snapshot} not read: {size_c.describe()}")
-    if result["snapshot_b"] is not None and result["snapshot_b"] > cap:
+        return _finish(result, t0, errors)
+    if result["snapshot_b"] > cap:
         result["result"] = "did_not_fit"
         return _finish(result, t0, errors)
     src_mount, dst_mount = MOUNT_ROOT / "source", MOUNT_ROOT / "restore"

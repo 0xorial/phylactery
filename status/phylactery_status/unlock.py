@@ -74,16 +74,19 @@ def classify_enroll_failure(last_line: str | None) -> str:
     return "unknown"
 
 
-def stage_of(secure_boot: str, esp_key: str, devices: list[dict], profile: str | None, units: dict) -> tuple[str, str | None, str | None]:
-    """Returns (stage, enroll_failure, bind_failure)."""
+def stage_of(secure_boot: str, esp_key: str, devices: list[dict], profile: str | None, units: dict,
+             on_stick: bool = False) -> tuple[str, str | None, str | None]:
+    """Returns (stage, enroll_failure, bind_failure). `on_stick`: the firmware
+    state was skipped on purpose (the stick's own boot is not the installed
+    system's), so the stage is judged by tokens, key and the installed units."""
     if esp_key == "not_read" or any(d["tpm_bound"] == "not_read" for d in devices):
         # A fact the stage rests on was not read: say so, never conclude from a gap.
+        return "not_read", None, None
+    if secure_boot == "not_read" and not on_stick:
         return "not_read", None, None
     unbound = [d for d in devices if d["tpm_bound"] != "bound"]
     enroll, bind = units["secureboot-enroll"], units["tpm-auto-enroll"]
     if secure_boot == "not_read":
-        # The stick: the machine's efivars describe the stick's own boot, not the
-        # installed system's. Judge by the tokens, the key and the installed units.
         if not unbound and esp_key == "absent":
             return "secured", None, None
         if enroll["result"] == "failed":
@@ -112,6 +115,9 @@ def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | Offline
     the machine's firmware state (the stick); `profile_root` None = not booted."""
     errors: list[dict] = []
     sb = secure_boot_state(efivars) if efivars is not None else "not_read"
+    if efivars is not None and sb == "not_read":
+        errors.append({"section": "unlock", "operation": f"read {efivars}/SecureBoot-{EFI_GUID}",
+                       "message": "not present or not readable: no UEFI firmware state (BIOS boot, or efivarfs not mounted)"})
     try:
         esp_key = "present" if key_file.is_file() else "absent"
     except OSError as e:
@@ -128,7 +134,7 @@ def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | Offline
             errors.append({"section": "unlock", "operation": f"unit {u}", "message": r.error})
         units[u] = {"result": r.result, "last_line": r.last_line}
     profile = booted_profile(profile_root) if profile_root is not None else None
-    stage, enroll_failure, bind_failure = stage_of(sb, esp_key, devices, profile, units)
+    stage, enroll_failure, bind_failure = stage_of(sb, esp_key, devices, profile, units, on_stick=efivars is None)
     section = {"read": {"ok": True}, "stage": stage, "secure_boot": sb, "esp_key": esp_key, "devices": devices, "units": units}
     if enroll_failure:
         section["enroll_failure"] = enroll_failure

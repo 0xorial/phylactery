@@ -19,9 +19,10 @@
       <ul class="units">{#each failed as u (u)}<li><code>{u}</code></li>{/each}</ul>
       <Next commands={'systemctl --failed\njournalctl -b -u <unit>'} />
     {/if}
-    {#if system.root_used_pct != null}
-      <table><thead><tr><th>Root filesystem</th><th>ESP</th></tr></thead>
-        <tbody><tr><td>{system.root_used_pct} % used</td><td>{system.boot_used_pct ?? '—'} % used</td></tr></tbody></table>
-    {/if}
+    <table><thead><tr><th>Root filesystem</th><th>ESP</th></tr></thead>
+      <tbody><tr>
+        <td>{#if system.root_used_pct != null}{system.root_used_pct} % used{:else}<span class="notread">usage not read</span>{/if}</td>
+        <td>{#if system.boot_used_pct != null}{system.boot_used_pct} % used{:else}<span class="notread">usage not read</span>{/if}</td>
+      </tr></tbody></table>
   </section>
 {/if}

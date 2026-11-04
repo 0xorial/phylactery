@@ -142,7 +142,8 @@ def render_sections(doc: dict, texts: dict, now: datetime) -> list[str]:
     if sy["read"]["ok"]:
         fu = sy["failed_units"]
         L.append(f"System          {texts['glyphs']['bad'] + ' failed units: ' + ', '.join(fu) if fu else texts['glyphs']['ok'] + ' no failed units'}"
-                 + (f"; root {sy['root_used_pct']} % used, ESP {sy['boot_used_pct']} % used" if sy["root_used_pct"] is not None else ""))
+                 + (f"; root {sy['root_used_pct']} % used" if sy["root_used_pct"] is not None else "; root usage not read")
+                 + (f", ESP {sy['boot_used_pct']} % used" if sy["boot_used_pct"] is not None else ", ESP usage not read"))
     else:
         L.append(f"System          {texts['glyphs']['none']} not read: {sy['read']['error']}")
     return L

@@ -209,6 +209,7 @@
             boot.lanzaboote.enable = lib.mkVMOverride false;
             boot.loader.systemd-boot.enable = lib.mkVMOverride true;
             boot.initrd.systemd.enable = lib.mkVMOverride false;
+            environment.systemPackages = [ pkgs.jq ];
             
             virtualisation = {
               memorySize = 2048;
@@ -226,6 +227,7 @@
             boot.lanzaboote.enable = lib.mkVMOverride false;
             boot.loader.systemd-boot.enable = lib.mkVMOverride true;
             boot.initrd.systemd.enable = lib.mkVMOverride false;
+            environment.systemPackages = [ pkgs.jq ];
             
             virtualisation = {
               memorySize = 1024;
@@ -275,6 +277,26 @@
           luna.succeed("grep -q 'integrity matters' /mnt/restore/file.txt")
           luna.succeed("zpool scrub -w store")
           luna.succeed("zpool status store | grep -q 'No known data errors'")
+
+          # The status document (status/, #11): the probe writes a document that
+          # validates, built from this host's real pools, snapshots and
+          # replication, and `phylactery` renders it. `phylactery` exits 1 on a
+          # document that does not match the schema.
+          with subtest("status document on terra: pools, snapshots, replication as they are"):
+              terra.succeed("systemctl start phylactery-status.service")
+              doc = terra.succeed("cat /run/phylactery/status.json")
+              print(doc)
+              terra.succeed("jq -e '.probe.state != \"failed\"' /run/phylactery/status.json")
+              terra.succeed("jq -e '.pools.items[] | select(.name == \"tank\") | .state == \"ONLINE\"' /run/phylactery/status.json")
+              terra.succeed("jq -e '.snapshots.items[] | select(.dataset == \"tank/docker\") | .age == \"within\" and .count >= 1' /run/phylactery/status.json")
+              terra.succeed("jq -e '.replication.role == \"sender\" and (.replication.jobs[0].last_result == \"success\")' /run/phylactery/status.json")
+              out = terra.succeed("phylactery")
+              print(out)
+              assert "Disk unlock" in out and "Pool tank" in out, out
+          with subtest("status document on luna: receiver"):
+              luna.succeed("systemctl start phylactery-status.service")
+              luna.succeed("jq -e '.replication.role == \"receiver\" and (.replication.received[0].count >= 1)' /run/phylactery/status.json")
+              luna.succeed("phylactery >/dev/null")
         '';
       };
     } // import ./test/secure-boot.nix { inherit pkgs lanzaboote; });

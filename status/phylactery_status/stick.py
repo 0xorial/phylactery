@@ -27,7 +27,11 @@ from .system import primary_ip
 
 log = logging.getLogger("phylactery.stick")
 
-LABELS = {"sys", "data1", "data2", "store"}
+import re
+
+# Phylactery partition labels: sys, data1, data2, store (hosts/*/disko.nix) and
+# the mirrored two-disk layout of #1 (sys1, sys2, bulk1, bulk2, as terra runs it).
+LABEL_RE = re.compile(r"^(sys|store|sys[12]|data[12]|bulk[12])$")
 MOUNT_ROOT = Path("/mnt/phylactery")
 UNLOCK_TIMEOUT_S = 240   # argon2id on a slow CPU can take tens of seconds per volume
 IMPORT_TIMEOUT_S = 180
@@ -57,11 +61,11 @@ def scan(runner: Runner) -> StickState:
                       "size_b": d.get("size"), "partlabels": plabels, "is_boot_medium": is_boot})
         for p in parts:
             lab = p.get("partlabel")
-            if lab in LABELS and p.get("fstype") == "crypto_LUKS":
+            if lab and LABEL_RE.match(lab) and p.get("fstype") == "crypto_LUKS":
                 labels.add(lab)
                 u = runner(["cryptsetup", "luksUUID", p["path"]], timeout=30)
                 volumes.append({"name": f"{lab}-crypt", "device": f"/dev/disk/by-partlabel/{lab}", "luks_uuid": u.stdout.strip() if u.ok else None})
-    guess = "luna" if "store" in labels else "terra" if "sys" in labels else None
+    guess = "luna" if "store" in labels else "terra" if any(l.startswith("sys") for l in labels) else None
     return StickState(ip, "locked" if volumes else "none_found", guess, bool(volumes), disks, volumes)
 
 
@@ -78,11 +82,17 @@ def unlock(state: StickState, passphrase: str, runner: Runner) -> None:
             return
     state.passphrase_error = None
     state.opened_at = datetime.now(timezone.utc)
-    # The sys volume carries the installed system's /etc/phylactery/probe.json and journal.
+    # Pools first (the installed root may be a dataset of a `sys` pool), then the
+    # sys volume for the installed system's /etc/phylactery/probe.json and
+    # journal, then whatever pools that config names on top.
+    failed = import_pools(state, importable_pools(runner), runner)
     sys_mount = MOUNT_ROOT / "sys"
     sys_mount.mkdir(parents=True, exist_ok=True)
     if not os.path.ismount(sys_mount):
-        m = runner(["mount", "-o", "ro", "/dev/mapper/sys-crypt", str(sys_mount)], timeout=60)
+        if Path("/dev/mapper/sys-crypt").exists():
+            m = runner(["mount", "-o", "ro", "/dev/mapper/sys-crypt", str(sys_mount)], timeout=60)
+        else:   # the mirrored layout: root is the dataset sys/root (terra-config:site/disk-layout.nix)
+            m = runner(["mount", "-t", "zfs", "-o", "ro,zfsutil", "sys/root", str(sys_mount)], timeout=60)
         if not m.ok:
             state.extra_errors.append({"section": "config", "operation": " ".join(m.argv), "message": m.describe()})
             log.error("sys volume not mounted: %s", m.describe())
@@ -93,7 +103,13 @@ def unlock(state: StickState, passphrase: str, runner: Runner) -> None:
         except config_mod.ConfigError as e:
             state.config_error = str(e)
             log.error("installed probe.json: %s", e)
-    pools = state.cfg.pools if state.cfg else importable_pools(runner)
+    if state.cfg:
+        failed += import_pools(state, state.cfg.pools, runner)
+    state.volumes = "open_failed" if failed else "opened_readonly"
+
+
+def import_pools(state: StickState, pools: list[str], runner: Runner) -> list[str]:
+    """Import each pool read-only unless already imported; returns the ones that failed."""
     failed = []
     for pool in pools:
         if runner(["zpool", "list", "-H", "-o", "name", pool], timeout=30).ok:
@@ -103,7 +119,7 @@ def unlock(state: StickState, passphrase: str, runner: Runner) -> None:
             failed.append(pool)
             state.extra_errors.append({"section": "pools", "operation": " ".join(c.argv), "message": c.describe()})
             log.error("pool %s not imported read-only: %s", pool, c.describe())
-    state.volumes = "open_failed" if failed else "opened_readonly"
+    return failed
 
 
 def importable_pools(runner: Runner) -> list[str]:
@@ -126,7 +142,7 @@ def _clear() -> None:
 
 def op_install(state: StickState) -> None:
     if state.install_found:
-        targets = [d["dev"] for d in state.disks if any(l in LABELS for l in d["partlabels"])]
+        targets = [d["dev"] for d in state.disks if any(LABEL_RE.match(l) for l in d["partlabels"])]
         print(f"These disks carry a Phylactery install: {', '.join(targets)}. The installer wipes the disks you choose in it.")
         typed = input("Type one of those disk names to continue, or Enter to go back: ").strip()
         if typed not in targets:

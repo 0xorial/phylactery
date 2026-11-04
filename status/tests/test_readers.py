@@ -138,6 +138,8 @@ def units(enroll="skipped", bind="skipped", enroll_line=None, bind_line=None):
 
 
 @pytest.mark.parametrize("sb,key,bound,profile,u,expected", [
+    # an installed system whose firmware state could not be read: not judged
+    ("not_read", "absent", "bound", "default", units(), ("not_read", None, None)),
     ("enforcing", "absent", "bound", "default", units(), ("secured", None, None)),
     ("enforcing", "absent", "bound", "firstboot", units(bind="success"), ("boot2_bound_reboot_pending", None, None)),
     ("enforcing", "present", "bound", "firstboot", units(bind="failed"), ("boot2_bind_incomplete", None, "unit_failed")),
@@ -154,12 +156,13 @@ def units(enroll="skipped", bind="skipped", enroll_line=None, bind_line=None):
     ("not_read", "present", "unbound", None, units(bind="failed"), ("boot2_bind_incomplete", None, "unit_failed")),
 ])
 def test_stage_decision_table(sb, key, bound, profile, u, expected):
-    assert stage_of(sb, key, [dev("sys-crypt", bound)], profile, u) == expected
+    on_stick = profile is None   # the stick rows have no booted profile
+    assert stage_of(sb, key, [dev("sys-crypt", bound)], profile, u, on_stick=on_stick) == expected
 
 
 def test_a_key_on_the_esp_is_never_secured():
-    for sb in ("enforcing", "not_read"):
-        stage, *_ = stage_of(sb, "present", [dev("sys-crypt", "bound")], "default", units())
+    for sb, on_stick in (("enforcing", False), ("not_read", True)):
+        stage, *_ = stage_of(sb, "present", [dev("sys-crypt", "bound")], "default", units(), on_stick=on_stick)
         assert stage != "secured"
 
 
