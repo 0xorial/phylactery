@@ -1,0 +1,122 @@
+{
+  "fixture": {
+    "id": "installed-luna-receiving-stale",
+    "title": "installed luna, receiving, last received snapshot older than twice the interval",
+    "origin": "captured",
+    "source_note": "captured (e2e, luna, boot 3); age edited to over",
+    "now": "2026-11-03T12:05:02Z"
+  },
+  "document": {
+    "schema_version": 1,
+    "generated_at": "2026-11-03T12:05:00Z",
+    "env": {
+      "kind": "installed"
+    },
+    "host": {
+      "name": "luna",
+      "role": "luna",
+      "ip": "10.0.0.101",
+      "uptime_s": 902110,
+      "generation": {
+        "label": "git-86c2b26",
+        "commit": "86c2b26f1a9e",
+        "profile": "default",
+        "built": "2026-10-19T15:10:00Z"
+      }
+    },
+    "probe": {
+      "state": "ok",
+      "errors": []
+    },
+    "unlock": {
+      "read": {
+        "ok": true
+      },
+      "stage": "secured",
+      "secure_boot": "enforcing",
+      "esp_key": "absent",
+      "devices": [
+        {
+          "name": "sys-crypt",
+          "device": "/dev/disk/by-partlabel/sys",
+          "tpm_bound": "bound"
+        },
+        {
+          "name": "store-crypt",
+          "device": "/dev/disk/by-partlabel/store",
+          "tpm_bound": "bound"
+        }
+      ],
+      "units": {
+        "secureboot-enroll": {
+          "result": "skipped",
+          "last_line": "Secure Boot already enforcing, nothing to enroll"
+        },
+        "tpm-auto-enroll": {
+          "result": "skipped",
+          "last_line": "all devices carry a systemd-tpm2 token"
+        }
+      }
+    },
+    "pools": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "name": "store",
+          "state": "ONLINE",
+          "used_b": 405000000000,
+          "size_b": 3600000000000,
+          "vdevs": [
+            {
+              "name": "store-crypt",
+              "kind": "disk",
+              "state": "ONLINE",
+              "read_err": 0,
+              "write_err": 0,
+              "cksum_err": 0
+            }
+          ],
+          "scrub": {
+            "state": "in_progress",
+            "completed_at": null,
+            "errors": 0,
+            "progress_pct": 43
+          }
+        }
+      ]
+    },
+    "snapshots": {
+      "read": {
+        "ok": true
+      },
+      "items": []
+    },
+    "replication": {
+      "read": {
+        "ok": true
+      },
+      "role": "receiver",
+      "jobs": [],
+      "received": [
+        {
+          "dataset": "store/backup/terra",
+          "from": "terra",
+          "expected_every": "daily",
+          "latest_at": "2026-10-31T00:01:19Z",
+          "age": "over",
+          "count": 41
+        }
+      ]
+    },
+    "system": {
+      "read": {
+        "ok": true
+      },
+      "failed_units": [],
+      "root_used_pct": 22,
+      "boot_used_pct": 12
+    }
+  }
+}

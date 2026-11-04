@@ -1,0 +1,140 @@
+{
+  "_comment": "One text per enum value of status.schema.json ($defs/enum_<name>), read by the Python console renderer and the Svelte page. glyph: ok | warn | bad | none | null (a plain word). next: what the operator does, or null. tests/test_texts.py fails when a value has no text or a text has no value. menus: the operations offered per env.volumes state, in key order.",
+  "glyphs": { "ok": "●", "warn": "▲", "bad": "✖", "none": "○" },
+  "words": { "ok": "OK", "warn": "Attention", "bad": "Failed", "none": "Not read" },
+  "menus": {
+    "none_found": ["install", "shell", "reboot"],
+    "locked": ["unlock", "install", "shell", "reboot"],
+    "passphrase_refused": ["unlock", "install", "shell", "reboot"],
+    "open_failed": ["unlock", "install", "shell", "reboot"],
+    "opened_readonly": ["verify_backups", "install", "shell", "reboot"]
+  },
+  "enums": {
+    "env_kind": {
+      "installed": { "glyph": null, "text": "installed system", "next": null },
+      "stick": { "glyph": null, "text": "Phylactery stick (live)", "next": null }
+    },
+    "volumes": {
+      "none_found": { "glyph": "none", "text": "no Phylactery volumes on these disks", "next": "Operations are on the console at the machine." },
+      "locked": { "glyph": "warn", "text": "Phylactery volumes found, locked", "next": "Unlock on the console at the machine; the page then shows the installed system's state." },
+      "passphrase_refused": { "glyph": "bad", "text": "the recovery passphrase did not open a volume", "next": "The passphrase is the one printed once at install time. Type it exactly; it is long." },
+      "opened_readonly": { "glyph": "ok", "text": "volumes opened read-only with the recovery passphrase", "next": "Nothing is written to the disks." },
+      "open_failed": { "glyph": "bad", "text": "a volume opened but its pool did not import read-only", "next": "The pool's import error is in the probe errors; a LUKS header or a pool member may be damaged." }
+    },
+    "role": {
+      "terra": { "glyph": null, "text": "terra (primary)", "next": null },
+      "luna": { "glyph": null, "text": "luna (backup)", "next": null }
+    },
+    "stage": {
+      "secured": { "glyph": "ok", "text": "Secure Boot enforcing, every volume TPM-bound, no key on the ESP.", "next": null },
+      "boot1_keys_enrolled": { "glyph": "warn", "text": "Boot 1 done: Secure Boot keys written to firmware, not enforcing yet.", "next": "Reboot once. If this line comes back after the reboot, enable Secure Boot in the firmware." },
+      "boot1_enroll_failed": { "glyph": "bad", "text": "Boot 1: Secure Boot keys did not enroll; the firmware is still in setup mode.", "next": null },
+      "boot2_bind_incomplete": { "glyph": "bad", "text": "Boot 2: Secure Boot enforcing, TPM binding did not finish.", "next": null },
+      "boot2_bound_reboot_pending": { "glyph": "warn", "text": "Boot 2 done: TPM bound, first-boot key wiped, still on the first-boot profile.", "next": "Reboot once more. The clean TPM-only profile boots." },
+      "not_read": { "glyph": "none", "text": "Unlock state not read.", "next": "See the probe errors at the top." }
+    },
+    "enroll_failure": {
+      "efivars_immutable": { "glyph": "bad", "text": "The kernel marks the firmware variables PK, KEK, db and dbx immutable, so sbctl could not write the keys (first bare-metal install, 2026-09-17). Clear the flag and run the enrollment again, then reboot:", "next": "chattr -i /sys/firmware/efi/efivars/{PK,KEK}-8be4df61-93ca-11d2-aa0d-00e098032b8c /sys/firmware/efi/efivars/{db,dbx}-d719b2cb-3d3a-4596-a3bc-dad00e67656f\nsystemctl restart secureboot-enroll && reboot" },
+      "not_setup_mode": { "glyph": "bad", "text": "The firmware is not in setup mode.", "next": "In the firmware setup, clear the Secure Boot keys (\"Reset to Setup Mode\"), save, and reboot. Enrollment runs again by itself." },
+      "unknown": { "glyph": "bad", "text": "Cause not classified. The last line of the unit's journal is shown.", "next": "journalctl -b -u secureboot-enroll" }
+    },
+    "bind_failure": {
+      "unit_failed": { "glyph": "bad", "text": "tpm-auto-enroll failed. The last line of its journal is shown.", "next": "journalctl -b -u tpm-auto-enroll\nsystemctl restart tpm-auto-enroll" },
+      "unit_not_run": { "glyph": "bad", "text": "tpm-auto-enroll did not run this boot.", "next": "systemctl status tpm-auto-enroll\nsystemctl start tpm-auto-enroll" },
+      "unknown": { "glyph": "bad", "text": "Cause not classified.", "next": "journalctl -b -u tpm-auto-enroll" }
+    },
+    "secure_boot": {
+      "enforcing": { "glyph": null, "text": "enforcing", "next": null },
+      "off_setup_mode": { "glyph": null, "text": "off, setup mode", "next": null },
+      "off_user_mode": { "glyph": null, "text": "off, user mode", "next": null },
+      "not_read": { "glyph": null, "text": "not read", "next": null }
+    },
+    "esp_key": {
+      "present": { "glyph": null, "text": "present on the ESP", "next": null },
+      "absent": { "glyph": null, "text": "wiped", "next": null },
+      "not_read": { "glyph": null, "text": "not read", "next": null }
+    },
+    "profile": {
+      "default": { "glyph": null, "text": "default (TPM-only)", "next": null },
+      "firstboot": { "glyph": null, "text": "firstboot (ESP key)", "next": null }
+    },
+    "tpm_bound": {
+      "bound": { "glyph": "ok", "text": "bound", "next": null },
+      "unbound": { "glyph": "bad", "text": "not bound", "next": null },
+      "not_read": { "glyph": "none", "text": "not read", "next": null }
+    },
+    "unit_result": {
+      "success": { "glyph": null, "text": "succeeded", "next": null },
+      "failed": { "glyph": null, "text": "failed", "next": null },
+      "skipped": { "glyph": null, "text": "skipped", "next": null },
+      "not_run": { "glyph": null, "text": "did not run", "next": null }
+    },
+    "pool_state": {
+      "ONLINE": { "glyph": "ok", "text": "online", "next": null },
+      "DEGRADED": { "glyph": "bad", "text": "degraded", "next": "zpool status -v <pool>" },
+      "FAULTED": { "glyph": "bad", "text": "faulted", "next": "zpool status -v <pool>" },
+      "SUSPENDED": { "glyph": "bad", "text": "suspended", "next": "zpool status -v <pool>; zpool clear <pool> once the device is back" },
+      "UNAVAIL": { "glyph": "bad", "text": "unavailable", "next": "zpool status -v <pool>" },
+      "not_imported": { "glyph": "bad", "text": "not imported", "next": "journalctl -b -u zfs-import-<pool>" }
+    },
+    "vdev_kind": {
+      "disk": { "glyph": null, "text": "disk", "next": null },
+      "mirror": { "glyph": null, "text": "mirror", "next": null },
+      "raidz": { "glyph": null, "text": "raidz", "next": null },
+      "other": { "glyph": null, "text": "vdev", "next": null }
+    },
+    "vdev_state": {
+      "ONLINE": { "glyph": "ok", "text": "online", "next": null },
+      "DEGRADED": { "glyph": "bad", "text": "degraded", "next": null },
+      "FAULTED": { "glyph": "bad", "text": "faulted", "next": null },
+      "OFFLINE": { "glyph": "warn", "text": "offline", "next": null },
+      "UNAVAIL": { "glyph": "bad", "text": "unavailable", "next": null },
+      "REMOVED": { "glyph": "bad", "text": "removed", "next": null }
+    },
+    "scrub_state": {
+      "never": { "glyph": null, "text": "never scrubbed", "next": null },
+      "in_progress": { "glyph": null, "text": "scrub in progress", "next": null },
+      "completed": { "glyph": null, "text": "last scrub completed", "next": null },
+      "canceled": { "glyph": null, "text": "last scrub canceled", "next": null }
+    },
+    "age": {
+      "within": { "glyph": "ok", "text": "within the expected interval", "next": null },
+      "over": { "glyph": "warn", "text": "older than twice the expected interval", "next": null },
+      "never": { "glyph": "bad", "text": "none yet", "next": null },
+      "not_read": { "glyph": "none", "text": "not read", "next": null }
+    },
+    "run_result": {
+      "success": { "glyph": "ok", "text": "succeeded", "next": null },
+      "failed": { "glyph": "bad", "text": "failed", "next": null },
+      "never": { "glyph": "warn", "text": "never ran", "next": null },
+      "not_read": { "glyph": "none", "text": "not read", "next": null }
+    },
+    "replication_role": {
+      "sender": { "glyph": null, "text": "syncoid, this host sends", "next": null },
+      "receiver": { "glyph": null, "text": "this host receives", "next": null },
+      "none": { "glyph": "none", "text": "no replication configured on this host", "next": null }
+    },
+    "result_source": {
+      "journal": { "glyph": null, "text": "from this boot's journal", "next": null },
+      "installed_journal": { "glyph": null, "text": "from the installed system's journal on the opened sys volume", "next": null }
+    },
+    "probe_state": {
+      "ok": { "glyph": "ok", "text": "every section read", "next": null },
+      "partial": { "glyph": "warn", "text": "some sections not read", "next": null },
+      "failed": { "glyph": "bad", "text": "probe failed; the document carries no sections", "next": "journalctl -u phylactery-status" }
+    },
+    "verify_result": {
+      "equal": { "glyph": "ok", "text": "every file restored from the snapshot equals the source", "next": null },
+      "differs": { "glyph": "bad", "text": "restored files differ from the source", "next": "A file that differs between a snapshot and its restore means the send stream or the RAM pool is wrong, not the data on disk. Scrub the pool and repeat; if it differs again, keep the snapshot name and the file list for the ticket." },
+      "did_not_fit": { "glyph": "warn", "text": "the snapshot is larger than the RAM pool; nothing compared", "next": "Pick a smaller dataset, or run the check on a machine with more memory." },
+      "restore_failed": { "glyph": "bad", "text": "zfs receive into the RAM pool failed", "next": "The error is shown above; the pool and the send stream are the suspects." }
+    },
+    "op": {
+      "unlock": { "glyph": null, "text": "Unlock with the recovery passphrase (opens every volume read-only; proves the passphrase)", "next": null },
+      "install": { "glyph": null, "text": "Install the system (opens the installer; wipes the disks you choose, after confirmation)", "next": null },
+      "verify_backups": { "glyph": null, "text": "Verify backups (restore the latest snapshot into RAM, compare every file's checksum with the source)", "next": null },
+      "shell": { "glyph": null, "text": "Shell (root; type phylactery to come back)", "next": null },
+      "reboot": { "glyph": null, "text": "Reboot", "next": null }
+    }
+  }
+}

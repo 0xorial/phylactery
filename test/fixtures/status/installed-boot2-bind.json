@@ -1,0 +1,135 @@
+{
+  "fixture": {
+    "id": "installed-boot2-bind",
+    "title": "installed terra, boot 2, TPM binding failed",
+    "origin": "synthetic",
+    "source_note": "synthetic, the harness race of 2026-07-18 reproduced",
+    "now": "2026-11-03T09:40:30Z"
+  },
+  "document": {
+    "schema_version": 1,
+    "generated_at": "2026-11-03T09:40:10Z",
+    "env": {
+      "kind": "installed"
+    },
+    "host": {
+      "name": "terra",
+      "role": "terra",
+      "ip": "10.0.0.100",
+      "uptime_s": 140,
+      "generation": {
+        "label": "git-86c2b26",
+        "commit": "86c2b26f1a9e",
+        "profile": "firstboot",
+        "built": "2026-10-19T14:56:00Z"
+      }
+    },
+    "probe": {
+      "state": "ok",
+      "errors": []
+    },
+    "unlock": {
+      "read": {
+        "ok": true
+      },
+      "stage": "boot2_bind_incomplete",
+      "secure_boot": "enforcing",
+      "esp_key": "present",
+      "devices": [
+        {
+          "name": "sys-crypt",
+          "device": "/dev/disk/by-partlabel/sys",
+          "tpm_bound": "unbound"
+        },
+        {
+          "name": "data1-crypt",
+          "device": "/dev/disk/by-partlabel/data1",
+          "tpm_bound": "bound"
+        }
+      ],
+      "units": {
+        "secureboot-enroll": {
+          "result": "skipped",
+          "last_line": "Secure Boot already enforcing, nothing to enroll"
+        },
+        "tpm-auto-enroll": {
+          "result": "failed",
+          "last_line": "systemd-cryptenroll: Failed to unseal secret using TPM2: Device busy (sys)"
+        }
+      },
+      "bind_failure": "unit_failed"
+    },
+    "pools": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "name": "tank",
+          "state": "ONLINE",
+          "used_b": 412000000000,
+          "size_b": 1770000000000,
+          "vdevs": [
+            {
+              "name": "data1-crypt",
+              "kind": "disk",
+              "state": "ONLINE",
+              "read_err": 0,
+              "write_err": 0,
+              "cksum_err": 0
+            }
+          ],
+          "scrub": {
+            "state": "completed",
+            "completed_at": "2026-11-01T02:41:00Z",
+            "errors": 0,
+            "progress_pct": null
+          }
+        }
+      ]
+    },
+    "snapshots": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "dataset": "tank/docker",
+          "expected_every": "hourly",
+          "latest_at": "2026-11-03T12:00:03Z",
+          "age": "within",
+          "count": 58
+        }
+      ]
+    },
+    "replication": {
+      "read": {
+        "ok": true
+      },
+      "role": "sender",
+      "jobs": [
+        {
+          "dataset": "tank/docker",
+          "target": "root@luna:store/backup/terra",
+          "expected_every": "daily",
+          "last_run_at": "2026-11-03T00:00:41Z",
+          "last_result": "success",
+          "age": "within",
+          "error_tail": null
+        }
+      ],
+      "received": []
+    },
+    "system": {
+      "read": {
+        "ok": true
+      },
+      "failed_units": [
+        "tpm-auto-enroll.service",
+        "tpm-unlock-status.service"
+      ],
+      "root_used_pct": 31,
+      "boot_used_pct": 12
+    }
+  }
+}

@@ -1,0 +1,103 @@
+{
+  "fixture": {
+    "id": "stick-locked",
+    "title": "stick: install found, volumes locked",
+    "origin": "synthetic",
+    "source_note": "synthetic",
+    "now": "2026-11-03T12:04:00Z"
+  },
+  "document": {
+    "schema_version": 1,
+    "generated_at": "2026-11-03T12:03:40Z",
+    "env": {
+      "kind": "stick",
+      "ip": "10.0.0.57",
+      "volumes": "locked",
+      "host_guess": "terra",
+      "install_found": true,
+      "passphrase_attempts": 0,
+      "passphrase_error": null,
+      "disks": [
+        {
+          "dev": "nvme0n1",
+          "model": "Samsung SSD 990 PRO 2TB",
+          "size_b": 2000000000000,
+          "partlabels": [
+            "ESP",
+            "sys",
+            "data1"
+          ],
+          "is_boot_medium": false
+        },
+        {
+          "dev": "sda",
+          "model": "SanDisk Ultra (this stick)",
+          "size_b": 32000000000,
+          "partlabels": [
+            "PHYLACTERY"
+          ],
+          "is_boot_medium": true
+        }
+      ],
+      "volumes_found": [
+        {
+          "name": "sys-crypt",
+          "device": "/dev/disk/by-partlabel/sys",
+          "luks_uuid": "7b1c\u2026e2a4"
+        },
+        {
+          "name": "data1-crypt",
+          "device": "/dev/disk/by-partlabel/data1",
+          "luks_uuid": "9f03\u2026118c"
+        }
+      ],
+      "opened_at": null
+    },
+    "host": {
+      "name": "terra",
+      "role": "terra",
+      "ip": null,
+      "uptime_s": null,
+      "generation": null
+    },
+    "probe": {
+      "state": "ok",
+      "errors": []
+    },
+    "unlock": {
+      "read": {
+        "ok": false,
+        "error": "volumes locked; TPM state of the installed system is read from its volumes once opened"
+      }
+    },
+    "pools": {
+      "read": {
+        "ok": false,
+        "error": "volumes locked"
+      },
+      "items": []
+    },
+    "snapshots": {
+      "read": {
+        "ok": false,
+        "error": "volumes locked"
+      },
+      "items": []
+    },
+    "replication": {
+      "read": {
+        "ok": false,
+        "error": "volumes locked"
+      },
+      "role": "none",
+      "jobs": [],
+      "received": []
+    },
+    "system": {
+      "read": {
+        "ok": false,
+        "error": "volumes locked"
+      }
+    }
+  }
+}

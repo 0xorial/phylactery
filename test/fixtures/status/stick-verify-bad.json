@@ -1,0 +1,189 @@
+{
+  "fixture": {
+    "id": "stick-verify-bad",
+    "title": "stick: Verify backups, files differ",
+    "origin": "synthetic",
+    "source_note": "synthetic",
+    "now": "2026-11-03T12:14:00Z"
+  },
+  "document": {
+    "schema_version": 1,
+    "generated_at": "2026-11-03T12:13:50Z",
+    "env": {
+      "kind": "stick",
+      "ip": "10.0.0.57",
+      "volumes": "opened_readonly",
+      "host_guess": "terra",
+      "install_found": true,
+      "passphrase_attempts": 1,
+      "passphrase_error": null,
+      "disks": [
+        {
+          "dev": "nvme0n1",
+          "model": "Samsung SSD 990 PRO 2TB",
+          "size_b": 2000000000000,
+          "partlabels": [
+            "ESP",
+            "sys",
+            "data1"
+          ],
+          "is_boot_medium": false
+        },
+        {
+          "dev": "sda",
+          "model": "SanDisk Ultra (this stick)",
+          "size_b": 32000000000,
+          "partlabels": [
+            "PHYLACTERY"
+          ],
+          "is_boot_medium": true
+        }
+      ],
+      "volumes_found": [
+        {
+          "name": "sys-crypt",
+          "device": "/dev/disk/by-partlabel/sys",
+          "luks_uuid": "7b1c\u2026e2a4"
+        },
+        {
+          "name": "data1-crypt",
+          "device": "/dev/disk/by-partlabel/data1",
+          "luks_uuid": "9f03\u2026118c"
+        }
+      ],
+      "opened_at": "2026-11-03T12:08:55Z"
+    },
+    "host": {
+      "name": "terra",
+      "role": "terra",
+      "ip": null,
+      "uptime_s": null,
+      "generation": {
+        "label": "git-86c2b26",
+        "commit": "86c2b26f1a9e",
+        "profile": "default",
+        "built": "2026-10-19T14:56:00Z"
+      }
+    },
+    "probe": {
+      "state": "ok",
+      "errors": []
+    },
+    "unlock": {
+      "read": {
+        "ok": true
+      },
+      "stage": "secured",
+      "secure_boot": "enforcing",
+      "esp_key": "absent",
+      "devices": [
+        {
+          "name": "sys-crypt",
+          "device": "/dev/disk/by-partlabel/sys",
+          "tpm_bound": "bound"
+        },
+        {
+          "name": "data1-crypt",
+          "device": "/dev/disk/by-partlabel/data1",
+          "tpm_bound": "bound"
+        }
+      ],
+      "units": {
+        "secureboot-enroll": {
+          "result": "skipped",
+          "last_line": "Secure Boot already enforcing, nothing to enroll"
+        },
+        "tpm-auto-enroll": {
+          "result": "skipped",
+          "last_line": "all devices carry a systemd-tpm2 token"
+        }
+      }
+    },
+    "pools": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "name": "tank",
+          "state": "ONLINE",
+          "used_b": 412000000000,
+          "size_b": 1770000000000,
+          "vdevs": [
+            {
+              "name": "data1-crypt",
+              "kind": "disk",
+              "state": "ONLINE",
+              "read_err": 0,
+              "write_err": 0,
+              "cksum_err": 0
+            }
+          ],
+          "scrub": {
+            "state": "completed",
+            "completed_at": "2026-11-01T02:41:00Z",
+            "errors": 0,
+            "progress_pct": null
+          }
+        }
+      ]
+    },
+    "snapshots": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "dataset": "tank/docker",
+          "expected_every": "hourly",
+          "latest_at": "2026-11-03T12:00:03Z",
+          "age": "within",
+          "count": 58
+        }
+      ]
+    },
+    "replication": {
+      "read": {
+        "ok": true
+      },
+      "role": "sender",
+      "jobs": [
+        {
+          "dataset": "tank/docker",
+          "target": "root@luna:store/backup/terra",
+          "expected_every": "daily",
+          "last_run_at": "2026-11-03T00:00:41Z",
+          "last_result": "success",
+          "age": "within",
+          "error_tail": null
+        }
+      ],
+      "received": []
+    },
+    "system": {
+      "read": {
+        "ok": true
+      },
+      "failed_units": [],
+      "root_used_pct": 31,
+      "boot_used_pct": 12
+    },
+    "verify_backups": {
+      "result": "differs",
+      "snapshot": "tank/docker@autosnap_2026-11-03_12:00:03_hourly",
+      "ram_pool_b": 4000000000,
+      "snapshot_b": 2900000000,
+      "files": 18234,
+      "equal": 18231,
+      "differ": 3,
+      "seconds": 214,
+      "differing": [
+        "volumes/gitea/data/gitea.db",
+        "volumes/gitea/data/gitea.db-wal",
+        "volumes/paperless/index/segments_7"
+      ],
+      "finished_at": "2026-11-03T12:13:50Z",
+      "error": null
+    }
+  }
+}

@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phylactery-status"
+version = "0.1.0"
+description = "Phylactery status document: probe, console renderer, stick operator console"
+requires-python = ">=3.11"
+dependencies = ["jsonschema>=4"]
+
+[project.scripts]
+phylactery-status = "phylactery_status.cli:status_main"
+phylactery = "phylactery_status.cli:console_main"
+
+[tool.setuptools]
+packages = ["phylactery_status"]
+
+[tool.setuptools.package-data]
+phylactery_status = ["status.schema.json", "texts.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

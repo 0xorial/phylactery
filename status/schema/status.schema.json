@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "status.schema.json",
+  "title": "Phylactery status document",
+  "description": "Everything a Phylactery UI shows, written by the probe (phylactery-status) on the installed system or on the stick. Every enum is defined once under $defs as enum_<name>; status/texts.json carries one text per value and the tests fail when a value has no text. A section that could not be read says so in its `read` object and omits its data.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "generated_at", "env", "host", "probe", "unlock", "pools", "snapshots", "replication", "system"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "generated_at": { "$ref": "#/$defs/timestamp" },
+    "env": { "oneOf": [ { "$ref": "#/$defs/env_installed" }, { "$ref": "#/$defs/env_stick" } ] },
+    "host": { "$ref": "#/$defs/host" },
+    "probe": { "$ref": "#/$defs/probe" },
+    "unlock": { "$ref": "#/$defs/unlock" },
+    "pools": { "$ref": "#/$defs/pools" },
+    "snapshots": { "$ref": "#/$defs/snapshots" },
+    "replication": { "$ref": "#/$defs/replication" },
+    "system": { "$ref": "#/$defs/system" },
+    "verify_backups": { "$ref": "#/$defs/verify_backups" }
+  },
+
+  "$defs": {
+    "timestamp": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$" },
+    "nullable_timestamp": { "oneOf": [ { "$ref": "#/$defs/timestamp" }, { "type": "null" } ] },
+    "nullable_string": { "type": ["string", "null"] },
+    "nullable_int": { "type": ["integer", "null"] },
+    "count": { "type": "integer", "minimum": 0 },
+    "percent": { "type": ["integer", "null"], "minimum": 0, "maximum": 100 },
+
+    "enum_env_kind": { "enum": ["installed", "stick"] },
+    "enum_volumes": { "enum": ["none_found", "locked", "passphrase_refused", "opened_readonly", "open_failed"] },
+    "enum_role": { "enum": ["terra", "luna"] },
+    "enum_stage": { "enum": ["secured", "boot1_keys_enrolled", "boot1_enroll_failed", "boot2_bind_incomplete", "boot2_bound_reboot_pending", "not_read"] },
+    "enum_enroll_failure": { "enum": ["efivars_immutable", "not_setup_mode", "unknown"] },
+    "enum_bind_failure": { "enum": ["unit_failed", "unit_not_run", "unknown"] },
+    "enum_secure_boot": { "enum": ["enforcing", "off_setup_mode", "off_user_mode", "not_read"] },
+    "enum_esp_key": { "enum": ["present", "absent", "not_read"] },
+    "enum_profile": { "enum": ["default", "firstboot"] },
+    "enum_tpm_bound": { "enum": ["bound", "unbound", "not_read"] },
+    "enum_unit_result": { "enum": ["success", "failed", "skipped", "not_run"] },
+    "enum_pool_state": { "enum": ["ONLINE", "DEGRADED", "FAULTED", "SUSPENDED", "UNAVAIL", "not_imported"] },
+    "enum_vdev_kind": { "enum": ["disk", "mirror", "raidz", "other"] },
+    "enum_vdev_state": { "enum": ["ONLINE", "DEGRADED", "FAULTED", "OFFLINE", "UNAVAIL", "REMOVED"] },
+    "enum_scrub_state": { "enum": ["never", "in_progress", "completed", "canceled"] },
+    "enum_age": { "enum": ["within", "over", "never", "not_read"], "description": "latest against expected_every: within = not older than twice the interval; over = older; never = no snapshot or run yet" },
+    "enum_run_result": { "enum": ["success", "failed", "never", "not_read"] },
+    "enum_replication_role": { "enum": ["sender", "receiver", "none"] },
+    "enum_result_source": { "enum": ["journal", "installed_journal"], "description": "journal = this boot's journal; installed_journal = the installed system's journal read from its opened sys volume on the stick" },
+    "enum_probe_state": { "enum": ["ok", "partial", "failed"] },
+    "enum_verify_result": { "enum": ["equal", "differs", "did_not_fit", "restore_failed"] },
+    "enum_op": { "enum": ["unlock", "install", "verify_backups", "shell", "reboot"], "description": "operations the console offers; menus per volume state are in texts.json" },
+
+    "read_ok": { "type": "object", "additionalProperties": false, "required": ["ok"], "properties": { "ok": { "const": true } } },
+    "read_failed": { "type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": { "ok": { "const": false }, "error": { "type": "string", "minLength": 1 } } },
+    "read": { "oneOf": [ { "$ref": "#/$defs/read_ok" }, { "$ref": "#/$defs/read_failed" } ] },
+
+    "env_installed": {
+      "type": "object", "additionalProperties": false, "required": ["kind"],
+      "properties": { "kind": { "const": "installed" } }
+    },
+    "env_stick": {
+      "type": "object", "additionalProperties": false,
+      "required": ["kind", "ip", "volumes", "host_guess", "install_found", "passphrase_attempts", "passphrase_error", "disks", "volumes_found", "opened_at"],
+      "properties": {
+        "kind": { "const": "stick" },
+        "ip": { "$ref": "#/$defs/nullable_string" },
+        "volumes": { "$ref": "#/$defs/enum_volumes" },
+        "host_guess": { "oneOf": [ { "$ref": "#/$defs/enum_role" }, { "type": "null" } ] },
+        "install_found": { "type": "boolean" },
+        "passphrase_attempts": { "$ref": "#/$defs/count" },
+        "passphrase_error": { "$ref": "#/$defs/nullable_string" },
+        "disks": { "type": "array", "items": { "$ref": "#/$defs/disk" } },
+        "volumes_found": { "type": "array", "items": { "$ref": "#/$defs/volume_found" } },
+        "opened_at": { "$ref": "#/$defs/nullable_timestamp" }
+      }
+    },
+    "disk": {
+      "type": "object", "additionalProperties": false, "required": ["dev", "model", "size_b", "partlabels", "is_boot_medium"],
+      "properties": {
+        "dev": { "type": "string" }, "model": { "type": "string" }, "size_b": { "$ref": "#/$defs/nullable_int" },
+        "partlabels": { "type": "array", "items": { "type": "string" } }, "is_boot_medium": { "type": "boolean" }
+      }
+    },
+    "volume_found": {
+      "type": "object", "additionalProperties": false, "required": ["name", "device", "luks_uuid"],
+      "properties": { "name": { "type": "string" }, "device": { "type": "string" }, "luks_uuid": { "$ref": "#/$defs/nullable_string" } }
+    },
+
+    "host": {
+      "type": "object", "additionalProperties": false, "required": ["name", "role", "ip", "uptime_s", "generation"],
+      "properties": {
+        "name": { "$ref": "#/$defs/nullable_string" },
+        "role": { "oneOf": [ { "$ref": "#/$defs/enum_role" }, { "type": "null" } ] },
+        "ip": { "$ref": "#/$defs/nullable_string" },
+        "uptime_s": { "$ref": "#/$defs/nullable_int" },
+        "generation": { "oneOf": [ { "$ref": "#/$defs/generation" }, { "type": "null" } ] }
+      }
+    },
+    "generation": {
+      "type": "object", "additionalProperties": false, "required": ["label", "commit", "profile", "built"],
+      "properties": {
+        "label": { "type": "string" }, "commit": { "$ref": "#/$defs/nullable_string" },
+        "profile": { "oneOf": [ { "$ref": "#/$defs/enum_profile" }, { "type": "null" } ], "description": "null when not booted (read from a volume on the stick)" },
+        "built": { "$ref": "#/$defs/nullable_timestamp" }
+      }
+    },
+
+    "probe": {
+      "type": "object", "additionalProperties": false, "required": ["state", "errors"],
+      "properties": {
+        "state": { "$ref": "#/$defs/enum_probe_state" },
+        "errors": { "type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["section", "operation", "message"],
+          "properties": { "section": { "type": "string" }, "operation": { "type": "string" }, "message": { "type": "string" } } } }
+      }
+    },
+
+    "unlock": {
+      "type": "object", "additionalProperties": false, "required": ["read"],
+      "properties": {
+        "read": { "$ref": "#/$defs/read" },
+        "stage": { "$ref": "#/$defs/enum_stage" },
+        "enroll_failure": { "$ref": "#/$defs/enum_enroll_failure" },
+        "bind_failure": { "$ref": "#/$defs/enum_bind_failure" },
+        "secure_boot": { "$ref": "#/$defs/enum_secure_boot" },
+        "esp_key": { "$ref": "#/$defs/enum_esp_key" },
+        "devices": { "type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["name", "device", "tpm_bound"],
+          "properties": { "name": { "type": "string" }, "device": { "type": "string" }, "tpm_bound": { "$ref": "#/$defs/enum_tpm_bound" } } } },
+        "units": { "type": "object", "additionalProperties": false, "required": ["secureboot-enroll", "tpm-auto-enroll"],
+          "properties": { "secureboot-enroll": { "$ref": "#/$defs/unit" }, "tpm-auto-enroll": { "$ref": "#/$defs/unit" } } }
+      },
+      "if": { "properties": { "read": { "$ref": "#/$defs/read_ok" } } },
+      "then": { "required": ["stage", "secure_boot", "esp_key", "devices", "units"],
+        "allOf": [
+          { "if": { "properties": { "stage": { "const": "boot1_enroll_failed" } } }, "then": { "required": ["enroll_failure"] } },
+          { "if": { "properties": { "stage": { "const": "boot2_bind_incomplete" } } }, "then": { "required": ["bind_failure"] } }
+        ] }
+    },
+    "unit": {
+      "type": "object", "additionalProperties": false, "required": ["result", "last_line"],
+      "properties": { "result": { "$ref": "#/$defs/enum_unit_result" }, "last_line": { "$ref": "#/$defs/nullable_string" } }
+    },
+
+    "pools": {
+      "type": "object", "additionalProperties": false, "required": ["read", "items"],
+      "properties": { "read": { "$ref": "#/$defs/read" }, "items": { "type": "array", "items": { "$ref": "#/$defs/pool" } } }
+    },
+    "pool": {
+      "type": "object", "additionalProperties": false, "required": ["name", "state", "used_b", "size_b", "vdevs", "scrub"],
+      "properties": {
+        "name": { "type": "string" }, "state": { "$ref": "#/$defs/enum_pool_state" },
+        "used_b": { "$ref": "#/$defs/nullable_int" }, "size_b": { "$ref": "#/$defs/nullable_int" },
+        "vdevs": { "type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["name", "kind", "state", "read_err", "write_err", "cksum_err"],
+          "properties": { "name": { "type": "string" }, "kind": { "$ref": "#/$defs/enum_vdev_kind" }, "state": { "$ref": "#/$defs/enum_vdev_state" },
+            "read_err": { "$ref": "#/$defs/count" }, "write_err": { "$ref": "#/$defs/count" }, "cksum_err": { "$ref": "#/$defs/count" } } } },
+        "scrub": { "type": "object", "additionalProperties": false, "required": ["state", "completed_at", "errors", "progress_pct"],
+          "properties": { "state": { "$ref": "#/$defs/enum_scrub_state" }, "completed_at": { "$ref": "#/$defs/nullable_timestamp" },
+            "errors": { "$ref": "#/$defs/nullable_int" }, "progress_pct": { "$ref": "#/$defs/percent" } } }
+      }
+    },
+
+    "snapshots": {
+      "type": "object", "additionalProperties": false, "required": ["read", "items"],
+      "properties": { "read": { "$ref": "#/$defs/read" }, "items": { "type": "array", "items": {
+        "type": "object", "additionalProperties": false, "required": ["dataset", "expected_every", "latest_at", "age", "count"],
+        "properties": { "dataset": { "type": "string" }, "expected_every": { "type": "string" }, "latest_at": { "$ref": "#/$defs/nullable_timestamp" },
+          "age": { "$ref": "#/$defs/enum_age" }, "count": { "$ref": "#/$defs/count" } } } } }
+    },
+
+    "replication": {
+      "type": "object", "additionalProperties": false, "required": ["read", "role", "jobs", "received"],
+      "properties": {
+        "read": { "$ref": "#/$defs/read" },
+        "role": { "$ref": "#/$defs/enum_replication_role" },
+        "jobs": { "type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["dataset", "target", "expected_every", "last_run_at", "last_result", "age", "error_tail"],
+          "properties": { "dataset": { "type": "string" }, "target": { "type": "string" }, "expected_every": { "type": "string" },
+            "last_run_at": { "$ref": "#/$defs/nullable_timestamp" }, "last_result": { "$ref": "#/$defs/enum_run_result" }, "age": { "$ref": "#/$defs/enum_age" },
+            "error_tail": { "$ref": "#/$defs/nullable_string" }, "source": { "$ref": "#/$defs/enum_result_source" } } } },
+        "received": { "type": "array", "items": {
+          "type": "object", "additionalProperties": false, "required": ["dataset", "from", "expected_every", "latest_at", "age", "count"],
+          "properties": { "dataset": { "type": "string" }, "from": { "type": "string" }, "expected_every": { "type": "string" },
+            "latest_at": { "$ref": "#/$defs/nullable_timestamp" }, "age": { "$ref": "#/$defs/enum_age" }, "count": { "$ref": "#/$defs/count" } } } }
+      }
+    },
+
+    "system": {
+      "type": "object", "additionalProperties": false, "required": ["read"],
+      "properties": {
+        "read": { "$ref": "#/$defs/read" },
+        "failed_units": { "type": "array", "items": { "type": "string" } },
+        "root_used_pct": { "$ref": "#/$defs/percent" },
+        "boot_used_pct": { "$ref": "#/$defs/percent" }
+      },
+      "if": { "properties": { "read": { "$ref": "#/$defs/read_ok" } } },
+      "then": { "required": ["failed_units", "root_used_pct", "boot_used_pct"] }
+    },
+
+    "verify_backups": {
+      "type": "object", "additionalProperties": false,
+      "required": ["result", "snapshot", "ram_pool_b", "snapshot_b", "files", "equal", "differ", "seconds", "differing", "finished_at", "error"],
+      "properties": {
+        "result": { "$ref": "#/$defs/enum_verify_result" },
+        "snapshot": { "type": "string" },
+        "ram_pool_b": { "$ref": "#/$defs/nullable_int" }, "snapshot_b": { "$ref": "#/$defs/nullable_int" },
+        "files": { "$ref": "#/$defs/count" }, "equal": { "$ref": "#/$defs/count" }, "differ": { "$ref": "#/$defs/count" },
+        "seconds": { "type": "number", "minimum": 0 },
+        "differing": { "type": "array", "items": { "type": "string" } },
+        "finished_at": { "$ref": "#/$defs/nullable_timestamp" },
+        "error": { "$ref": "#/$defs/nullable_string" }
+      }
+    }
+  }
+}

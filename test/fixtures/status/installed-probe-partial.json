@@ -1,0 +1,117 @@
+{
+  "fixture": {
+    "id": "installed-probe-partial",
+    "title": "installed terra, probe could not read the pools",
+    "origin": "synthetic",
+    "source_note": "synthetic",
+    "now": "2026-11-03T12:04:51Z"
+  },
+  "document": {
+    "schema_version": 1,
+    "generated_at": "2026-11-03T12:04:11Z",
+    "env": {
+      "kind": "installed"
+    },
+    "host": {
+      "name": "terra",
+      "role": "terra",
+      "ip": "10.0.0.100",
+      "uptime_s": 193420,
+      "generation": {
+        "label": "git-86c2b26",
+        "commit": "86c2b26f1a9e",
+        "profile": "default",
+        "built": "2026-10-19T14:56:00Z"
+      }
+    },
+    "probe": {
+      "state": "partial",
+      "errors": [
+        {
+          "section": "pools",
+          "operation": "zpool status -pP -j",
+          "message": "exit 1: cannot open 'tank': pool I/O is currently suspended"
+        }
+      ]
+    },
+    "unlock": {
+      "read": {
+        "ok": true
+      },
+      "stage": "secured",
+      "secure_boot": "enforcing",
+      "esp_key": "absent",
+      "devices": [
+        {
+          "name": "sys-crypt",
+          "device": "/dev/disk/by-partlabel/sys",
+          "tpm_bound": "bound"
+        },
+        {
+          "name": "data1-crypt",
+          "device": "/dev/disk/by-partlabel/data1",
+          "tpm_bound": "bound"
+        }
+      ],
+      "units": {
+        "secureboot-enroll": {
+          "result": "skipped",
+          "last_line": "Secure Boot already enforcing, nothing to enroll"
+        },
+        "tpm-auto-enroll": {
+          "result": "skipped",
+          "last_line": "all devices carry a systemd-tpm2 token"
+        }
+      }
+    },
+    "pools": {
+      "read": {
+        "ok": false,
+        "error": "zpool status -pP -j: exit 1: cannot open 'tank': pool I/O is currently suspended"
+      },
+      "items": []
+    },
+    "snapshots": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "dataset": "tank/docker",
+          "expected_every": "hourly",
+          "latest_at": "2026-11-03T12:00:03Z",
+          "age": "within",
+          "count": 58
+        }
+      ]
+    },
+    "replication": {
+      "read": {
+        "ok": true
+      },
+      "role": "sender",
+      "jobs": [
+        {
+          "dataset": "tank/docker",
+          "target": "root@luna:store/backup/terra",
+          "expected_every": "daily",
+          "last_run_at": "2026-11-03T00:00:41Z",
+          "last_result": "success",
+          "age": "within",
+          "error_tail": null
+        }
+      ],
+      "received": []
+    },
+    "system": {
+      "read": {
+        "ok": true
+      },
+      "failed_units": [
+        "zfs-import-tank.service"
+      ],
+      "root_used_pct": 31,
+      "boot_used_pct": 12
+    }
+  }
+}

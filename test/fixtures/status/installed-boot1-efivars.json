@@ -1,0 +1,135 @@
+{
+  "fixture": {
+    "id": "installed-boot1-efivars",
+    "title": "installed terra, boot 1, enrollment failed: efivars immutable",
+    "origin": "synthetic",
+    "source_note": "synthetic, from the 2026-09-17 journal",
+    "now": "2026-09-17T15:12:00Z"
+  },
+  "document": {
+    "schema_version": 1,
+    "generated_at": "2026-09-17T15:11:40Z",
+    "env": {
+      "kind": "installed"
+    },
+    "host": {
+      "name": "terra",
+      "role": "terra",
+      "ip": "10.0.0.100",
+      "uptime_s": 95,
+      "generation": {
+        "label": "git-6972919",
+        "commit": "6972919c0d2b",
+        "profile": "firstboot",
+        "built": "2026-09-17T13:02:00Z"
+      }
+    },
+    "probe": {
+      "state": "ok",
+      "errors": []
+    },
+    "unlock": {
+      "read": {
+        "ok": true
+      },
+      "stage": "boot1_enroll_failed",
+      "enroll_failure": "efivars_immutable",
+      "secure_boot": "off_setup_mode",
+      "esp_key": "present",
+      "devices": [
+        {
+          "name": "sys-crypt",
+          "device": "/dev/disk/by-partlabel/sys",
+          "tpm_bound": "unbound"
+        },
+        {
+          "name": "data1-crypt",
+          "device": "/dev/disk/by-partlabel/data1",
+          "tpm_bound": "unbound"
+        }
+      ],
+      "units": {
+        "secureboot-enroll": {
+          "result": "failed",
+          "last_line": "\u203c File is immutable: /sys/firmware/efi/efivars/KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c \u2014 Key enrollment failed"
+        },
+        "tpm-auto-enroll": {
+          "result": "skipped",
+          "last_line": "Secure Boot not enforcing; not binding"
+        }
+      }
+    },
+    "pools": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "name": "tank",
+          "state": "ONLINE",
+          "used_b": 1200000000,
+          "size_b": 1770000000000,
+          "vdevs": [
+            {
+              "name": "data1-crypt",
+              "kind": "disk",
+              "state": "ONLINE",
+              "read_err": 0,
+              "write_err": 0,
+              "cksum_err": 0
+            }
+          ],
+          "scrub": {
+            "state": "never",
+            "completed_at": null,
+            "errors": null,
+            "progress_pct": null
+          }
+        }
+      ]
+    },
+    "snapshots": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "dataset": "tank/docker",
+          "expected_every": "hourly",
+          "latest_at": null,
+          "age": "never",
+          "count": 0
+        }
+      ]
+    },
+    "replication": {
+      "read": {
+        "ok": true
+      },
+      "role": "sender",
+      "jobs": [
+        {
+          "dataset": "tank/docker",
+          "target": "root@luna:store/backup/terra",
+          "expected_every": "daily",
+          "last_run_at": null,
+          "last_result": "never",
+          "age": "never",
+          "error_tail": null
+        }
+      ],
+      "received": []
+    },
+    "system": {
+      "read": {
+        "ok": true
+      },
+      "failed_units": [
+        "secureboot-enroll.service",
+        "tpm-unlock-status.service"
+      ],
+      "root_used_pct": 9,
+      "boot_used_pct": 11
+    }
+  }
+}
