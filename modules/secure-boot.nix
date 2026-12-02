@@ -46,10 +46,22 @@ in
       script = ''
         set -euo pipefail
 
+        efivars=/sys/firmware/efi/efivars
+        if [ ! -d /sys/firmware/efi ]; then
+          # BIOS boot (the plain VM checks): there is no firmware to enroll into.
+          echo "Not booted via UEFI (no /sys/firmware/efi), skipping enrollment"
+          exit 0
+        fi
+
         # Check if Secure Boot is already active by reading the EFI variable
         # directly (1 = enforcing); robust against tool output formatting.
-        sb_var=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
-        if [ "$(od -An -tu1 -j4 "$sb_var" 2>/dev/null | tr -d '[:space:]')" = "1" ]; then
+        # An unreadable variable stops the unit with od's error (set -e).
+        sb_var=$efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+        sb=""
+        if [ -e "$sb_var" ]; then
+          sb="$(od -An -tu1 -j4 "$sb_var" | tr -d '[:space:]')"
+        fi
+        if [ "$sb" = "1" ]; then
           echo "Secure Boot already enabled, skipping enrollment"
           exit 0
         fi
@@ -60,10 +72,12 @@ in
           exit 0
         fi
 
-        # Check if we're in setup mode (can enroll keys)
-        if ! [ -f /sys/firmware/efi/efivars/SetupMode-* ] 2>/dev/null; then
-          echo "EFI variables not accessible, skipping enrollment"
-          exit 0
+        # UEFI boot without a readable SetupMode variable: efivarfs is missing
+        # or broken, and sbctl could not write the keys either.
+        setup_var=$efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c
+        if [ ! -r "$setup_var" ]; then
+          echo "Cannot read $setup_var (efivarfs not mounted or not readable); keys not enrolled" >&2
+          exit 1
         fi
 
         # The kernel marks efivarfs files immutable so nothing deletes them by
@@ -74,16 +88,26 @@ in
                  KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c \
                  db-d719b2cb-3d3a-4596-a3bc-dad00e67656f \
                  dbx-d719b2cb-3d3a-4596-a3bc-dad00e67656f; do
-          f=/sys/firmware/efi/efivars/$v
-          [ -e "$f" ] && ${pkgs.e2fsprogs}/bin/chattr -i "$f" 2>/dev/null || true
+          f=$efivars/$v
+          if [ -e "$f" ]; then
+            ${pkgs.e2fsprogs}/bin/chattr -i "$f" || {
+              echo "chattr -i $f failed (error above); sbctl cannot write this variable" >&2
+              exit 1
+            }
+          fi
         done
 
         echo "Enrolling Secure Boot keys into firmware (${enrollFlag})..."
-        ${pkgs.sbctl}/bin/sbctl enroll-keys ${enrollFlag} 2>&1 || {
-          echo "Key enrollment failed - firmware may not support custom keys"
-          echo "You may need to enroll keys manually via UEFI setup menu"
-          exit 0
-        }
+        # sbctl's own output is printed LAST: phylactery-status classifies the
+        # cause from the unit's last journal line (status/phylactery_status/unlock.py).
+        rc=0
+        out="$(${pkgs.sbctl}/bin/sbctl enroll-keys ${enrollFlag} 2>&1)" || rc=$?
+        if [ "$rc" != 0 ]; then
+          echo "sbctl enroll-keys ${enrollFlag} failed with exit $rc. Its output:" >&2
+          printf '%s\n' "$out" >&2
+          exit 1
+        fi
+        printf '%s\n' "$out"
 
         echo "Secure Boot keys enrolled successfully!"
         echo "Reboot to activate Secure Boot"

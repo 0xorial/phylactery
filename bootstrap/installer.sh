@@ -105,10 +105,16 @@ set_default_boot_entry() {
   printf '%s' "$entry" \
     | awk '{for(i=1;i<=length($0);i++)printf "%s%c",substr($0,i,1),0} END{printf "%c%c",0,0}' \
     >> "$tmp"
-  if [ -e "$var" ]; then chattr -i "$var" 2>/dev/null || true; fi
-  local rc=0
+  local rc=0 err
+  if [ -e "$var" ] && ! err="$(chattr -i "$var" 2>&1)"; then
+    echo_warn "chattr -i $var failed: $err"
+  fi
   # efivarfs requires attributes+data in a single write(); dd with a big bs does that.
-  dd if="$tmp" of="$var" bs=4096 2>/dev/null || rc=$?
+  # status=none keeps dd's record counts out; its error text is kept.
+  if ! err="$(dd if="$tmp" of="$var" bs=4096 status=none 2>&1)"; then
+    rc=1
+    echo_warn "Writing $var failed: $err"
+  fi
   rm -f "$tmp"
   return "$rc"
 }
@@ -118,24 +124,44 @@ set_default_boot_entry() {
 # the ISO or the firmware boot menu. We derive the ESP disk + partition number
 # from /mnt/boot's backing device, so it works for any disko layout. Returns
 # non-zero (and changes nothing) if it can't determine the loader/ESP or write
-# efivars. set -e/pipefail safe (every step is guarded).
+# efivars, after printing which step failed and why (tools' stderr goes to the
+# console). set -e/pipefail safe (every step is guarded).
 set_next_boot_to_esp() {
   local esp_part esp_disk esp_pnum loader loader_efi next
-  esp_part=$(findmnt -no SOURCE /mnt/boot 2>/dev/null) || return 1
-  [ -n "$esp_part" ] || return 1
-  esp_disk="/dev/$(lsblk -no PKNAME "$esp_part" 2>/dev/null)" || return 1
-  esp_pnum=$(cat "/sys/class/block/$(basename "$esp_part")/partition" 2>/dev/null) || return 1
+  esp_part=$(findmnt -no SOURCE /mnt/boot) \
+    || { echo_warn "findmnt /mnt/boot failed: no ESP mounted there"; return 1; }
+  esp_disk="/dev/$(lsblk -no PKNAME "$esp_part")" \
+    || { echo_warn "lsblk could not name the disk of $esp_part"; return 1; }
+  esp_pnum=$(cat "/sys/class/block/$(basename "$esp_part")/partition") \
+    || { echo_warn "No partition number for $esp_part in /sys/class/block"; return 1; }
   # lanzaboote/systemd-boot stub; arch suffix (aa64/x64) varies, so glob it.
-  loader=$(cd /mnt/boot 2>/dev/null && ls EFI/systemd/systemd-boot*.efi 2>/dev/null | head -1) || return 1
-  [ -n "$esp_disk" ] && [ -n "$esp_pnum" ] && [ -n "$loader" ] || return 1
+  loader=$(cd /mnt/boot && ls EFI/systemd/systemd-boot*.efi | head -1) \
+    || { echo_warn "No EFI/systemd/systemd-boot*.efi on the ESP at /mnt/boot"; return 1; }
+  if [ "$esp_disk" = /dev/ ] || [ -z "$esp_pnum" ] || [ -z "$loader" ]; then
+    echo_warn "ESP not resolved: disk '$esp_disk', partition '$esp_pnum', loader '$loader'"
+    return 1
+  fi
   loader_efi="\\$(printf '%s' "$loader" | tr '/' '\\')"   # \EFI\systemd\systemd-boot*.efi
-  efibootmgr -c -d "$esp_disk" -p "$esp_pnum" -L NixOS -l "$loader_efi" >/dev/null 2>&1 || true
+  local out
+  if ! out="$(efibootmgr -c -d "$esp_disk" -p "$esp_pnum" -L NixOS -l "$loader_efi" 2>&1)"; then
+    echo_warn "efibootmgr -c -d $esp_disk -p $esp_pnum -L NixOS -l $loader_efi failed: $out"
+  fi
   # New entry's id: the label sits in $2 (efibootmgr pads it with a TAB + path).
-  next=$(efibootmgr 2>/dev/null \
-    | awk '$1 ~ /^Boot[0-9A-Fa-f]{4}\*?$/ && $2=="NixOS"{print substr($1,5,4); exit}') || true
-  [ -n "$next" ] || return 1
+  if ! out="$(efibootmgr 2>&1)"; then
+    echo_warn "efibootmgr (list entries) failed: $out"
+    return 1
+  fi
+  next=$(printf '%s\n' "$out" \
+    | awk '$1 ~ /^Boot[0-9A-Fa-f]{4}\*?$/ && $2=="NixOS"{print substr($1,5,4); exit}')
+  if [ -z "$next" ]; then
+    echo_warn "No boot entry labelled NixOS in efibootmgr's list."
+    return 1
+  fi
+  if ! out="$(efibootmgr -n "$next" 2>&1)"; then
+    echo_warn "efibootmgr -n $next (BootNext) failed: $out"
+    return 1
+  fi
   echo_info "Registered boot entry NixOS ($next) on $esp_disk and set it as next boot."
-  efibootmgr -n "$next" >/dev/null 2>&1 || true
   return 0
 }
 
@@ -490,7 +516,11 @@ download-buffer-size = 67108864"
     set_next_boot_to_esp || echo_warn "Could not set next boot to disk; pick it from the firmware menu."
   fi
   read -p "Press Enter to reboot..."
-  finalize_disk
+  # Explicit exit: do_install runs inside `[ ... ] && do_install`, where set -e is off.
+  if ! finalize_disk; then
+    echo_err "Not rebooting: the first boot would refuse the pool. Fix the error above, then: zpool export -a && reboot"
+    exit 1
+  fi
   reboot
 }
 
@@ -499,13 +529,22 @@ download-buffer-size = 67108864"
 # it, the installed system boots with a DIFFERENT hostId and ZFS refuses to
 # import ("pool was previously in use from another system") without -f, dropping
 # straight to emergency mode. Exporting clears that owner lock. Done right before
-# reboot (after the prompt) so /mnt stays available until the very end; all
-# best-effort so a stray busy mount never blocks the reboot.
+# reboot (after the prompt) so /mnt stays available until the very end. A failed
+# unmount is printed and the export still tried (it can succeed regardless); a
+# failed export returns 1 so the caller stops before the reboot.
 finalize_disk() {
+  local err
   echo_info "Unmounting and exporting the pool so the first boot is clean..."
   sync
-  umount -R /mnt 2>/dev/null || true
-  zpool export -a 2>/dev/null || true
+  if ! err="$(umount -R /mnt 2>&1)"; then
+    echo_warn "umount -R /mnt failed: $err"
+    echo_warn "What holds it: fuser -vm /mnt"
+  fi
+  if ! err="$(zpool export -a 2>&1)"; then
+    echo_err "zpool export -a failed: $err"
+    echo_err "Release what holds the pool (fuser -vm /mnt; umount -R /mnt), or force it: zpool export -f <pool>"
+    return 1
+  fi
   sync
 }
 

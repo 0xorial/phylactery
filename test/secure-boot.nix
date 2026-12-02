@@ -139,6 +139,45 @@ in
     '';
   };
 
+  # secureboot-enroll (modules/secure-boot.nix) on firmware in setup mode: the
+  # first run enrolls; a rerun, with the firmware now in user mode but Secure
+  # Boot not yet enforcing (no reboot), makes sbctl refuse. The unit must then
+  # FAIL, with sbctl's message as its own last journal line: phylactery-status
+  # reads that line to name the cause (status/phylactery_status/unlock.py).
+  secureboot-enroll-failure = pkgs.testers.runNixOSTest {
+    name = "terra-luna-secureboot-enroll-failure";
+    globalTimeout = 15 * 60;
+
+    nodes.machine = { lib, ... }: {
+      imports = [ lanzaboote.nixosModules.lanzaboote ../modules/secure-boot.nix ];
+      # Plain systemd-boot: this test is about the enrollment unit, not signing.
+      boot.lanzaboote.enable = lib.mkVMOverride false;
+      boot.loader.systemd-boot.enable = lib.mkVMOverride true;
+      virtualisation = {
+        useBootLoader = true;
+        useEFIBoot = true;
+        efi.OVMF = pkgs.OVMFFull;      # no keys enrolled: boots in setup mode
+      };
+    };
+
+    testScript = ''
+      machine.wait_for_unit("multi-user.target")
+      unit = "secureboot-enroll.service"
+      own_last = f"journalctl -b _SYSTEMD_UNIT={unit} -n 1 -o cat --no-pager"
+
+      with subtest("first run enrolls the keys"):
+          machine.succeed(f"systemctl is-active {unit}")
+          t.assertIn("Reboot to activate Secure Boot", machine.succeed(own_last))
+
+      with subtest("a refused enrollment fails the unit with sbctl's cause last"):
+          machine.fail(f"systemctl restart {unit}")
+          t.assertEqual("failed", machine.succeed(f"systemctl is-failed {unit} || true").strip())
+          last = machine.succeed(own_last)
+          print(last)
+          t.assertIn("setup mode", last.lower())
+    '';
+  };
+
   # The critical safety gate: with Secure Boot OFF, tpm-auto-enroll must refuse
   # to bind the key to the TPM and must keep the first-boot password, so the disk
   # never auto-unlocks on an untrusted boot chain. Plain (non-SB) VM.

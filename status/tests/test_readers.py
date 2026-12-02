@@ -93,7 +93,7 @@ def test_age_never():
 def test_live_unit_result_from_systemctl_show_sample():
     runner = fake_runner({
         "systemctl show -p Result,ActiveState,ExecMainExitTimestamp,ExecMainStartTimestamp sanoid.service": (SAMPLES / "systemctl-show-sanoid.txt").read_text(),
-        "journalctl -b -u sanoid.service -n 1 -o cat --no-pager": "INFO: taking snapshots...\n",
+        "journalctl -b _SYSTEMD_UNIT=sanoid.service -n 1 -o cat --no-pager": "INFO: taking snapshots...\n",
     })
     r = LiveJournal(runner).unit("sanoid.service")
     assert r.result == "success"
@@ -104,9 +104,9 @@ def test_live_unit_result_from_systemctl_show_sample():
 def test_live_unit_skipped_and_not_run():
     runner = fake_runner({
         "systemctl show -p Result,ActiveState,ExecMainExitTimestamp,ExecMainStartTimestamp a.service": "ActiveState=active\nResult=success\nExecMainStartTimestamp=Wed 2026-11-04 00:00:02 UTC\nExecMainExitTimestamp=Wed 2026-11-04 00:00:03 UTC\n",
-        "journalctl -b -u a.service -n 1 -o cat --no-pager": "Secure Boot not enforcing; skipping TPM bind\n",
+        "journalctl -b _SYSTEMD_UNIT=a.service -n 1 -o cat --no-pager": "Secure Boot not enforcing; skipping TPM bind\n",
         "systemctl show -p Result,ActiveState,ExecMainExitTimestamp,ExecMainStartTimestamp b.service": "ActiveState=inactive\nResult=success\nExecMainStartTimestamp=\nExecMainExitTimestamp=\n",
-        "journalctl -b -u b.service -n 1 -o cat --no-pager": "",
+        "journalctl -b _SYSTEMD_UNIT=b.service -n 1 -o cat --no-pager": "",
     })
     j = LiveJournal(runner)
     assert j.unit("a.service").result == "skipped"
@@ -122,7 +122,7 @@ def test_offline_journal_uses_the_last_boot_and_job_result():
     runner = fake_runner({
         "journalctl -D /j --list-boots -o json --no-pager": boots,
         "journalctl -D /j -b fc83ca697add434e869f77ee279ea9d3 -o json --no-pager UNIT=x.service _PID=1": entries,
-        "journalctl -D /j -b fc83ca697add434e869f77ee279ea9d3 -u x.service -n 1 -o cat --no-pager": "boom\n",
+        "journalctl -D /j -b fc83ca697add434e869f77ee279ea9d3 _SYSTEMD_UNIT=x.service -n 1 -o cat --no-pager": "boom\n",
     })
     r = OfflineJournal(runner, "/j").unit("x.service")
     assert r.result == "failed" and r.last_line == "boom"

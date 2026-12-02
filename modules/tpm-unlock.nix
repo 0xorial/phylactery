@@ -51,7 +51,8 @@ let
       secure_boot_enabled() {
         local var=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
         [ -e "$var" ] || return 1
-        [ "$(od -An -tu1 -j4 "$var" 2>/dev/null | tr -d '[:space:]')" = "1" ]
+        # A read error goes to the journal; the variable then counts as not enforcing.
+        [ "$(od -An -tu1 -j4 "$var" | tr -d '[:space:]')" = "1" ]
       }
       has_tpm2_token() { cryptsetup luksDump "$1" | grep -qi tpm2; }
 
@@ -111,14 +112,27 @@ let
         # otherwise break the TPM unseal). Prefer removing the override entirely so
         # later nixos-rebuilds aren't pinned to a stale generation; fall back to
         # pinning the newest clean (non-specialisation) entry if that is rejected.
-        if ! bootctl set-default "" 2>/dev/null; then
+        if ! err="$(bootctl set-default "" 2>&1)"; then
+          echo "bootctl set-default \"\" failed: $err" >&2
+          echo "Falling back to pinning the newest clean generation entry." >&2
           # Glob (not ls|grep) the generation entries, drop specialisations, and
           # version-sort to pick the newest clean profile.
           base="$(printf '%s\n' /boot/loader/entries/nixos-generation-*.conf \
             | grep -v -- '-specialisation-' | sort -V | tail -n1)"
           base="''${base##*/}"
           case "$base" in
-            nixos-generation-[0-9]*.conf) bootctl set-default "$base" 2>/dev/null || true ;;
+            nixos-generation-[0-9]*.conf)
+              bootctl set-default "$base" || {
+                echo "bootctl set-default $base failed (error above): the firstboot entry stays the boot default, its key is gone, so the next boot asks for the recovery passphrase" >&2
+                exit 1
+              }
+              echo "Boot default pinned to $base."
+              ;;
+            *)
+              # lanzaboote installs UKIs under /boot/EFI/Linux, not .conf entries.
+              echo "No clean entry under /boot/loader/entries to pin (glob gave '$base'): the firstboot entry stays the boot default, its key is gone, so the next boot asks for the recovery passphrase" >&2
+              exit 1
+              ;;
           esac
         fi
       fi
@@ -296,7 +310,7 @@ in
         script = ''
           sb=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
           missing=""
-          if ! { [ -e "$sb" ] && [ "$(${pkgs.coreutils}/bin/od -An -tu1 -j4 "$sb" 2>/dev/null | tr -d '[:space:]')" = 1 ]; }; then
+          if ! { [ -e "$sb" ] && [ "$(${pkgs.coreutils}/bin/od -An -tu1 -j4 "$sb" | tr -d '[:space:]')" = 1 ]; }; then
             missing="$missing\n  - Secure Boot is NOT enforcing (put the firmware in setup mode so keys can enroll, then reboot)."
           fi
           if [ -f "${cfg.firstBootKeyFile}" ]; then
@@ -343,16 +357,23 @@ in
         path = with pkgs; [ coreutils cryptsetup gawk gnugrep iproute2 ];
         script = ''
           efi=/sys/firmware/efi/efivars
-          efivar() { od -An -tu1 -j4 "$efi/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c" 2>/dev/null | tr -d '[:space:]'; }
+          # An absent variable reads as empty; a read error goes to the journal.
+          efivar() {
+            local f="$efi/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+            [ -e "$f" ] || return 0
+            od -An -tu1 -j4 "$f" | tr -d '[:space:]'
+          }
           sb=$(efivar SecureBoot); setup=$(efivar SetupMode)
           keyfile="${cfg.firstBootKeyFile}"
           unbound=""
           ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: dev: ''
-            cryptsetup luksDump ${dev} 2>/dev/null | grep -qi tpm2 || unbound="$unbound ${name}"
+            cryptsetup luksDump ${dev} | grep -qi tpm2 || unbound="$unbound ${name}"
           '') cfg.devices)}
+          # Not booted from a profile / no firstboot specialisation: the empty string is the answer.
           booted=$(readlink -f /run/booted-system 2>/dev/null || true)
           fb=$(readlink -f /nix/var/nix/profiles/system/specialisation/firstboot 2>/dev/null || true)
           profile=default; [ -n "$fb" ] && [ "$booted" = "$fb" ] && profile=firstboot
+          # No default route yet: the banner prints <ip>.
           ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}')
 
           if [ "$sb" != 1 ]; then

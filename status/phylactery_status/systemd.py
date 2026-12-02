@@ -70,7 +70,9 @@ class LiveJournal:
         return UnitResult(_classify(props.get("Result", ""), exited, last), last, exited_at)
 
     def last_line(self, name: str, n: int = 1) -> str | None:
-        j = self.run(["journalctl", "-b", "-u", name, "-n", str(n), "-o", "cat", "--no-pager"])
+        # _SYSTEMD_UNIT, not -u: -u also returns systemd's own lines about the
+        # unit ("Failed with result 'exit-code'."), which would hide the cause.
+        j = self.run(["journalctl", "-b", f"_SYSTEMD_UNIT={name}", "-n", str(n), "-o", "cat", "--no-pager"])
         if not j.ok:
             log.warning("journal of %s not read: %s", name, j.describe())
             return None
@@ -79,7 +81,7 @@ class LiveJournal:
 
     def tail(self, name: str, n: int = 3) -> str | None:
         """Last lines across boots: a failed syncoid run may predate this boot."""
-        j = self.run(["journalctl", "-u", name, "-n", str(n), "-o", "cat", "--no-pager"])
+        j = self.run(["journalctl", f"_SYSTEMD_UNIT={name}", "-n", str(n), "-o", "cat", "--no-pager"])
         if not j.ok:
             log.warning("journal tail of %s not read: %s", name, j.describe())
             return None
@@ -142,15 +144,16 @@ class OfflineJournal:
         return UnitResult(_classify("success" if job_result == "done" else "failed", True, last), last, finished)
 
     def last_line(self, name: str, n: int = 1) -> str | None:
-        c = self.run(["journalctl", "-D", self.dir, *self._scope(), "-u", name, "-n", str(n), "-o", "cat", "--no-pager"])
+        c = self.run(["journalctl", "-D", self.dir, *self._scope(), f"_SYSTEMD_UNIT={name}", "-n", str(n), "-o", "cat", "--no-pager"])
         if not c.ok:
             log.warning("journal %s, unit %s not read: %s", self.dir, name, c.describe())
             return None
         return c.stdout.strip() or None
 
     def tail(self, name: str, n: int = 3) -> str | None:
-        c = self.run(["journalctl", "-D", self.dir, "-u", name, "-n", str(n), "-o", "cat", "--no-pager"])
+        c = self.run(["journalctl", "-D", self.dir, f"_SYSTEMD_UNIT={name}", "-n", str(n), "-o", "cat", "--no-pager"])
         if not c.ok:
+            log.warning("journal %s, tail of %s not read: %s", self.dir, name, c.describe())
             return None
         return c.stdout.strip() or None
 
