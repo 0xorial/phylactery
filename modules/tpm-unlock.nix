@@ -369,9 +369,8 @@ in
           ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: dev: ''
             cryptsetup luksDump ${dev} | grep -qi tpm2 || unbound="$unbound ${name}"
           '') cfg.devices)}
-          # Not booted from a profile / no firstboot specialisation: the empty string is the answer.
-          booted=$(readlink -f /run/booted-system 2>/dev/null || true)
-          fb=$(readlink -f /nix/var/nix/profiles/system/specialisation/firstboot 2>/dev/null || true)
+          booted=$(readlink -f /run/booted-system 2>/dev/null || true)  # discard-ok: no booted system = empty, profile default
+          fb=$(readlink -f /nix/var/nix/profiles/system/specialisation/firstboot 2>/dev/null || true)  # discard-ok: no firstboot specialisation = empty
           profile=default; [ -n "$fb" ] && [ "$booted" = "$fb" ] && profile=firstboot
           # No default route yet: the banner prints <ip>.
           ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}')

@@ -51,7 +51,12 @@ cv_mount() {
   fi
   mkdir -p "$CV_MNT"
   local dev candidates
-  candidates="$(blkid -L "$CV_LABEL" 2>/dev/null || true)"
+  local rc=0
+  candidates="$(blkid -L "$CV_LABEL")" || rc=$?
+  # blkid -L exits 2, silently, when no device carries the label (the common case).
+  if [ "$rc" != 0 ] && [ "$rc" != 2 ]; then
+    echo "config volume: blkid -L $CV_LABEL failed with exit $rc" >&2
+  fi
   # The ISO's own iso9660 root is not in this list, so the live medium is never
   # a candidate; its vfat ESP is, gets checked, and is released again.
   candidates="$candidates $(lsblk -rno PATH,FSTYPE 2>/dev/null | awk '$2 ~ /^(vfat|exfat|ext[234])$/ {print $1}')"
@@ -62,7 +67,7 @@ cv_mount() {
       echo "$dev"
       return 0
     fi
-    umount "$CV_MNT" 2>/dev/null || true
+    umount "$CV_MNT" || echo "config volume: umount $CV_MNT ($dev) failed; later candidates mount over it" >&2
   done
   return 1
 }

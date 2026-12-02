@@ -182,6 +182,18 @@
     checks = forAllSystems (system: let
       pkgs = nixpkgs.legacyPackages.${system};
     in {
+      # No shell line in bootstrap/ or modules/ discards an error and its exit
+      # code without a `# discard-ok: <reason>` on the line (#22).
+      discarded-errors = pkgs.runCommand "phylactery-discarded-errors" {
+        src = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [ ./scripts/check-discarded-errors.sh ./bootstrap ./modules ];
+        };
+      } ''
+        cd $src && bash scripts/check-discarded-errors.sh bootstrap modules
+        touch $out
+      '';
+
       # status/: schema, texts, fixtures, readers and the console renderer.
       status-tests = pkgs.runCommand "phylactery-status-tests" {
         nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.jsonschema p.pytest ])) ];

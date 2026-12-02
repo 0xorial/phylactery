@@ -6,7 +6,7 @@ export PATH="/run/current-system/sw/bin:$PATH"
 # Config-volume helpers (bootstrap/config-volume.sh). On the ISO both scripts
 # live in /run/current-system/sw/bin; from a checkout (unit tests) they sit
 # side by side. Sourcing defines functions only.
-for _cv in "$(command -v config-volume 2>/dev/null || true)" \
+for _cv in "$(command -v config-volume || true)" \
            "$(dirname "${BASH_SOURCE[0]}")/config-volume.sh"; do
   if [ -n "$_cv" ] && [ -f "$_cv" ]; then
     # shellcheck source=/dev/null
@@ -61,8 +61,15 @@ require_secureboot_setup_mode() {
     return 0
   fi
 
-  setup=$(od -An -tu1 -j4 "$sm" 2>/dev/null | tr -d '[:space:]' || true)
-  secure=$(od -An -tu1 -j4 "$sb" 2>/dev/null | tr -d '[:space:]' || true)
+  setup="" secure=""
+  if [ -e "$sm" ]; then
+    setup=$(od -An -tu1 -j4 "$sm" | tr -d '[:space:]') \
+      || { echo_err "Reading $sm failed (error above)."; exit 1; }
+  fi
+  if [ -e "$sb" ]; then
+    secure=$(od -An -tu1 -j4 "$sb" | tr -d '[:space:]') \
+      || { echo_err "Reading $sb failed (error above)."; exit 1; }
+  fi
 
   if [ ! -e "$sm" ] || [ -z "$setup" ]; then
     echo_err "Firmware does not expose Secure Boot (no SetupMode variable in $EFIVARS_DIR)."
@@ -516,7 +523,6 @@ download-buffer-size = 67108864"
     set_next_boot_to_esp || echo_warn "Could not set next boot to disk; pick it from the firmware menu."
   fi
   read -p "Press Enter to reboot..."
-  # Explicit exit: do_install runs inside `[ ... ] && do_install`, where set -e is off.
   if ! finalize_disk; then
     echo_err "Not rebooting: the first boot would refuse the pool. Fix the error above, then: zpool export -a && reboot"
     exit 1
