@@ -182,6 +182,14 @@
     checks = forAllSystems (system: let
       pkgs = nixpkgs.legacyPackages.${system};
     in {
+      # The console banner's stage and fields for read gaps and the regular stages.
+      console-banner = let
+        banner = import ./modules/console-banner.nix { inherit pkgs; keyFile = "/boot/LUKSKEY.BIN"; };
+      in pkgs.runCommand "phylactery-console-banner-test" {} ''
+        bash ${./test/console-banner-test.sh} ${banner}/bin/phylactery-console-banner
+        touch $out
+      '';
+
       # No shell line in bootstrap/ or modules/ discards an error and its exit
       # code without a `# discard-ok: <reason>` on the line (#22).
       discarded-errors = pkgs.runCommand "phylactery-discarded-errors" {

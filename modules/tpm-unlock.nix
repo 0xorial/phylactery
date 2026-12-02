@@ -139,6 +139,8 @@ let
     '';
   };
 
+  consoleBanner = import ./console-banner.nix { inherit pkgs; keyFile = cfg.firstBootKeyFile; };
+
   deviceArgs = lib.concatStringsSep " "
     (lib.mapAttrsToList (name: dev: "${name}=${dev}") cfg.devices);
 in
@@ -354,56 +356,8 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
         };
-        path = with pkgs; [ coreutils cryptsetup gawk gnugrep iproute2 ];
-        script = ''
-          efi=/sys/firmware/efi/efivars
-          # An absent variable reads as empty; a read error goes to the journal.
-          efivar() {
-            local f="$efi/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c"
-            [ -e "$f" ] || return 0
-            od -An -tu1 -j4 "$f" | tr -d '[:space:]'
-          }
-          sb=$(efivar SecureBoot); setup=$(efivar SetupMode)
-          keyfile="${cfg.firstBootKeyFile}"
-          unbound=""
-          ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: dev: ''
-            cryptsetup luksDump ${dev} | grep -qi tpm2 || unbound="$unbound ${name}"
-          '') cfg.devices)}
-          booted=$(readlink -f /run/booted-system 2>/dev/null || true)  # discard-ok: no booted system = empty, profile default
-          fb=$(readlink -f /nix/var/nix/profiles/system/specialisation/firstboot 2>/dev/null || true)  # discard-ok: no firstboot specialisation = empty
-          profile=default; [ -n "$fb" ] && [ "$booted" = "$fb" ] && profile=firstboot
-          # No default route yet: the banner prints <ip>.
-          ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}')
-
-          if [ "$sb" != 1 ]; then
-            if [ "$setup" = 1 ]; then
-              stage="BOOT 1 - PROBLEM: Secure Boot keys did NOT enroll (firmware still in setup mode)."
-              next="NEXT: journalctl -u secureboot-enroll, then reboot."
-            else
-              stage="BOOT 1 done: Secure Boot keys enrolled, Secure Boot not enforcing yet."
-              next="NEXT: reboot (Ctrl+Alt+Del). If this line comes back, enable Secure Boot in the firmware."
-            fi
-          elif [ -n "$unbound" ] || [ -f "$keyfile" ]; then
-            stage="BOOT 2 - INCOMPLETE: Secure Boot enforcing, but TPM binding did not finish (unbound:$unbound; key file $([ -f "$keyfile" ] && echo present || echo gone))."
-            next="NEXT: journalctl -u tpm-auto-enroll. Still boots via the ESP key until this is fixed."
-          elif [ "$profile" = firstboot ]; then
-            stage="BOOT 2 done: TPM bound, first-boot key wiped."
-            next="NEXT: reboot once more (Ctrl+Alt+Del) - boots the clean TPM-only profile."
-          else
-            stage="SECURED: Secure Boot enforcing, TPM-only unlock, no key on disk."
-            next="Nothing to do."
-          fi
-
-          mkdir -p /etc/issue.d
-          {
-            echo "== Phylactery: $(cat /proc/sys/kernel/hostname) =="
-            echo "$stage"
-            echo "$next"
-            echo "Secure Boot: $([ "$sb" = 1 ] && echo enforcing || echo OFF)   profile: $profile   TPM-bound: $([ -z "$unbound" ] && echo all || echo "missing$unbound")"
-            echo "Console login is disabled. SSH: ssh root@''${ip:-<ip>}   (key-only)"
-            echo
-          } > /etc/issue.d/phylactery.issue
-        '';
+        path = [ pkgs.cryptsetup ];
+        script = "${consoleBanner}/bin/phylactery-console-banner ${deviceArgs}";
       };
     })
   ];
