@@ -23,7 +23,7 @@ from . import run as run_mod
 from .console import render
 from .probe import StickState, stick_document
 from .run import Runner
-from .system import primary_ip
+from .system import in_root, primary_ip
 
 log = logging.getLogger("phylactery.stick")
 
@@ -109,8 +109,10 @@ def unlock(state: StickState, passphrase: str, runner: Runner) -> None:
         state.sys_mount = sys_mount
         state.esp_mounted = mount_esp(state, runner, sys_mount)
         try:
-            state.cfg = config_mod.load(sys_mount / "etc/phylactery/probe.json")
-        except config_mod.ConfigError as e:
+            # in_root: /etc/phylactery/probe.json is an absolute link into the
+            # installed system's /nix/store, not the stick's.
+            state.cfg = config_mod.load(in_root(sys_mount, "etc/phylactery/probe.json"))
+        except (config_mod.ConfigError, OSError) as e:
             state.config_error = str(e)
             log.error("installed probe.json: %s", e)
     if state.cfg:

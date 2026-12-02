@@ -88,3 +88,36 @@ def test_mount_esp_without_an_esp_is_an_error(tmp_path):
     st = StickState(None, "opened_readonly", "luna", True, [], [])
     assert mount_esp(st, runner, tmp_path) is False
     assert st.extra_errors and st.extra_errors[0]["section"] == "unlock" and "ESP" in st.extra_errors[0]["message"]
+
+
+def _nixos_etc_link(root, name, content):
+    """/etc/<name> -> /etc/static/<name>, /etc/static -> /nix/store/x-etc/etc:
+    the absolute links NixOS's environment.etc writes."""
+    store = root / "nix/store/x-etc/etc" / name
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text(content)
+    (root / "etc").mkdir(exist_ok=True)
+    if not (root / "etc/static").is_symlink():
+        (root / "etc/static").symlink_to("/nix/store/x-etc/etc")
+    link = root / "etc" / name
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(f"/etc/static/{name}")
+
+
+def test_in_root_follows_absolute_links_inside_the_mounted_root(tmp_path):
+    # The stick read <sys>/etc/phylactery/probe.json, whose absolute link
+    # pointed into the stick's own /etc: "not found" on every unlock.
+    from phylactery_status.system import hostname, in_root
+    _nixos_etc_link(tmp_path, "phylactery/probe.json", '{"x": 1}')
+    _nixos_etc_link(tmp_path, "hostname", "luna\n")
+    assert in_root(tmp_path, "etc/phylactery/probe.json") == tmp_path / "nix/store/x-etc/etc/phylactery/probe.json"
+    assert hostname(tmp_path) == "luna"
+
+
+def test_in_root_reports_a_link_loop(tmp_path):
+    import pytest
+    from phylactery_status.system import in_root
+    (tmp_path / "a").symlink_to("/b")
+    (tmp_path / "b").symlink_to("/a")
+    with pytest.raises(OSError):
+        in_root(tmp_path, "a/x")

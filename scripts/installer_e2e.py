@@ -133,6 +133,7 @@ TWO_DISKS = HOST == "terra"
 LAB = os.environ.get("E2E_LAB", "1") == "1"
 HOST_ATTR = f"{HOST}-{ARCH}-lab" if LAB else f"{HOST}-{ARCH}"
 QMP_SOCK = STATE / "qmp.sock"
+CACHE_LOG = STATE / "cache-server.log"   # the cache server's request log and errors
 TPM_DIR = STATE / "tpm"
 SERIAL_LOG = STATE / "serial.log"
 SSH_KEY = STATE / "harness_ed25519"
@@ -278,10 +279,32 @@ class Qmp:
         return self._recv()
 
     def quit(self) -> None:
+        """Ask qemu to quit and close the channel. qemu closes the socket as it
+        exits, often before its reply: that closure is the result of our own
+        `quit` and is not reported. Anything else is."""
         try:
             self._cmd("quit")
-        except Exception:
-            pass
+        except (BrokenPipeError, ConnectionResetError):
+            pass    # qemu already gone, closed by this quit or an earlier one
+        except RuntimeError as e:
+            if str(e) != "QMP closed":
+                raise
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        try:
+            if REMOTE:
+                self.w.close()
+                self.proc.wait(timeout=10)
+            else:
+                self.r.close()
+                self.s.close()
+        except (BrokenPipeError, ConnectionResetError):
+            pass    # the flush on close meets the socket qemu closed on our quit
+        except subprocess.TimeoutExpired:
+            log("QMP relay over ssh did not exit 10 s after quit; killing it")
+            self.proc.kill()
 
 
 # --------------------------------------------------------------------------- #
@@ -504,7 +527,7 @@ def serve_local_cache():
              f"socketserver.ThreadingTCPServer(('0.0.0.0',{CACHE_PORT}),"
              "http.server.SimpleHTTPRequestHandler).serve_forever()",
              str(CACHE_DIR)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=open(CACHE_LOG, "w"))
     cfg = f"{FLAKE}#nixosConfigurations.{HOST_ATTR}.config.system.build"
     # Bake the harness's deterministic disk ids (qemu serial=disk1/disk2 ->
     # /dev/disk/by-id/virtio-diskN) before evaluating — the guest consumes
@@ -545,7 +568,7 @@ def serve_local_cache():
          f"socketserver.ThreadingTCPServer(('0.0.0.0',{CACHE_PORT}),"
          "http.server.SimpleHTTPRequestHandler).serve_forever()",
          str(CACHE_DIR)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stdout=subprocess.DEVNULL, stderr=open(CACHE_LOG, "w"))
 
 
 def setup_state() -> None:
@@ -887,6 +910,29 @@ def capture_diag(tag: str) -> None:
         f"journal-{tag}.txt ({len(journal)}B), serial-{tag}.log")
 
 
+def stop_proc(p: subprocess.Popen, name: str, logfile: Path | None = None,
+              zero_exit_expected: bool = False) -> None:
+    """Stop a helper the harness started. One that already exited is reported
+    with its code and log tail; the SIGTERM sent here is ours and is not.
+    zero_exit_expected: exit 0 before the stop is ours too (swtpm: qemu shuts
+    it down over the control socket when our QMP quit ends qemu)."""
+    rc = p.poll()
+    if rc == 0 and zero_exit_expected:
+        return
+    if rc is not None:
+        tail = ""
+        if logfile and logfile.exists():
+            tail = "; log tail: " + logfile.read_text(errors="replace").strip()[-500:]
+        log(f"{name} had exited on its own with code {rc}{tail}")
+        return
+    p.terminate()
+    try:
+        p.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        log(f"{name} did not stop 10 s after SIGTERM; killing it")
+        p.kill()
+
+
 def main() -> int:
     iso = build_iso()
     setup_state()
@@ -1072,16 +1118,21 @@ def main() -> int:
         return 0
     finally:
         child.logfile.close()
-        qmp.quit()
+        try:
+            qmp.quit()
+        except Exception as e:
+            log(f"cleanup: QMP quit failed: {e!r}")
         try:
             child.terminate(force=True)
-        except Exception:
-            pass
-        tpm.terminate()
+        except Exception as e:
+            log(f"cleanup: terminating the qemu console child failed: {e!r}")
+        stop_proc(tpm, "swtpm", zero_exit_expected=True)
         if REMOTE:
-            subprocess.run(vm_ssh("cleanup"), check=False)
+            c = subprocess.run(vm_ssh("cleanup"), check=False, capture_output=True, text=True)
+            if c.returncode != 0:
+                log(f"cleanup on the VM host exited {c.returncode}: {c.stderr.strip()[-500:]}")
         if cache:
-            cache.terminate()
+            stop_proc(cache, "cache server", CACHE_LOG)
         log(f"serial log: {SERIAL_LOG}")
 
 

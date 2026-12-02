@@ -1,11 +1,12 @@
 """The `host`, `system` and `replication` (sender) sections."""
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from .config import ProbeConfig
 from .document import to_iso
@@ -14,6 +15,36 @@ from .systemd import LiveJournal, OfflineJournal
 from .zfs import age_of, read_received
 
 log = logging.getLogger("phylactery.status.system")
+
+
+def in_root(root: Path, path: str, max_links: int = 40) -> Path:
+    """`path` as the system mounted at `root` sees it: every symlink on the way,
+    absolute ones included, resolves inside `root`. NixOS's /etc files are
+    absolute links (/etc/x -> /etc/static/x -> /nix/store/...), which from the
+    stick would otherwise point into the stick's own root."""
+    todo = [p for p in PurePosixPath(path).parts if p != "/"]
+    done: list[str] = []
+    links = 0
+    while todo:
+        part = todo.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if done:
+                done.pop()
+            continue
+        here = root.joinpath(*done, part)
+        if here.is_symlink():
+            links += 1
+            if links > max_links:
+                raise OSError(errno.ELOOP, f"more than {max_links} symlinks resolving {path} under {root}", str(here))
+            target = os.readlink(here)
+            if target.startswith("/"):
+                done = []
+            todo = [p for p in PurePosixPath(target).parts if p != "/"] + todo
+        else:
+            done.append(part)
+    return root.joinpath(*done)
 
 
 def used_pct(path: Path) -> int | None:
@@ -37,13 +68,16 @@ def uptime_s(root: Path = Path("/")) -> int | None:
 
 
 def hostname(root: Path = Path("/")) -> str | None:
-    for p in (root / "proc/sys/kernel/hostname", root / "etc/hostname"):
+    for rel in ("proc/sys/kernel/hostname", "etc/hostname"):
         try:
+            p = in_root(root, rel)
             name = p.read_text().strip()
             if name:
                 return name
-        except OSError:
-            continue
+        except FileNotFoundError:
+            continue    # absent: the next source, or no name
+        except OSError as e:
+            log.warning("hostname not read from %s under %s: %s", rel, root, e)
     return None
 
 

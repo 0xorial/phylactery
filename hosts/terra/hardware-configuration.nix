@@ -16,7 +16,9 @@ in
 {
   imports = [ (modulesPath + "/installer/scan/not-detected.nix") ];
 
-  boot.initrd.availableKernelModules = [ "xhci_pci" "nvme" "usb_storage" "sd_mod" ];
+  # virtio_pci/virtio_blk: the installer e2e boots terra in qemu on virtio disks
+  # (as luna's list has them); on the P51 they find no device and stay unloaded.
+  boot.initrd.availableKernelModules = [ "xhci_pci" "nvme" "usb_storage" "sd_mod" "virtio_pci" "virtio_blk" ];
   boot.initrd.kernelModules = [ ];
   boot.kernelModules = lib.optional isX86 "kvm-intel";
   boot.extraModulePackages = [ ];
