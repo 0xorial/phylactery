@@ -69,6 +69,10 @@ from pathlib import Path
 import pexpect
 
 REPO = Path(os.environ.get("E2E_REPO", os.getcwd()))
+# A path flake, not `.`: a git flake leaves out the gitignored install-time
+# files (keys/admin.pub, hosts/*/disks.json) that ci-prep.sh and the prefetch
+# write, and the host config then fails its "root has no SSH key" assertion.
+FLAKE = f"path:{REPO}"
 # Keep state OUTSIDE the repo: a `path:` flake input copies the whole tree, and
 # the live qmp.sock (a socket) makes `nix build` reject the source.
 STATE = Path(os.environ.get("E2E_STATE", f"{REPO}-e2e-state"))
@@ -427,7 +431,7 @@ def build_iso() -> Path:
         return iso
     log("building installer ISO")
     out = subprocess.run(
-        [*NIX, "build", f".#packages.{ARCH}.installerIso",
+        [*NIX, "build", f"{FLAKE}#packages.{ARCH}.installerIso",
          "--no-link", "--print-out-paths", "--no-write-lock-file"],
         cwd=REPO, capture_output=True, text=True, check=True,
     ).stdout.strip().splitlines()[-1]
@@ -501,7 +505,7 @@ def serve_local_cache():
              "http.server.SimpleHTTPRequestHandler).serve_forever()",
              str(CACHE_DIR)],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    cfg = f".#nixosConfigurations.{HOST_ATTR}.config.system.build"
+    cfg = f"{FLAKE}#nixosConfigurations.{HOST_ATTR}.config.system.build"
     # Bake the harness's deterministic disk ids (qemu serial=disk1/disk2 ->
     # /dev/disk/by-id/virtio-diskN) before evaluating — the guest consumes
     # these closures without re-evaluating, so the disk identity is fixed HERE.
@@ -585,7 +589,7 @@ def start_swtpm() -> subprocess.Popen:
 
 def disko_cryptsetup_path() -> str | None:
     """The exact cryptsetup the diskoScript calls (it pins its own PATH)."""
-    cfg = f".#nixosConfigurations.{HOST_ATTR}.config.system.build.diskoScript"
+    cfg = f"{FLAKE}#nixosConfigurations.{HOST_ATTR}.config.system.build.diskoScript"
     ds = subprocess.run(
         [*NIX, "build", cfg, "--no-link", "--print-out-paths", "--no-write-lock-file"],
         cwd=REPO, capture_output=True, text=True, check=True,

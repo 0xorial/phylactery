@@ -51,10 +51,13 @@ fi
 echo "==> [prefetch] flake inputs"
 nix flake archive --no-write-lock-file >/dev/null
 
-cfg=".#nixosConfigurations.$host_attr.config.system.build"
+# A path flake, not `.`: a git flake leaves out the gitignored files written
+# above (hosts/*/disks.json) and by ci-prep.sh (keys/admin.pub).
+flake="path:$repo"
+cfg="$flake#nixosConfigurations.$host_attr.config.system.build"
 echo "==> [prefetch] installer ISO + $host_attr closures (toplevel, diskoScript)"
 outs=$(nix build --no-link --no-write-lock-file --print-out-paths \
-  ".#packages.$arch.installerIso" "$cfg.toplevel" "$cfg.diskoScript")
+  "$flake#packages.$arch.installerIso" "$cfg.toplevel" "$cfg.diskoScript")
 iso_dir=$(echo "$outs" | sed -n 1p)
 toplevel=$(echo "$outs" | sed -n 2p)
 disko_script=$(echo "$outs" | sed -n 3p)
