@@ -123,7 +123,7 @@ in
 
   # Extra packages for terra
   environment.systemPackages = with pkgs; [
-    neofetch
+    fastfetch
   ];
 
   users.users.root.openssh.authorizedKeys.keyFiles = config.phylactery.adminKeyFiles;

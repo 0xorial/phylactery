@@ -35,7 +35,6 @@ in
       imports = [ baseNode ];
 
       # Mirror terra/luna's boot stack: systemd in initrd with TPM2 support.
-      boot.initrd.systemd = { enable = true; };
       boot.initrd.systemd.tpm2.enable = true;
       security.tpm2.enable = true;
 
@@ -648,7 +647,6 @@ in
         tpm.enable = true;
       };
       boot.loader.systemd-boot.enable = true;
-      boot.initrd.systemd.enable = true;
       boot.initrd.availableKernelModules = [ "tpm_tis" "tpm_crb" ];
       environment.systemPackages = [ pkgs.cryptsetup ];
 
@@ -702,10 +700,14 @@ in
 
       def boot_into(spec):
           # Select a specialisation's boot entry as the default (EFI var +
-          # loader.conf, since the test varstore may be volatile).
-          entry = machine.succeed(
-              f"ls /boot/loader/entries/ | grep -- '-specialisation-{spec}.conf$' | sort | tail -1"
-          ).strip()
+          # loader.conf, since the test varstore may be volatile). Since NixOS
+          # 26.11 systemd-boot names entries nixos-<content hash>.conf, so the
+          # specialisation is found by the entry's title line, not its filename.
+          matches = machine.succeed(
+              f"grep -lx 'title NixOS ({spec})' /boot/loader/entries/*.conf || true"
+          ).split()
+          assert len(matches) == 1, f"boot entries titled 'NixOS ({spec})': {matches}"
+          entry = matches[0].rsplit("/", 1)[1]
           machine.succeed(f"bootctl set-default {entry}")
           machine.succeed(
               "sed -i '/^default /d' /boot/loader/loader.conf && "

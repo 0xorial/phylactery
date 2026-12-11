@@ -211,7 +211,6 @@ let
         # Where a disk is plugged in while the machine starts.
         qemu.options = [ "-device virtio-scsi-pci,id=hotplug" ];
       };
-      boot.initrd.systemd.enable = true;
       boot.supportedFilesystems = [ "zfs" ];
       networking.hostId = "deadbeef";
       system.extraDependencies = [ targetClosure evilClosure fixtures lzbt ];

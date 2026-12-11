@@ -692,7 +692,6 @@ in
 
       # Steady state (the default boot entry): a CLEAN crypttab. NO key file here - a
       # key file in the crypttab breaks systemd-cryptsetup's TPM2 unseal.
-      boot.initrd.systemd.enable = true;
       boot.initrd.systemd.tpm2.enable = true;
       boot.initrd = {
         # vfat + nls: the ESP, for the volume list and the first-boot key.

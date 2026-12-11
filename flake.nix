@@ -2,7 +2,7 @@
   description = "Phylactery — encrypted-by-default NixOS hosts (terra + luna) with ZFS replication";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
     
     disko = {
       url = "github:nix-community/disko";
@@ -396,7 +396,6 @@
             tpm-unlock.order = lib.mkVMOverride [ ];
             boot.lanzaboote.enable = lib.mkVMOverride false;
             boot.loader.systemd-boot.enable = lib.mkVMOverride true;
-            boot.initrd.systemd.enable = lib.mkVMOverride false;
             environment.systemPackages = [ pkgs.jq ];
             
             virtualisation = {
@@ -415,7 +414,6 @@
             tpm-unlock.order = lib.mkVMOverride [ ];
             boot.lanzaboote.enable = lib.mkVMOverride false;
             boot.loader.systemd-boot.enable = lib.mkVMOverride true;
-            boot.initrd.systemd.enable = lib.mkVMOverride false;
             environment.systemPackages = [ pkgs.jq ];
             
             virtualisation = {

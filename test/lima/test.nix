@@ -51,7 +51,6 @@ pkgs.testers.runNixOSTest {
     tpm-unlock.devices = lib.mkVMOverride { };
     boot.lanzaboote.enable = lib.mkVMOverride false;
     boot.loader.systemd-boot.enable = lib.mkVMOverride true;
-    boot.initrd.systemd.enable = lib.mkVMOverride false;
     
     virtualisation.memorySize = 2048;
     virtualisation.qemu.options = [ "-serial" "stdio" ];

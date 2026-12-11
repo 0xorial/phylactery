@@ -38,7 +38,7 @@ entry() {
     $((now + n)) $((1000000 + n)) 0123456789abcdef0123456789abcdef fedcba9876543210fedcba9876543210 "$3"
   case "$1" in
     kernel) printf '_TRANSPORT=kernel\n' ;;
-    systemd) printf '_TRANSPORT=journal\n_PID=1\n_UID=0\n_SYSTEMD_UNIT=init.scope\nUNIT=%s\n' "$2" ;;
+    systemd) printf '_TRANSPORT=journal\n_PID=1\n_UID=0\n_SYSTEMD_CGROUP=/init.scope\n_SYSTEMD_UNIT=init.scope\nUNIT=%s\n' "$2" ;;
     unit) printf '_TRANSPORT=stdout\n_PID=300\n_UID=0\n_SYSTEMD_UNIT=%s\n' "$2" ;;
   esac
   printf 'MESSAGE=%s\n\n' "$4"
