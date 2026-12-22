@@ -25,8 +25,8 @@
 
 | When | Action |
 |------|--------|
-| Install time | Secure Boot in setup mode. Pick host and disks. Save the recovery passphrase. |
-| After install | Reboot when prompted. |
+| Install time | Secure Boot in setup mode. Pick host and disks. Save the recovery passphrase: it is shown once and stored nowhere. |
+| After install | Type the last 4 characters of the recovery passphrase; the installer then reboots. |
 | Boot 1 → 2 | Reboot once. |
 | Boot 2 → 3 | Reboot once after `tpm-unlock-status` passes. |
 | Boot menu before TPM bind | Choose the `-firstboot` entry. |

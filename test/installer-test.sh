@@ -5,7 +5,8 @@
 # and not noticed, because isLuks exits 1 for a read error too; a second run replacing
 # the key of the first; a staged key that opens nothing; an install that stops after the
 # disks are erased and does not say that the machine has no usable system, or says so
-# when nothing was erased.
+# when nothing was erased; a reboot before the recovery passphrase was read, because an
+# Enter typed during the install answered the question at its end.
 # Writes to /tmp/config, /tmp/nixos-flake: run it in the nix sandbox (the flake check
 # installer-functions).
 # Usage: installer-test.sh /path/to/bootstrap/installer.sh
@@ -118,6 +119,63 @@ pkill -P "$holder"; wait "$holder" || true   # the sleep of this test
 says "Another installer run is at work on this machine" "second run"
 says_not "The install stopped before its end" "second run"
 cmp -s "$work/first" "$PASS_FILE" || fail "second run: replaced the key of the first"
+
+# --- the end of the install, on a terminal as on the stick
+stub umount <<<'echo "umount $*" >> "$CALLS"'
+stub zpool <<<'echo "zpool $*" >> "$CALLS"'
+stub reboot <<<'echo reboot >> "$CALLS"'
+cat > "$work/finish" <<'S'
+source "$INSTALLER"
+RECOVERY_PASSPHRASE=0123456789 VOLUMES=(sys data1)
+echo installing
+for _ in $(seq 100); do [ ! -e "$TYPED" ] || break; sleep 0.1; done
+finish_install
+S
+mkfifo "$work/keys"
+question="Type its last 4 characters to reboot"
+# seen TEXT [TIMES]: wait until the terminal shows it on that many lines
+seen() {
+  local _
+  for _ in $(seq 100); do
+    [ "$(grep -cF -- "$1" "$work/out")" -lt "${2:-1}" ] || return 0
+    sleep 0.1
+  done
+  fail "end of the install: not shown ${2:-1} times within 10 s: $1 (commands run: $(tr '\n' ';' < "$CALLS"))"
+}
+# finish_start KEYS: begin with KEYS already in the terminal's buffer, stop at the question
+finish_start() {
+  rm -f "$work/typed"; : > "$CALLS"; : > "$work/out"
+  INSTALLER="$1" TYPED="$work/typed" script -qec "$BASH $work/finish" /dev/null < "$work/keys" > "$work/out" 2>&1 & term=$!
+  exec 8> "$work/keys"
+  seen installing
+  printf '%b' "$2" >&8
+  [ -z "$2" ] || seen ab   # the terminal's echo: they are in its buffer
+  touch "$work/typed"
+  seen "$question"
+}
+# finish_end: the terminal closes; its exit code in rc
+finish_end() { rc=0; wait "$term" || rc=$?; exec 8>&-; }
+
+finish_start "$1" '\nab'
+says "0123456789" "Enter typed during the install"
+says "for d in /dev/disk/by-partlabel/{sys,data1}; do" "Enter typed during the install"
+[ ! -s "$CALLS" ] || fail "Enter typed during the install: went on without an answer: $(tr '\n' ';' < "$CALLS")"
+printf '6789\n' >&8
+finish_end
+says_not "These are not" "Enter typed during the install"
+[ "$rc:$(tr '\n' ';' < "$CALLS")" = "0:umount -R /mnt;zpool export -a;reboot;" ] || fail "right answer: exit $rc, $(tr '\n' ';' < "$CALLS")"
+
+finish_start "$1" ""
+printf '\n' >&8; seen "$question" 2
+printf '0123\n' >&8; seen "$question" 3
+says "$question: 0123" "wrong answers: typed without an echo"
+[ "$(grep -c "These are not the last 4 characters of 0123456789" "$work/out")" = 2 ] || fail "wrong answers: not said twice"
+[ ! -s "$CALLS" ] || fail "wrong answers: went on: $(tr '\n' ';' < "$CALLS")"
+printf '\004' >&8   # Ctrl-D
+finish_end
+[ "$rc" = 1 ] || fail "input ended: exit $rc"
+says "Not rebooting" "input ended"
+[ ! -s "$CALLS" ] || fail "input ended: went on: $(tr '\n' ';' < "$CALLS")"
 
 [ "$fails" = 0 ] || { echo "$fails checks failed"; exit 1; }
 echo "PASS: installer functions"

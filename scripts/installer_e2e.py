@@ -778,19 +778,23 @@ def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
     child.sendline("yes")
 
     log("installer running disko + nixos-install (this pulls from caches)...")
+    child.expect(r"Installing NixOS", timeout=int(os.environ.get("E2E_DISKO_TIMEOUT", "900")))
     if cs_bin:
         # disko is done once the installer announces the install step; drop the
         # cryptsetup shim NOW, before the closure copy reads that store path.
-        child.expect(r"Installing NixOS", timeout=int(os.environ.get("E2E_DISKO_TIMEOUT", "900")))
         log("disko done -> removing fast-KDF shim before the closure copy")
         remove_fast_kdf(cs_bin)
+    # An operator who looks whether the long part is alive. It must not answer the
+    # question at the end: the installer would export the pools and reboot under main()'s
+    # inspection of /mnt.
+    child.sendline("")
     # copying the ~2.5 GB system closure into /mnt; generous ceiling.
     child.expect(r"RECOVERY PASSPHRASE", timeout=int(os.environ.get("E2E_INSTALL_TIMEOUT", "3600")))
     # The serial console emits CR-CR-LF, so allow >1 CR around the value line.
     child.expect(r"\r*\n\s+(\S+)\r*\n", timeout=30)
     passphrase = child.match.group(1).strip()
     log(f"captured recovery passphrase: {passphrase}")
-    child.expect(r"Press Enter to reboot", timeout=120)
+    child.expect(r"Type its last 4 characters to reboot: ", timeout=120)
     return passphrase
 
 
@@ -1072,12 +1076,12 @@ def main() -> int:
             log("E2E_STOP_AFTER=install -> stopping before reboot")
             return 0
 
-        # Let the installer drive its own reboot: press Enter so it runs
+        # Let the installer drive its own reboot: answer its question so it runs
         # finalize_disk (sync + umount + zpool export) and `reboot`. The CD stays
         # inserted so the ISO's shutdown binaries are reachable; BootNext steers
         # the firmware to the disk anyway. This exercises the real export path.
-        log("pressing Enter -> installer exports the pool and reboots into the disk")
-        child.sendline("")
+        log("typing the passphrase's last 4 characters -> installer exports the pool and reboots into the disk")
+        child.sendline(passphrase[-4:])
 
         # ---- Phase 2: first disk boot, unattended unlock via the ESP key ---- #
         log("waiting for unattended first boot (must NOT prompt for a passphrase)")

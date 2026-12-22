@@ -46,7 +46,8 @@ RECORD_FILE=/mnt/etc/phylactery/recovery-passphrase-never-on-esp   # modules/tpm
 # One install at a time: PASS_FILE, /mnt and the flake copy in /tmp have fixed paths, and
 # the console runs on three terminals beside SSH.
 INSTALL_LOCK="${INSTALL_LOCK:-/run/lock/phylactery-installer.lock}"
-LUKS_PARTS=()   # the volumes of this install, filled by add_recovery_slot
+VOLUMES=()      # the volumes of this install by partition label, set by do_install
+LUKS_PARTS=()   # the same as the devices found, filled by add_recovery_slot
 
 # Colors
 RED='\033[0;31m'
@@ -402,10 +403,9 @@ do_install() {
   lock_install
 
   # The LUKS volumes of the layout, hosts/<host>/disko.nix.
-  local volumes
   case "$host" in
-    luna) volumes=2 ;;                                      # sys, store
-    terra) volumes=2; [ -z "$disk2" ] || volumes=3 ;;       # sys, data1; data2 on the second disk
+    luna) VOLUMES=(sys store) ;;
+    terra) VOLUMES=(sys data1); [ -z "$disk2" ] || VOLUMES+=(data2) ;;
     *) echo_err "No number of volumes known for host $host"; return 1 ;;
   esac
   INSTALL_DISKS="$disk1${disk2:+ and $disk2}"
@@ -550,7 +550,7 @@ download-buffer-size = 67108864"
       echo_warn "FATAL: pre-evaluated disko script does not target the chosen disk ($disk1)"; exit 1; }
     trap install_not_finished EXIT
     bash "$DISKO_SCRIPT"
-    add_recovery_slot "$volumes" "$disk1" "$disk2"
+    add_recovery_slot "${#VOLUMES[@]}" "$disk1" "$disk2"
     echo_info "Installing NixOS (pre-built system: $SYSTEM_TOPLEVEL)..."
     nixos-install --system "$SYSTEM_TOPLEVEL" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
   else
@@ -559,7 +559,7 @@ download-buffer-size = 67108864"
     DISKO_SCRIPT=$(nix build "$FLAKE_DIR#nixosConfigurations.$HOST_ATTR.config.system.build.diskoScript" --no-link --print-out-paths "${NIX_OPTS[@]}")
     trap install_not_finished EXIT
     bash "$DISKO_SCRIPT"
-    add_recovery_slot "$volumes" "$disk1" "$disk2"
+    add_recovery_slot "${#VOLUMES[@]}" "$disk1" "$disk2"
 
     # Install NixOS (NIX_CONFIG ensures daemon uses local cache)
     echo_info "Installing NixOS..."
@@ -604,6 +604,19 @@ download-buffer-size = 67108864"
     echo_warn "First boot may prompt once for the recovery passphrase below; TPM enrollment still proceeds."
   fi
 
+  finish_install
+}
+
+# The end of an install: show the recovery passphrase, reboot when the operator has it.
+# Nothing stores it, and from the second start on no slot can be added without it
+# (docs/key-slots.md). So the answer asked for is one that takes reading it, and what was
+# typed during the install is thrown away: an Enter waiting in the terminal used to
+# answer "Press Enter to reboot" before the passphrase could be read.
+finish_install() {
+  local answer
+  # -N takes whole lines and one without its Enter. It ends with an error when 0.1 s have
+  # passed: nothing more is waiting.
+  while read -rs -N 4096 -t 0.1 answer; do :; done
   echo ""
   echo_info "Installation complete!"
   echo ""
@@ -611,6 +624,13 @@ download-buffer-size = 67108864"
   echo "  RECOVERY PASSPHRASE (write it down, store it safely):"
   echo "      $RECOVERY_PASSPHRASE"
   echo "  This is the only way back in if the TPM or board is replaced."
+  echo ""
+  echo "  Not saved? Run 'installer' again. Or, as root on the installed system before its"
+  echo "  second start, replace it:"
+  echo "    for d in /dev/disk/by-partlabel/{$(IFS=,; echo "${VOLUMES[*]}")}; do"
+  echo "      cryptsetup luksAddKey --key-file /boot/LUKSKEY.BIN \$d &&   # asks for the new one"
+  echo "      cryptsetup luksKillSlot --key-file /boot/LUKSKEY.BIN \$d 1  # removes the one above"
+  echo "    done"
   echo "=============================================================="
   trap - EXIT
   echo ""
@@ -634,7 +654,15 @@ download-buffer-size = 67108864"
   if command -v efibootmgr &>/dev/null; then
     set_next_boot_to_esp || echo_warn "Could not set next boot to disk; pick it from the firmware menu."
   fi
-  read -p "Press Enter to reboot..."
+  while :; do
+    if ! read -r -p "Recovery passphrase saved? Type its last 4 characters to reboot: " answer; then
+      echo ""
+      echo_err "No answer, the input ended. Not rebooting. With the passphrase saved: umount -R /mnt; zpool export -a && reboot"
+      return 1
+    fi
+    [ "$answer" != "${RECOVERY_PASSPHRASE: -4}" ] || break
+    echo_warn "These are not the last 4 characters of $RECOVERY_PASSPHRASE"
+  done
   if ! finalize_disk; then
     echo_err "Not rebooting: the first boot would refuse the pool. Fix the error above, then: zpool export -a && reboot"
     exit 1
@@ -647,7 +675,7 @@ download-buffer-size = 67108864"
 # it, the installed system boots with a DIFFERENT hostId and ZFS refuses to
 # import ("pool was previously in use from another system") without -f, dropping
 # straight to emergency mode. Exporting clears that owner lock. Done right before
-# reboot (after the prompt) so /mnt stays available until the very end. A failed
+# reboot (after the question) so /mnt stays available until the very end. A failed
 # unmount is printed and the export still tried (it can succeed regardless); a
 # failed export returns 1 so the caller stops before the reboot.
 finalize_disk() {
