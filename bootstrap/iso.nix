@@ -22,6 +22,7 @@ let
     #!${pkgs.bashInteractive}/bin/bash
     export PATH=/run/current-system/sw/bin:$PATH
     phylactery --stick || echo "The console exited with $?; its log: journalctl -t phylactery. Root shell below; type phylactery --stick to return."
+    echo "After zpool import here, before the reboot: zpool export -a. The installed system refuses a pool that was not exported."
     exec ${pkgs.bashInteractive}/bin/bash -l
   '';
   installerConsole = login: restart: {

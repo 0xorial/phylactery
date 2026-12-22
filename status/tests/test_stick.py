@@ -10,6 +10,7 @@ from pathlib import Path
 
 from phylactery_status.run import fake_runner
 from phylactery_status.probe import StickState
+from phylactery_status import stick
 from phylactery_status.stick import LABEL_RE, mount_esp, scan
 
 SAMPLES = Path(__file__).resolve().parent / "samples"
@@ -102,6 +103,14 @@ def _nixos_etc_link(root, name, content):
     link = root / "etc" / name
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(f"/etc/static/{name}")
+
+
+def test_shell_says_to_export_the_pools(monkeypatch, capsys):
+    """A pool imported in that shell and not exported stops every later start of the
+    installed system, and nothing there says why."""
+    monkeypatch.setattr(stick.subprocess, "call", lambda argv: 0)
+    stick.op_shell()
+    assert "zpool export -a" in capsys.readouterr().out
 
 
 def test_in_root_follows_absolute_links_inside_the_mounted_root(tmp_path):

@@ -199,6 +199,7 @@ def op_install(state: StickState) -> None:
 
 def op_shell() -> None:
     print("Root shell. `exit` returns to the console.")
+    print("After `zpool import` here, before the reboot: zpool export -a. The installed system refuses a pool that was not exported.")
     rc = subprocess.call(["bash", "-l"])
     if rc != 0:
         log.info("shell exited with %d", rc)

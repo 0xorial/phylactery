@@ -113,7 +113,43 @@ does not mount or a root pool that is not found. The machine powers off after a 
 
 - After an update: an older entry of the boot menu.
 - Else the installer stick, with the recovery passphrase (Secure Boot off for it, see
-  above): `fsck`, `zpool import`, or the restore from luna.
+  above): repair as below, or the restore from luna.
+
+**A repair on the stick.** `Unlock` opens the volumes and pools read-only: enough to read
+and to copy, not to repair. In `Shell`, when `Unlock` ran before, first take back what it
+opened:
+
+```bash
+umount -R /mnt/phylactery/sys
+zpool export -a
+ls /dev/mapper                                   # the volumes that are open
+cryptsetup close <name>                          # each of them
+```
+
+Then open what the repair needs, writable. When the root is on two disks, both of its
+volumes (`sys1` as `sys1-crypt`, `sys2` as `sys2-crypt`):
+
+```bash
+cryptsetup open /dev/disk/by-partlabel/sys sys-crypt     # asks for the recovery passphrase
+```
+
+An ext4 root:
+
+```bash
+fsck -f /dev/mapper/sys-crypt
+```
+
+A ZFS root (the pool `sys`), or another pool that does not import:
+
+```bash
+zpool import -f -N -d /dev/mapper sys
+zpool status -v sys                              # what is wrong; then the repair
+zpool export -a                                  # always, before the reboot
+```
+
+A pool that was imported here and not exported is refused at every start of the installed
+system, by every boot entry: `cannot import 'sys': pool was previously in use from another
+system`. The way out is the stick again: the import above, then the export.
 
 ### tpm-enroll
 
