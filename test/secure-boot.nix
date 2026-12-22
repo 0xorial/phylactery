@@ -489,29 +489,43 @@ in
 
       # The initrd's tool on a TPM that is listed and does not work: files stand in for it.
       # The last subtest: a tool that reached the VM's own TPM would extend its PCR 15.
-      def start_with(pcr15, first_boot):
-          """phylactery-volume-check start; (exit code or 124 when it stays, output, state)."""
-          machine.succeed("rm -rf /run/fake /run/state && mkdir -p /run/fake/tpm0/pcr-sha256 /run/state")
+      def check_with(pcr15, first_boot, command="start", state=""):
+          """phylactery-volume-check COMMAND; (exit code or 124 when it stays, output, state)."""
+          machine.succeed(f"rm -rf /run/fake /run/state && mkdir -p /run/fake/tpm0/pcr-sha256 /run/state && echo state={state} > /run/state/volume-check")
           for n in (12, 13):
               machine.succeed(f"echo {'0' * 64} > /run/fake/tpm0/pcr-sha256/{n}")
           machine.succeed(pcr15.format("/run/fake/tpm0/pcr-sha256/15"))
           rc, out = machine.execute(
               "unshare -m sh -c 'mount --bind /run/fake /sys/class/tpm && mount --bind /run/state /run/phylactery"
-              f" && VOLUMES=x DEVICES=/dev/null ESP=/esp FIRST_BOOT={first_boot} STOP_SECONDS=600 timeout 20 phylactery-volume-check start' 2>&1")
+              f" && VOLUMES=x DEVICES=/dev/null ESP=/esp FIRST_BOOT={first_boot} STOP_SECONDS=600 timeout 5 phylactery-volume-check {command}' 2>&1")
           print(out)
-          return rc, out, machine.succeed("cat /run/state/volume-check 2>&1 || true")
+          return rc, out, machine.succeed("cat /run/state/volume-check")
 
-      with subtest("a TPM that does not work: the firstboot entry goes on to the passphrase, the default one stops"):
-          for what, pcr15, cause in (("not readable", "mkdir {}", "PCR 15 could not be read"),
-                                     ("not extendable", "echo " + "0" * 64 + " > {}", "systemd-pcrextend failed to extend PCR 15")):
-              rc, out, state = start_with(pcr15, 1)
-              t.assertEqual(rc, 0, what)
-              t.assertIn("state=tpm_unusable", state)
-              t.assertIn(cause, state)
-              rc, out, state = start_with(pcr15, 0)
-              t.assertEqual(rc, 124, what)
-              t.assertIn("THE BOOT STOPS HERE. " + cause, out)
-              t.assertIn("whose name ends in -firstboot", out)
+      zero = "echo " + "0" * 64 + " > {}"
+
+      with subtest("a TPM that does not work stops every profile, and the text names the ways in"):
+          for pcr15, cause in (("mkdir {}", "PCR 15 could not be read"),
+                               (zero, "systemd-pcrextend failed to extend PCR 15"),
+                               ("true", "The TPM has no SHA-256 PCRs")):
+              for first_boot in (0, 1):
+                  rc, out, state = check_with(pcr15, first_boot)
+                  t.assertEqual((rc, state), (124, "state=\n"), cause)
+                  t.assertIn("THE BOOT STOPS HERE. " + cause, out)
+                  t.assertIn("Switch the TPM off in the firmware setup", out)
+                  t.assertIn("the installer stick", out)
+
+      with subtest("at each volume of a boot that is not checked: PCR 15 at zero, or a TPM that was not there, stops it"):
+          sealed = "echo " + "1" * 64 + " > {}"
+          for state in ("first_boot_profile", "not_recorded", "esp_not_mounted", "list_not_used", "disk_missing"):
+              rc, out, _ = check_with(sealed, 0, "volume 1", state)
+              t.assertEqual(rc, 0, out)
+              for pcr15, cause in ((zero, "PCR 15 is zero"), ("mkdir {}", "PCR 15 could not be read")):
+                  rc, out, _ = check_with(pcr15, 0, "volume 1", state)
+                  t.assertEqual(rc, 124, out)
+                  t.assertIn("THE BOOT STOPS HERE. " + cause, out)
+          rc, out, _ = check_with(sealed, 0, "volume 1", "no_tpm")
+          t.assertEqual(rc, 124, out)
+          t.assertIn("THE BOOT STOPS HERE. A TPM appeared", out)
     '';
   };
 

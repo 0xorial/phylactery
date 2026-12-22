@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import time
+from pathlib import Path
 
 VOLUMES, ROOT, DATA, POOL = LAYOUT["volumes"], LAYOUT["root"], LAYOUT["data"], LAYOUT["pool"]
 ONLY = LAYOUT["only"]   # names of cases; None: all of this layout
@@ -422,6 +423,28 @@ def plug_in_late_disk():
     print(machine.send_monitor_command("device_add scsi-hd,bus=hotplug.0,drive=late,serial=late"))
 
 
+# The TPM does not take the seal of a boot that is not checked. A foreign root that starts
+# all the same finds PCR 15 as the enrollment left it for the first volume: zero.
+def no_seal(name, fault, expect):
+    swap(VOLUMES)
+    with_esp(f"printf {EVIL} > LUKSKEY.BIN && mkdir fault && {fault}")
+    choose_firstboot_entry()
+    attack(name, VOLUMES, expect)
+    with_esp("rm -r LUKSKEY.BIN fault")
+    swap_back(VOLUMES)
+
+
+@case("seal-fails", "foreign volumes, firstboot profile, PCR 15 cannot be extended", when=LUNA)
+def _():
+    no_seal("seal-fails", "touch fault/seal && echo SYSTEMD_FORCE_MEASURE=0 > fault/cryptsetup.env",
+            [rf"{STOP}. systemd-pcrextend failed to extend PCR 15", r"Switch the TPM off in the firmware setup"])
+
+
+@case("tpm-away", "foreign volumes, firstboot profile, the TPM has no driver until the foreign root loads it", when=LUNA)
+def _():
+    no_seal("tpm-away", "touch fault/tpm-away", [rf"{STOP}. The firmware lists a TPM, and Linux has no working device for it", r"Switch the TPM off in the firmware setup"])
+
+
 @case("lvm-name", "a disk plugged in after the check of the root, with an LVM volume that takes the link /dev/mapper/sys-crypt", when=LUNA)
 def _():
     # LVM refuses to create a group of the name `mapper`, and takes one that is there: so
@@ -558,6 +581,27 @@ def _():
     off()
     start_attacker_os()
     label("gone-esp", "disk-disk1-ESP")
+
+
+@case("tpm-off", "the TPM switched off in the firmware setup, the way in when it is dead: the recovery passphrase starts both entries", attack=False, when=LUNA)
+def _():
+    command = machine.start_command
+    script, device = command._cmd, "-device tpm-tis,tpmdev=tpm_dev_0"
+    text = Path(script).read_text()
+    assert text.count(device) == 1, f"{script} has {device} {text.count(device)} times"
+    without = machine.state_dir / "run-without-tpm"
+    without.write_text(text.replace(device, ""))
+    without.chmod(0o755)
+    for entry in ("default", "firstboot"):
+        if entry == "firstboot":
+            choose_firstboot_entry()
+        command._cmd = str(without)
+        try:
+            starts_with_passphrase("no_tpm")
+        finally:
+            command._cmd = script
+        off()
+        start_attacker_os()
 
 
 @case("not-every-name", "tpm-enroll with some of the volumes, or in another order, changes nothing", attack=False, when=LUNA)

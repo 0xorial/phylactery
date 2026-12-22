@@ -93,8 +93,6 @@
       "disk_missing": { "glyph": "bad", "text": "not checked, no disk for a volume", "next": null },
       "first_boot_profile": { "glyph": "warn", "text": "not checked, first-boot profile", "next": null },
       "no_tpm": { "glyph": "bad", "text": "not checked, this machine shows no TPM", "next": null },
-      "no_sha256_pcrs": { "glyph": "bad", "text": "not checked, the TPM has no SHA-256 PCRs", "next": null },
-      "tpm_unusable": { "glyph": "bad", "text": "not checked, the TPM does not work", "next": null },
       "checking": { "glyph": "bad", "text": "not finished", "next": null },
       "enrolled_since": { "glyph": "warn", "text": "bound to the TPM since this boot started", "next": null },
       "no_record": { "glyph": "bad", "text": "no record for this boot", "next": null },

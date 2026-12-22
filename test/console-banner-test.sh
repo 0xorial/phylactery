@@ -213,8 +213,6 @@ esp_not_mounted||VOLUMES NOT CHECKED in this boot: the initrd did not mount the 
 disk_missing|data2-crypt, /dev/disk/by-partlabel/data2|VOLUMES NOT CHECKED in this boot: no disk for data2-crypt, /dev/disk/by-partlabel/data2.|put the disk back
 first_boot_profile||TPM BOUND, no first-boot key left; this boot used the first-boot profile|reboot (Ctrl+Alt+Del)
 no_tpm||VOLUMES NOT CHECKED in this boot: this machine shows no TPM.|look at the TPM
-no_sha256_pcrs||VOLUMES NOT CHECKED in this boot: the TPM has no SHA-256 PCRs.|look at the TPM
-tpm_unusable|PCR 15 could not be read.|VOLUMES NOT CHECKED in this boot: the TPM does not work: PCR 15 could not be read.|look at the TPM
 checking||VOLUMES NOT CHECKED in this boot: the check did not finish.|if nobody else changed a disk: tpm-enroll --force
 enrolled_since||TPM BOUND AGAIN: every volume is bound; this boot started before that.|reboot once
 nonsense||NOT READ: the volume check's record|journalctl

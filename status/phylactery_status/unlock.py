@@ -27,7 +27,7 @@ UNITS = ("secureboot-enroll", "tpm-auto-enroll")
 PASSPHRASE_RECORD = Path("etc/phylactery/recovery-passphrase-never-on-esp")   # modules/tpm-unlock.nix, recordFile
 VOLUME_CHECK = Path("run/phylactery/volume-check")   # written by modules/volume-check.nix
 VOLUME_CHECK_STATES = ("checked", "not_recorded", "esp_not_mounted", "list_not_used", "disk_missing", "first_boot_profile",
-                       "no_tpm", "no_sha256_pcrs", "tpm_unusable", "checking", "enrolled_since")
+                       "no_tpm", "checking", "enrolled_since")
 
 
 def read_efivar_byte(name: str, efivars: Path = EFIVARS) -> tuple[int | None, str | None]:

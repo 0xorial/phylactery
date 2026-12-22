@@ -35,7 +35,11 @@
 #   sealed   anything else: no list, a refused one, a disk that is not there, the
 #            firstboot profile. PCR 15 is extended before the first unlock, so no TPM
 #            slot bound to it opens, in the initrd or later; volumes open by key file or
-#            passphrase, and nothing compares them.
+#            passphrase, and nothing compares them. It goes on only with the sealed value
+#            read back from the TPM: else a foreign root would find PCR 15 at zero and get
+#            the key of every volume (shown in checks.volume-swap-luna, seal-fails and
+#            tpm-away). The one boot without the seal is that of a machine whose firmware
+#            lists no TPM; one that is listed and does not answer stops every profile.
 # A missing disk is looked for before the first unlock and not at its turn: sealed only
 # then, the volumes before it are open already, and a foreign one after it would be
 # mounted beside them unchecked (shown in checks.volume-swap-terra).
@@ -80,9 +84,9 @@ rec {
             say "Start the machine again and type the recovery passphrase, or use the boot entry"
             say "whose name ends in -firstboot. Then run: tpm-enroll --force (docs/key-slots.md)." ;;
           tpm)
-            say "Start the machine with the boot entry whose name ends in -firstboot: it goes on"
-            say "without the TPM and asks for the recovery passphrase. Or switch the TPM off in the"
-            say "firmware setup; then every entry asks for it (docs/key-slots.md)." ;;
+            say "Switch the TPM off in the firmware setup: every boot entry then asks for the recovery"
+            say "passphrase. Or start the installer stick, which opens the volumes with it."
+            say "docs/key-slots.md, \"When the boot stops because of the TPM\"." ;;
           measure)
             say "Start the machine with the boot entry whose name ends in -firstboot and the recovery"
             say "passphrase. The next boot of this entry stops again until this is mended." ;;
@@ -115,15 +119,6 @@ rec {
         while :; do sleep 60; done
       }
 
-      # without_tpm CAUSE: before the first unlock, there is a TPM and it does not work.
-      # The firstboot profile goes on: a dead TPM must not lock out the recovery passphrase.
-      # Nothing is sealed then, and no slot opens from a TPM that does not answer.
-      without_tpm() {
-        [ "$FIRST_BOOT" = 1 ] || stop_boot tpm "$1"
-        unchecked tpm_unusable "$1"
-        exit 0
-      }
-
       # hex_sha256 HEX: SHA-256 over the bytes that HEX names.
       hex_sha256() {
         local i out=""
@@ -137,11 +132,12 @@ rec {
       # extend WORD: extends PCR 15 with SHA-256(WORD) and checks that it moved as
       # asked; exit 1 with the cause in $why. SYSTEMD_FORCE_MEASURE: without it
       # systemd-pcrextend does nothing, with exit 0, when the boot stub did not say that
-      # it measures.
+      # it measures. --bank: without it, it extends every active bank, and none when the
+      # firmware runs one that systemd does not know (SM3).
       extend() {
         local before after word want
         before="$(read_pcr 15)" || { why="PCR 15 could not be read before it was extended."; return 1; }
-        SYSTEMD_FORCE_MEASURE=1 systemd-pcrextend --pcr=15 "$1" \
+        SYSTEMD_FORCE_MEASURE=1 systemd-pcrextend --bank=sha256 --pcr=15 "$1" \
           || { why="systemd-pcrextend failed to extend PCR 15."; return 1; }
         word="$(printf '%s' "$1" | sha256sum)"
         want="$(hex_sha256 "$before''${word%% *}")"
@@ -264,12 +260,12 @@ rec {
         start)
           list="$ESP/${listFile}"
           if [ ! -e "$pcrs/15" ]; then
-            # A TPM that shows up after this has a PCR 15 nobody extended: see `volume`.
-            : > "$run/no-pcr15"
-            if [ -e /dev/tpmrm0 ]; then unchecked no_sha256_pcrs ""
+            if [ -e /dev/tpmrm0 ]; then
+              stop_boot tpm "The TPM has no SHA-256 PCRs, and the key slots are bound to those." "Switch its SHA-256 PCR bank on in the firmware setup."
             elif [ -e /sys/firmware/acpi/tables/TPM2 ]; then
-              without_tpm "The firmware lists a TPM, and Linux has no working device for it."
-            else unchecked no_tpm ""; fi
+              stop_boot tpm "The firmware lists a TPM, and Linux has no working device for it."
+            fi
+            unchecked no_tpm ""
             exit 0
           fi
 
@@ -278,7 +274,7 @@ rec {
           # and the TPM's slots do not open with them.
           beside=""
           for n in 12 13; do
-            now="$(read_pcr "$n")" || without_tpm "PCR $n could not be read."
+            now="$(read_pcr "$n")" || stop_boot tpm "PCR $n could not be read."
             [ "$now" = "$zeros" ] || beside+="''${beside:+ and }$n"
           done
           if [ -n "$beside" ]; then
@@ -291,8 +287,8 @@ rec {
             stop_boot esp "Something was loaded beside the signed system: PCR $beside not zero." "''${lines[@]}"
           fi
 
-          now="$(read_pcr 15)" || without_tpm "PCR 15 could not be read."
-          missing=""
+          now="$(read_pcr 15)" || stop_boot tpm "PCR 15 could not be read."
+          missing="" reason=""
           # shellcheck disable=SC2086  # one word per volume
           set -- $DEVICES
           for name in $VOLUMES; do
@@ -301,15 +297,16 @@ rec {
           done
           [ -z "$missing" ] || say "NO DISK for: $missing"
           # shellcheck disable=SC2086
-          if [ "$FIRST_BOOT" = 1 ]; then unchecked first_boot_profile ""
-          elif [ -n "$missing" ]; then unchecked disk_missing "$missing"
-          elif [ ! -d "$ESP/EFI" ]; then unchecked esp_not_mounted ""
-          elif [ ! -e "$list" ]; then unchecked not_recorded ""
-          elif [ "$now" != "$zeros" ]; then unchecked list_not_used "PCR 15 was not zero before the first volume (kexec?)"
-          elif ! why="$(accept_list "$list" $VOLUMES)"; then unchecked list_not_used "$why"
+          if [ "$FIRST_BOOT" = 1 ]; then state=first_boot_profile
+          elif [ -n "$missing" ]; then state=disk_missing reason="$missing"
+          elif [ ! -d "$ESP/EFI" ]; then state=esp_not_mounted
+          elif [ ! -e "$list" ]; then state=not_recorded
+          elif [ "$now" != "$zeros" ]; then state=list_not_used reason="PCR 15 was not zero before the first volume (kexec?)"
+          elif ! reason="$(accept_list "$list" $VOLUMES)"; then state=list_not_used
           else set_state checking ""; exit 0
           fi
-          extend ${sealWord} || without_tpm "$why"
+          extend ${sealWord} || stop_boot tpm "$why"
+          unchecked "$state" "$reason"
           ;;
 
         volume)
@@ -323,12 +320,16 @@ rec {
           this="Volume $n of $#, $name,"
           state=""
           while IFS='=' read -r key value; do [ "$key" = state ] && state="$value"; done < "$state_file"
-          if [ -e "$run/no-pcr15" ] && [ -e "$pcrs/15" ]; then
-            stop_boot tpm "The TPM appeared after the first volume was opened."
-          fi
           case "$state" in
             checking) ;;
-            first_boot_profile|not_recorded|esp_not_mounted|list_not_used|disk_missing|no_tpm|no_sha256_pcrs|tpm_unusable)
+            first_boot_profile|not_recorded|esp_not_mounted|list_not_used|disk_missing|no_tpm)
+              # Behind the seal PCR 15 is never zero again, but by a reset of the TPM.
+              if [ "$state" = no_tpm ]; then
+                if [ -e "$pcrs/15" ] || [ -e /dev/tpmrm0 ]; then stop_boot tpm "A TPM appeared after this boot was found to have none."; fi
+              else
+                found="$(read_pcr 15)" || stop_boot tpm "PCR 15 could not be read at volume $n of $#, $name."
+                [ "$found" != "$zeros" ] || stop_boot tpm "PCR 15 is zero at volume $n of $#, $name, in a boot that is not checked."
+              fi
               if [ -e "/dev/disk/by-vdev/$name" ]; then say "volume $n of $#, $name: open, NOT CHECKED ($state)"
               else say "volume $n of $#, $name: not open"; fi
               exit 0 ;;

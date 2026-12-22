@@ -636,7 +636,9 @@ in
       #     partition of the right type that somebody adds to the root's disk.
       #   import_credentials: systemd would take units from credentials on the ESP, in the
       #     firmware's SMBIOS strings and from QEMU.
-      boot.kernelParams = [ "systemd.gpt_auto=no" "systemd.import_credentials=no" ];
+      #   sysrq: a keyboard could kill processes of the initrd, a check among them. The real
+      #     system keeps the 0 unless its boot.kernel.sysctl says otherwise.
+      boot.kernelParams = [ "systemd.gpt_auto=no" "systemd.import_credentials=no" "sysctl.kernel.sysrq=0" ];
       systemd.generators.systemd-gpt-auto-generator = "/dev/null";
 
       # Steady state (the default boot entry): a CLEAN crypttab. NO key file here - a
@@ -650,7 +652,7 @@ in
           inherit device;
           # tries=0: ask again after a wrong passphrase, without a limit. The default of 3
           # is spent by the TPM, one prompt and that same answer once more.
-          crypttabExtraOpts = lib.mkDefault [ "tpm2-device=auto" "tpm2-measure-pcr=yes" "tries=0" ];
+          crypttabExtraOpts = lib.mkDefault [ "tpm2-device=auto" "tpm2-measure-pcr=yes" "tpm2-measure-bank=sha256" "tries=0" ];
           allowDiscards = true;
         }) cfg.devices;
       };
@@ -756,7 +758,7 @@ in
             # With a timeout the unlock only wants the ESP's mount. Without one it requires
             # it, and with the ESP's disk dead this entry opens nothing and asks nothing.
             keyFileTimeout = 10;
-            crypttabExtraOpts = [ "tpm2-measure-pcr=yes" "tries=0" ];
+            crypttabExtraOpts = [ "tpm2-measure-pcr=yes" "tpm2-measure-bank=sha256" "tries=0" ];
           }) cfg.devices;
         };
       };

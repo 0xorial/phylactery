@@ -48,7 +48,7 @@
     },
     "enum_volume_check": {
       "description": "What the initrd's check of the volumes came to in this boot (modules/volume-check.nix writes it). checking: it started and did not reach the last volume. enrolled_since: tpm-enroll ran after it. no_record: the boot left none. not_read: the stick, whose own boot says nothing about the installed system.",
-      "enum": ["checked", "not_recorded", "esp_not_mounted", "list_not_used", "disk_missing", "first_boot_profile", "no_tpm", "no_sha256_pcrs", "tpm_unusable", "checking", "enrolled_since", "no_record", "not_read"]
+      "enum": ["checked", "not_recorded", "esp_not_mounted", "list_not_used", "disk_missing", "first_boot_profile", "no_tpm", "checking", "enrolled_since", "no_record", "not_read"]
     },
     "slot_numbers": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 31 } },
     "enum_unit_result": { "enum": ["success", "failed", "skipped", "not_run"] },

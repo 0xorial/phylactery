@@ -24,6 +24,16 @@ authenticated), and the TPM gave the keys of the others to what ran then.
 - A boot that is not checked (no list, a refused one, a disk that is not there, the
   firstboot profile) extends PCR 15 first: no slot opens from the TPM in it, it needs the
   recovery passphrase, and it compares nothing.
+- Such a boot goes on only when PCR 15 was read back with the extended value; else it
+  stops, in every profile. The one exception is a machine whose firmware lists no TPM.
+  Only the SHA-256 bank is extended, by name: asked for all active banks, systemd extends
+  none when the firmware runs one that it does not know.
+- **The way in with a dead TPM is no longer the `-firstboot` entry.** The first version let
+  that entry go on when the TPM did not take the extension, so that a dead TPM does not
+  lock out the recovery passphrase. A TPM can refuse the extension and still hand out
+  keys, and whoever holds the machine can bring that about: with volumes of their own
+  behind that entry they got the key of the real root volume. Now the owner switches the TPM off in
+  the firmware setup, and every entry asks for the passphrase, or takes the installer stick.
 - A missing disk is looked for before the first unlock. At its turn, with the volumes
   before it already opened from the TPM, a foreign one after it would be mounted beside
   them. The price: a machine with a dead disk does not start unattended.
@@ -39,7 +49,8 @@ authenticated), and the TPM gave the keys of the others to what ran then.
   - `systemd.import_credentials=no`: systemd takes units from credentials on the ESP and
     in the board's SMBIOS strings. The first are in PCR 12, the second in none of the PCRs
     of the policy;
-  - a boot with PCR 12 or 13 not zero stops before a passphrase prompt.
+  - a boot with PCR 12 or 13 not zero stops before a passphrase prompt;
+  - `sysctl.kernel.sysrq=0`: a keyboard could kill processes of the initrd.
 
 ## Rejected
 
@@ -74,6 +85,8 @@ authenticated), and the TPM gave the keys of the others to what ran then.
   `tpm-enroll` binds to the PCR 7 of the running boot, so it runs in that one.
 - After `tpm-enroll` the generations from before this change ask for the passphrase at the
   second volume.
+- A TPM that the firmware lists and Linux cannot use in the initrd (no driver, no SHA-256
+  PCRs) stops every entry, on a new install too: switch it off in the firmware setup.
 
 ## Not covered
 
@@ -81,6 +94,9 @@ authenticated), and the TPM gave the keys of the others to what ran then.
   put it there has the passphrase. The console and docs/key-slots.md say when to type it.
 - A system signed before this change checks nothing and starts from any volume as long as
   its signature is good (#17).
+- A TPM that the firmware hides and leaves usable: it holds no measurement of the boot then,
+  and any system started on that machine can make them up. That is so without this one's
+  initrd; derived, not tried.
 - PCR 12 being zero rests on systemd-boot measuring the command line it passes: it ignores
   a failed measurement, and the stub does not measure it itself (read in the source).
 - An older copy of the real volumes (they carry the same keys), and changed blocks inside a

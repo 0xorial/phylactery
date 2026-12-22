@@ -40,8 +40,10 @@ before anything is mounted: the console shows its name and the cause, and the ma
 powers off after a minute.
 
 **A boot that is not checked:** no list, a refused one, a missing disk, the `-firstboot`
-entry. No TPM slot opens in it, and no volume is compared. The console says `THIS BOOT
-DOES NOT CHECK ITS VOLUMES` and names them, then asks for the recovery passphrase.
+entry. PCR 15 is extended before the first unlock, and the boot goes on only when the TPM
+gives the extended value back: no TPM slot opens in it. No volume is compared. The console
+says `THIS BOOT DOES NOT CHECK ITS VOLUMES` and names them, then asks for the recovery
+passphrase. A machine whose firmware lists no TPM starts the same way.
 
 A boot that finds something loaded beside the signed image (PCR 12 or 13 not zero) stops
 before it asks for anything, whichever entry was chosen.
@@ -63,6 +65,7 @@ machine then asks, and the passphrase goes to them. Type it when you know the ca
 | a disk is dead, missing or replaced | yes |
 | the disk with the ESP is dead (a root on two disks) | yes |
 | a new TPM or board | the TPM yes, a board no |
+| the TPM is switched off in the firmware setup | yes, a VM without one |
 | new Secure Boot keys: the first boot with them always asks; run `tpm-enroll` in that boot | no |
 | `tpm-unlock.order` or the set of volumes changed, and `tpm-enroll` did not run before the reboot | no |
 | the `-firstboot` entry was chosen | yes |
@@ -81,8 +84,25 @@ default one waits 90 seconds for the disk first. Then bring the disks in order
 ([add-mirror-disk.md](add-mirror-disk.md)), run `tpm-enroll` and reboot. A machine with a
 missing disk does not start unattended.
 
-**When the boot stops because of the TPM** (listed by the firmware and not working), the
-`-firstboot` entry goes on without it and asks.
+### When the boot stops because of the TPM
+
+The firmware lists a TPM, and it does not answer, has no device in Linux, has no SHA-256
+PCRs, or PCR 15 did not take a value. Every entry stops then, `-firstboot` too: a boot
+that goes on without having extended PCR 15 leaves the TPM ready to give its keys to
+whatever system starts, and somebody who holds the machine can bring that about. The ways
+in, both with the recovery passphrase:
+
+1. Switch the TPM off in the firmware setup (names differ: `Security Device Support`, `TPM
+   Device`, `fTPM`, `PTT`). Every entry then asks for the passphrase, and the system runs as
+   before; `tpm-unlock-status` fails with `no_tpm`. Switch it on again after the repair; if
+   it is a new TPM, `tpm-enroll` and reboot. (Tested in a VM without a TPM. A firmware that
+   lists a TPM it was told to switch off leaves only the second way.)
+2. The installer stick: `Unlock` opens every volume read-only, `Shell` is a root shell. The
+   stick is not signed: switch Secure Boot off for it, without deleting the keys.
+
+`The TPM has no SHA-256 PCRs`: switch that PCR bank on in the firmware setup.
+
+### tpm-enroll
 
 `tpm-enroll` tries the recovery passphrase on every volume before it changes anything,
 then writes the list and gives every volume whose TPM slot does not fit it a new one.
@@ -144,9 +164,7 @@ next boot:
 | `esp_not_mounted` | the initrd did not mount the ESP | `journalctl -b -g phylactery-esp` has the cause; reboot |
 | `list_not_used` | the list was refused; `reason` says why | `tpm-enroll --force`, reboot, if you know the reason: new Secure Boot keys, other volumes, kexec |
 | `disk_missing` | no disk for the volumes in `reason` | put it back and reboot, or replace it ([add-mirror-disk.md](add-mirror-disk.md)) |
-| `no_tpm` | this machine shows no TPM | check the firmware setup |
-| `no_sha256_pcrs` | the TPM has no SHA-256 PCRs | check the firmware setup |
-| `tpm_unusable` | the TPM is listed and does not work; `reason` says how | check the firmware setup, or a new board |
+| `no_tpm` | the firmware lists no TPM | check the firmware setup |
 | `enrolled_since` | `tpm-enroll` ran after this boot | reboot |
 | `checking` | the check did not reach the last volume | `journalctl -b -u 'phylactery-volume-check*'` |
 | no file | the initrd is from before #12 | reboot into the present system |

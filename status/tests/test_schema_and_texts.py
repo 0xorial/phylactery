@@ -40,7 +40,7 @@ NOT_IN_FIXTURES = {
     "enroll_failure": {"not_setup_mode", "unknown"},
     "stage": {"boot1_keys_enrolled"},
     # the page of list_not_used with another word
-    "volume_check": {"no_tpm", "no_sha256_pcrs", "tpm_unusable", "esp_not_mounted", "disk_missing", "checking"},
+    "volume_check": {"no_tpm", "esp_not_mounted", "disk_missing", "checking"},
     "volumes": {"open_failed"},
 }
 

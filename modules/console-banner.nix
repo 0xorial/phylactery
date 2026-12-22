@@ -80,12 +80,8 @@ pkgs.writeShellApplication {
         checktext="no disk for ''${reason:-a volume}"
         checknext="NEXT: put the disk back and reboot, or replace it: docs/add-mirror-disk.md." ;;
       first_boot_profile) checktext="" ;;
-      no_tpm|no_sha256_pcrs|tpm_unusable)
-        case "$check" in
-          no_tpm) checktext="this machine shows no TPM" ;;
-          no_sha256_pcrs) checktext="the TPM has no SHA-256 PCRs" ;;
-          tpm_unusable) checktext="the TPM does not work: ''${reason:-no reason recorded}" ;;
-        esac
+      no_tpm)
+        checktext="this machine shows no TPM"
         checknext="NEXT: look at the TPM in the firmware setup; docs/key-slots.md." ;;
       checking) checktext="the check did not finish" ;;
       no_record)

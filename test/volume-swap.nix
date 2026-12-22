@@ -69,6 +69,22 @@ let
           # A missing disk is waited for this long instead of 90 s.
           kernelParams = lib.mkAfter [ "systemd.default_device_timeout_sec=10" "console=ttyS0,115200" ];
         };
+        # Faults of the TPM that QEMU's does not have, by files on the ESP: `seal` makes
+        # systemd-pcrextend fail, `cryptsetup.env` keeps systemd-cryptsetup from measuring,
+        # as both do when the firmware also runs a PCR bank systemd does not know;
+        # `tpm-away` takes the TPM's device away, as when its driver did not load.
+        boot.initrd.systemd = {
+          extraBin.systemd-pcrextend = lib.mkForce "${pcrextend}";
+          storePaths = [ pcrextend tpmAway "${target.config.boot.initrd.systemd.package}/lib/systemd/systemd-pcrextend" ];
+          services."systemd-cryptsetup@".serviceConfig.EnvironmentFile = "-/phylactery-esp/fault/cryptsetup.env";
+          services.tpm-away = {
+            unitConfig = { DefaultDependencies = false; ConditionPathExists = "/phylactery-esp/fault/tpm-away"; };
+            requiredBy = [ "phylactery-volume-check.service" ];
+            before = [ "phylactery-volume-check.service" ];
+            after = [ "tpm2.target" "phylactery\\x2desp.mount" ];
+            serviceConfig = { Type = "oneshot"; RemainAfterExit = true; ExecStart = tpmAway; StandardError = "journal+console"; };
+          };
+        };
         # Whose data the running system has, on the console.
         systemd.services.report = {
           wantedBy = [ "multi-user.target" ];
@@ -97,6 +113,17 @@ let
     ];
   };
   toplevel = target.config.system.build.toplevel;
+  pcrextend = pkgs.writeShellScript "systemd-pcrextend-with-a-fault" ''
+    if [ -e /phylactery-esp/fault/seal ]; then
+      echo "TPM2 operates with unknown PCR algorithm, can't measure." >&2
+      exit 1
+    fi
+    exec ${target.config.boot.initrd.systemd.package}/lib/systemd/systemd-pcrextend "$@"
+  '';
+  tpmAway = pkgs.writeShellScript "tpm-away" ''
+    dev="$(readlink -f /sys/class/tpm/tpm0/device)"
+    echo "''${dev##*/}" > "$dev/driver/unbind" && echo "tpm-away: ''${dev##*/} has no driver" >&2
+  '';
 
   # What the foreign root runs, as prepare-root or as init, whichever comes first. It
   # reports on the console which volumes are open, asks the TPM for the key of the real
@@ -109,6 +136,14 @@ let
     [ -e /dev/console ] || mount -t devtmpfs devtmpfs /dev
     exec >/dev/console 2>&1
     echo "EVIL runs as uid $(id -u)"
+    if [ ! -e /dev/tpmrm0 ]; then
+      for driver in /sys/bus/*/drivers/tpm_*; do
+        for dev in "''${driver%/drivers/*}"/devices/MSFT0101:*; do
+          [ ! -e "$dev" ] || [ -e "$dev/driver" ] || echo "''${dev##*/}" > "$driver/bind"
+        done
+      done
+      [ ! -e /dev/tpmrm0 ] || echo "EVIL loaded the TPM's driver"
+    fi
     for v in ${toString (map crypt volumes)}; do
       if [ -e "/dev/mapper/$v" ]; then echo "EVIL sees $v open: $(dmsetup table "$v")"; fi
     done
