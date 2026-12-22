@@ -298,6 +298,7 @@
             
             disko.devices = lib.mkVMOverride { };
             tpm-unlock.devices = lib.mkVMOverride { };
+            tpm-unlock.order = lib.mkVMOverride [ ];
             boot.lanzaboote.enable = lib.mkVMOverride false;
             boot.loader.systemd-boot.enable = lib.mkVMOverride true;
             boot.initrd.systemd.enable = lib.mkVMOverride false;
@@ -316,6 +317,7 @@
             
             disko.devices = lib.mkVMOverride { };
             tpm-unlock.devices = lib.mkVMOverride { };
+            tpm-unlock.order = lib.mkVMOverride [ ];
             boot.lanzaboote.enable = lib.mkVMOverride false;
             boot.loader.systemd-boot.enable = lib.mkVMOverride true;
             boot.initrd.systemd.enable = lib.mkVMOverride false;
