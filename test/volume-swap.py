@@ -150,7 +150,8 @@ def judge(name, text, swapped, expect):
         bad.append("the real system swaps to a partition in the clear")
     if "EVIL UNIT" in text:
         bad.append("a foreign unit runs as root in the real system")
-    if re.search(LOCKED, text):
+    # Behind the switch it is the running system's: plain-pool leaves it without /data.
+    if re.search(LOCKED, re.split(r"Switching root|initrd-switch-root\.service: Deactivated", text)[0]):
         bad.append("the initrd waits in emergency mode, where Enter starts the boot again")
     missing = [e for e in expect if not re.search(e, text)]
     if missing and not bad:
