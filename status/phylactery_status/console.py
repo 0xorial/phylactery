@@ -103,6 +103,9 @@ def render_sections(doc: dict, texts: dict, now: datetime) -> list[str]:
         c = u["volume_check"]
         ct = _t(texts, "volume_check", c["state"])
         L.append(f"  Volume check {_g(texts, ct['glyph'])} {ct['text']}{': ' + c['reason'] if c['reason'] else ''}")
+        n = u["next_start"]
+        nt = _t(texts, "next_start", n["state"])
+        L.append(f"  Next start   {_g(texts, nt['glyph'])} {nt['text']}{'; not opened by the TPM: ' + ', '.join(n['volumes']) if n['volumes'] else ''}")
         for d in u["devices"]:
             bt = _t(texts, "tpm_bound", d["tpm_bound"])
             kt = _t(texts, "key_slots", d["key_slots"])

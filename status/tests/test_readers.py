@@ -195,7 +195,7 @@ def efivars(root: Path, **values) -> Path:
 def test_without_the_record_an_install_is_not_secured(tmp_path, on_stick):
     """Wrong change: an install from before #13, whose passphrase lay on the ESP and
     whose slots look like any other's, shown as secured."""
-    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]]))})
+    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]])), "phylactery-volume-list slots": "sys-crypt fits\n"})
     (tmp_path / "run/phylactery").mkdir(parents=True)
     (tmp_path / "run/phylactery/volume-check").write_text("state=checked\nreason=\n")
     efi = None if on_stick else efivars(tmp_path, SecureBoot=1)
@@ -230,7 +230,7 @@ def test_the_other_slot_is_not_called_recovery_while_the_key_file_is_there(tmp_p
     ({}, "not_read", "not_read", "SecureBoot"),
 ])
 def test_a_firmware_variable_not_read_is_no_conclusion(tmp_path, values, state, stage, variable):
-    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]]))})
+    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]])), "phylactery-volume-list slots": "sys-crypt fits\n"})
     section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=efivars(tmp_path, **values), key_file=HERE / "absent",
                                   profile_root=tmp_path, record_root=tmp_path)
     assert (section["secure_boot"], section["stage"]) == (state, stage)
@@ -311,10 +311,38 @@ def test_only_a_boot_that_checked_its_volumes_is_secured(tmp_path, text, check, 
         (tmp_path / "run/phylactery").mkdir(parents=True)
         (tmp_path / "run/phylactery/volume-check").write_text(text)
     record(tmp_path)
-    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]]))})
+    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]])), "phylactery-volume-list slots": "sys-crypt fits\n"})
     section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=efi, key_file=HERE / "absent", profile_root=tmp_path, record_root=tmp_path)
     assert (section["volume_check"], section["stage"]) == (check, stage)
     assert (check["state"] == "not_read") == any("volume-check" in e["operation"] for e in errors)
+
+
+@pytest.mark.parametrize("answer,next_start,stage", [
+    ("sys-crypt fits\ndata1-crypt fits\n", {"state": "unattended", "volumes": []}, "secured"),
+    # a new TPM; a slot of another policy: that start asks, whatever this boot checked
+    ("sys-crypt other_tpm\ndata1-crypt other_tpm\n", {"state": "passphrase", "volumes": ["sys-crypt", "data1-crypt"]}, "next_start_passphrase"),
+    ("sys-crypt fits\ndata1-crypt other\n", {"state": "passphrase", "volumes": ["data1-crypt"]}, "next_start_passphrase"),
+    # no answer is no conclusion
+    ((1, "", "phylactery-volume-list: there is no volume list"), {"state": "not_read", "volumes": []}, "not_read"),
+    ("sys-crypt fits\n", {"state": "not_read", "volumes": []}, "not_read"),
+])
+@pytest.mark.parametrize("check", ["checked", "first_boot_profile", "enrolled_since", "list_not_used"])
+def test_secured_needs_slots_that_open_at_the_next_start(tmp_path, check, answer, next_start, stage):
+    (tmp_path / "run/phylactery").mkdir(parents=True)
+    (tmp_path / "run/phylactery/volume-check").write_text(f"state={check}\nreason=\n")
+    record(tmp_path)
+    # The names in the order of the unlocks: the tool refuses any other.
+    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]])),
+                          "phylactery-volume-list slots sys-crypt=/dev/sys data1-crypt=/dev/data1": answer})
+    cfg = terra_cfg(devices={"data1-crypt": "/dev/data1", "sys-crypt": "/dev/sys"}, unlock_order=["sys-crypt", "data1-crypt"])
+    section, errors = read_unlock(cfg, runner, LiveJournal(runner), efivars=efivars(tmp_path, SecureBoot=1), key_file=HERE / "absent",
+                                  profile_root=tmp_path, record_root=tmp_path)
+    if check == "list_not_used":   # there is no list to compare with; the check's stage says so
+        next_start, stage = {"state": "not_compared", "volumes": []}, "volumes_not_checked"
+    elif stage == "secured":
+        stage = {"checked": "secured", "first_boot_profile": "boot2_bound_reboot_pending", "enrolled_since": "enrolled_reboot_pending"}[check]
+    assert (section["next_start"], section["stage"]) == (next_start, stage)
+    assert (next_start["state"] == "not_read") == any("compare the TPM slots" in e["operation"] for e in errors)
 
 
 @pytest.mark.parametrize("answer", [(1, "", "Device /dev/disk/by-partlabel/sys is not a valid LUKS device."), "not json", '{"tokens": {}}'])

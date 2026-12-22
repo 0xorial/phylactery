@@ -28,6 +28,7 @@ let
   probeConfig = {
     inherit role;
     devices = config.tpm-unlock.devices;
+    unlock_order = config.tpm-unlock.order;
     first_boot_key_file = config.tpm-unlock.firstBootKeyFile;
     pools = lib.attrNames (config.disko.devices.zpool or { });
     snapshots = lib.mapAttrsToList (name: d: { dataset = name; expected_every = everyOf d; }) snapshotDatasets;
@@ -75,7 +76,8 @@ in
     systemd.services.phylactery-status = {
       description = "Phylactery: write the status document /run/phylactery/status.json";
       after = [ "tpm-unlock-status.service" "secureboot-enroll.service" "tpm-auto-enroll.service" "zfs.target" ];
-      path = with pkgs; [ zfs cryptsetup systemd iproute2 util-linux coreutils ];
+      path = with pkgs; [ zfs cryptsetup systemd iproute2 util-linux coreutils (import ./volume-check.nix { inherit pkgs; }).list ];
+      environment.ESP = dirOf config.tpm-unlock.firstBootKeyFile;
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${statusPkg}/bin/phylactery-status";

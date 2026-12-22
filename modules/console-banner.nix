@@ -2,9 +2,9 @@
 # in tpm-unlock.nix). A standalone tool so test/console-banner-test.sh can drive
 # it with fake firmware variables and a stub cryptsetup (checks.console-banner).
 # Usage: phylactery-console-banner NAME=DEVICE...
-#   env: EFIVARS_DIR, ISSUE_FILE, KEY_FILE, CHECK_FILE, RECORD_FILE (defaults: the real paths)
-# cryptsetup comes from the caller's PATH (the unit's `path`), not runtimeInputs,
-# so the test's stub is the one found (phylactery-luks-slots does the same).
+#   env: EFIVARS_DIR, ISSUE_FILE, KEY_FILE, CHECK_FILE, RECORD_FILE (defaults: the real paths), ESP
+# cryptsetup and phylactery-volume-list come from the caller's PATH (the unit's `path`),
+# not runtimeInputs, so the test's stubs are the ones found (phylactery-luks-slots does the same).
 { pkgs, keyFile, recordFile, luksSlots ? import ./luks-slots.nix { inherit pkgs; }
 , volumeCheck ? import ./volume-check.nix { inherit pkgs; } }:
 
@@ -93,6 +93,24 @@ pkgs.writeShellApplication {
     # What the stage rests on and was not read. SetupMode matters only while
     # Secure Boot is not enforcing, the LUKS headers only once it is.
     gaps=()
+
+    # shut: volumes the TPM does not open at the next start, though each has its one slot
+    # (a new TPM, other Secure Boot keys). Compared only where no state below comes first.
+    shut=()
+    if [ "$sb" = 1 ] && [ "$keystate" = gone ] && [ $((''${#unread[@]} + ''${#unbound[@]} + ''${#norecovery[@]} + ''${#extra[@]} + ''${#unplaced[@]})) = 0 ]; then
+      case "$check" in
+        checked|enrolled_since|first_boot_profile)
+          if fits=$(phylactery-volume-list slots "$@"); then
+            while read -r name state; do
+              [ "$state" = fits ] || shut+=("$name")
+            done <<<"$fits"
+          else
+            echo "phylactery-volume-list slots failed with exit $?" >&2
+            gaps+=("the comparison of the TPM slots with the volume list")
+          fi ;;
+        *) ;;
+      esac
+    fi
     if [ "''${#unread[@]}" -gt 0 ] && [ "$sb" = 1 ]; then
       if [ "''${#unread[@]}" = 1 ]; then gaps+=("the LUKS header of ''${unread[0]}")
       else gaps+=("the LUKS headers of $(join_and "''${unread[@]}")"); fi
@@ -131,6 +149,9 @@ pkgs.writeShellApplication {
       stage="NOT BOUND TO THE DISKS: whoever swaps a disk gets the key of $(join_and "''${unplaced[@]}") from the TPM."
       next="NEXT: tpm-enroll, with the recovery passphrase, then reboot; docs/key-slots.md."
       [ "$check" != no_record ] || next="NEXT: reboot once; then tpm-enroll, with the recovery passphrase; then reboot; docs/key-slots.md."
+    elif [ "''${#shut[@]}" -gt 0 ]; then
+      stage="THE NEXT START WAITS FOR THE PASSPHRASE: the TPM does not open $(join_and "''${shut[@]}")."
+      next="NEXT: tpm-enroll, with the recovery passphrase, then reboot; docs/key-slots.md."
     elif [ "$check" = first_boot_profile ]; then
       stage="TPM BOUND, no first-boot key left; this boot used the first-boot profile, which does not check the volumes."
       next="NEXT: reboot (Ctrl+Alt+Del) - boots the TPM-only profile, which does. After a disk change: tpm-enroll first."

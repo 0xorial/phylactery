@@ -40,6 +40,10 @@
         "state": "first_boot_profile",
         "reason": null
       },
+      "next_start": {
+        "state": "unattended",
+        "volumes": []
+      },
       "devices": [
         {
           "name": "sys-crypt",

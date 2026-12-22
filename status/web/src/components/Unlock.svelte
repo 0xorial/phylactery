@@ -15,13 +15,14 @@
   );
   const failedUnit = $derived(unlock.enroll_failure ? 'secureboot-enroll' : unlock.bind_failure ? 'tpm-auto-enroll' : null);
   const check = $derived(unlock.volume_check ? text('volume_check', unlock.volume_check.state) : null);
+  const nextStart = $derived(unlock.next_start ? text('next_start', unlock.next_start.state) : null);
   const list = (n: number[]) => (n.length ? n.join(', ') : 'none');
   const unbound = $derived((unlock.devices ?? []).filter((d) => d.tpm_bound !== 'bound').map((d) => d.name).join(', '));
 </script>
 
 {#if !unlock.read.ok}
   <NotRead title="Disk unlock" error={unlock.read.error} />
-{:else if stage && unlock.stage && unlock.secure_boot && unlock.esp_key && unlock.passphrase_record && unlock.volume_check && check && unlock.devices && unlock.units}
+{:else if stage && unlock.stage && unlock.secure_boot && unlock.esp_key && unlock.passphrase_record && unlock.volume_check && check && unlock.next_start && nextStart && unlock.devices && unlock.units}
   <section class="card {stage.glyph ?? 'none'}">
     <h2>Disk unlock</h2>
     <StateLine glyph={stage.glyph ?? 'none'} text={stage.text} />
@@ -32,13 +33,14 @@
       <Next text={stage.next} />
     {/if}
     <table>
-      <thead><tr><th>Secure Boot</th><th>First-boot key</th><th>Recovery passphrase</th><th>Boot profile</th><th>Volume check</th></tr></thead>
+      <thead><tr><th>Secure Boot</th><th>First-boot key</th><th>Recovery passphrase</th><th>Boot profile</th><th>Volume check</th><th>Next start</th></tr></thead>
       <tbody><tr>
         <td>{text('secure_boot', unlock.secure_boot).text}</td>
         <td>{text('esp_key', unlock.esp_key).text}</td>
         <td>{text('passphrase_record', unlock.passphrase_record).text}</td>
         <td>{#if profile}{text('profile', profile).text}{:else}<span class="notread">not booted</span>{/if}</td>
         <td><StateLine glyph={check.glyph ?? 'none'} word={check.text} text={unlock.volume_check.reason ?? ''} /></td>
+        <td><StateLine glyph={nextStart.glyph ?? 'none'} word={nextStart.text} text={unlock.next_start.volumes.join(', ')} /></td>
       </tr></tbody>
     </table>
     <table>

@@ -861,7 +861,8 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
         };
-        path = [ pkgs.cryptsetup ];
+        path = [ pkgs.cryptsetup volumeCheck.list ];
+        environment.ESP = dirOf cfg.firstBootKeyFile;
         script = "${consoleBanner}/bin/phylactery-console-banner ${deviceArgs}";
       };
     })

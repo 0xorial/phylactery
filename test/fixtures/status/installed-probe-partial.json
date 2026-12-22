@@ -46,6 +46,10 @@
         "state": "checked",
         "reason": null
       },
+      "next_start": {
+        "state": "unattended",
+        "volumes": []
+      },
       "devices": [
         {
           "name": "sys-crypt",

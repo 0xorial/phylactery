@@ -46,6 +46,10 @@
         "state": "no_record",
         "reason": null
       },
+      "next_start": {
+        "state": "not_compared",
+        "volumes": []
+      },
       "devices": [],
       "units": {
         "secureboot-enroll": {

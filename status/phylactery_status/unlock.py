@@ -2,12 +2,13 @@
 
 Same facts the console banner in modules/tpm-unlock.nix reads (Secure Boot and
 setup-mode efivars, the key slots of each LUKS volume, the first-boot key on the
-ESP, the booted profile, the initrd's check of the volumes, the record that the
-recovery passphrase was never on the ESP) plus the two enrollment units' results,
-classified into one `stage` so every surface says the same thing. `secured` needs
-exactly the recovery slot and one TPM slot on every volume, a boot that checked every
-volume, and that record (docs/key-slots.md). The stick reads neither the firmware nor
-a boot, so it has stages of its own and never says `secured`.
+ESP, the booted profile, the initrd's check of the volumes, whether the TPM slots open
+at the next start, the record that the recovery passphrase was never on the ESP) plus the
+two enrollment units' results, classified into one `stage` so every surface says the same
+thing. `secured` needs exactly the recovery slot and one TPM slot on every volume, a boot
+that checked every volume, slots that open at the next start, and that record
+(docs/key-slots.md). The stick reads neither the firmware nor a boot, so it has stages of
+its own and never says `secured`.
 """
 from __future__ import annotations
 
@@ -147,6 +148,19 @@ def read_volume_check(path: Path) -> tuple[dict, str | None]:
     return {"state": facts["state"], "reason": facts.get("reason") or None}, None
 
 
+def read_next_start(cfg: ProbeConfig, runner: Runner) -> tuple[dict, str | None]:
+    """Does the TPM open every volume at the next start, and why it was not read. The answer
+    is that of phylactery-volume-list slots: the volume list, this TPM and the present PCR 7."""
+    c = runner(["phylactery-volume-list", "slots", *(f"{name}={cfg.devices[name]}" for name in cfg.unlock_order)], timeout=60)
+    if not c.ok:
+        return {"state": "not_read", "volumes": []}, c.describe()
+    answer = dict(line.split() for line in c.stdout.splitlines() if len(line.split()) == 2)
+    if list(answer) != cfg.unlock_order:
+        return {"state": "not_read", "volumes": []}, f"phylactery-volume-list slots: not understood: {c.stdout!r}"
+    shut = [name for name, state in answer.items() if state != "fits"]
+    return {"state": "passphrase" if shut else "unattended", "volumes": shut}, None
+
+
 def slots_stage(devices: list[dict]) -> str:
     """The stage of a box whose volumes are all bound and whose ESP key is gone, as far
     as the key slots say: only recovery + TPM on every volume is `secured`. No recovery
@@ -170,7 +184,7 @@ def check_stage(volume_check: str) -> str:
 
 
 def stage_of(secure_boot: str, esp_key: str, devices: list[dict], units: dict, volume_check: str = "checked",
-             passphrase_record: str = "recorded", on_stick: bool = False) -> tuple[str, str | None, str | None]:
+             passphrase_record: str = "recorded", on_stick: bool = False, next_start: str = "unattended") -> tuple[str, str | None, str | None]:
     """Returns (stage, enroll_failure, bind_failure). `on_stick`: the firmware
     state and the volume check were skipped on purpose (the stick's own boot is not
     the installed system's), so the stage is judged by tokens, key and the installed
@@ -203,7 +217,9 @@ def stage_of(secure_boot: str, esp_key: str, devices: list[dict], units: dict, v
         if bind["result"] == "not_run":
             return "boot2_bind_incomplete", None, "unit_not_run"
         return "boot2_bind_incomplete", None, "unknown"
-    for stage in (slots_stage(devices), check_stage(volume_check), record_stage):
+    # not_compared: one of the other stages is why.
+    start_stage = {"unattended": "secured", "passphrase": "next_start_passphrase", "not_compared": "secured", "not_read": "not_read"}[next_start]
+    for stage in (slots_stage(devices), start_stage, check_stage(volume_check), record_stage):
         if stage != "secured":
             return stage, None, None
     return "secured", None, None
@@ -255,9 +271,18 @@ def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | Offline
         check, why = read_volume_check(profile_root / VOLUME_CHECK)
         if why:
             errors.append({"section": "unlock", "operation": f"read {profile_root / VOLUME_CHECK}", "message": why})
-    stage, enroll_failure, bind_failure = stage_of(sb, esp_key, devices, units, check["state"], record, on_stick=efivars is None)
+    # Compared only where the answer decides the stage: before that there is no list yet, or
+    # none that this boot took. One run reads every header once and asks the TPM twice.
+    next_start: dict = {"state": "not_compared", "volumes": []}
+    if (sb == "enforcing" and esp_key == "absent" and all(d["key_slots"] == "recovery_and_tpm" for d in devices)
+            and check["state"] in ("checked", "enrolled_since", "first_boot_profile")):
+        next_start, why = read_next_start(cfg, runner)
+        if why:
+            errors.append({"section": "unlock", "operation": "compare the TPM slots with the volume list", "message": why})
+    stage, enroll_failure, bind_failure = stage_of(sb, esp_key, devices, units, check["state"], record,
+                                                   on_stick=efivars is None, next_start=next_start["state"])
     section = {"read": {"ok": True}, "stage": stage, "secure_boot": sb, "esp_key": esp_key,
-               "volume_check": check, "passphrase_record": record, "devices": devices, "units": units}
+               "volume_check": check, "next_start": next_start, "passphrase_record": record, "devices": devices, "units": units}
     if enroll_failure:
         section["enroll_failure"] = enroll_failure
     if bind_failure:

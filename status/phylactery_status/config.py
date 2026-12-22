@@ -52,6 +52,7 @@ class ProbeConfig:
     role: str                       # terra | luna
     devices: dict[str, str]         # mapper name -> device path (tpm-unlock.devices)
     first_boot_key_file: str
+    unlock_order: list[str]         # the names in devices as the initrd opens them (tpm-unlock.order)
     pools: list[str]
     snapshots: list[SnapshotSpec]
     replication_role: str           # sender | receiver | none
@@ -77,6 +78,10 @@ class ProbeConfig:
             if not isinstance(v, str):
                 raise ConfigError(f"{where}: devices.{k} must be a device path string")
         key_file = need(d, "first_boot_key_file", str, "")
+        # Missing in the file of an older install, which only the stick reads; it compares nothing.
+        order = need(d, "unlock_order", list, "") if "unlock_order" in d else sorted(devices)
+        if sorted(order) != sorted(devices):
+            raise ConfigError(f"{where}: unlock_order must name every volume of devices once, got {order!r}")
         pools = need(d, "pools", list, "")
         snaps = []
         for i, s in enumerate(need(d, "snapshots", list, "")):
@@ -97,7 +102,7 @@ class ProbeConfig:
             received.append(ReceivedSpec(need(r, "dataset", str, f"replication.received[{i}]."), need(r, "from", str, f"replication.received[{i}]."),
                                          every, _interval(every, where, f"replication.received[{i}]")))
         gen = d.get("generation") or {}
-        return ProbeConfig(role=role, devices=devices, first_boot_key_file=key_file, pools=pools, snapshots=snaps,
+        return ProbeConfig(role=role, devices=devices, first_boot_key_file=key_file, unlock_order=order, pools=pools, snapshots=snaps,
                            replication_role=rrole, jobs=jobs, received=received,
                            generation_label=gen.get("label"), generation_commit=gen.get("commit"))
 

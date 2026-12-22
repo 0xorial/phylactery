@@ -38,6 +38,7 @@ NOT_IN_FIXTURES = {
     "verify_result": {"did_not_fit", "restore_failed", "no_files", "incomplete"},   # the layout of differs with other words
     "bind_failure": {"unknown"},
     "enroll_failure": {"not_setup_mode", "unknown"},
+    "next_start": {"not_read"},       # the stage is the drawn not_read
     "stage": {"boot1_keys_enrolled"},
     # the page of list_not_used with another word
     "volume_check": {"no_tpm", "esp_not_mounted", "disk_missing", "checking"},
@@ -124,6 +125,7 @@ def test_every_enum_value_has_a_fixture_or_a_stated_reason():
                 found.setdefault("vdev_kind", set()).add(vdev["kind"])
         found.setdefault("replication_role", set()).add(doc["replication"]["role"])
         found.setdefault("volume_check", set()).add(doc["unlock"].get("volume_check", {}).get("state"))
+        found.setdefault("next_start", set()).add(doc["unlock"].get("next_start", {}).get("state"))
         if "verify_backups" in doc:
             found.setdefault("verify_result", set()).add(doc["verify_backups"]["result"])
         if doc["env"]["kind"] == "stick":

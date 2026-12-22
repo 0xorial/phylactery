@@ -150,7 +150,8 @@ systemctl restart tpm-auto-enroll tpm-unlock-status phylactery-console-status
 
 `tpm-unlock-status`, the banner above the login prompt and the status document
 report `secured` only when every volume is in the first state, the volumes of this
-boot were checked, and the record is there that the recovery passphrase was never on the
+boot were checked, the TPM slots open at the next start, and the record is there that the
+recovery passphrase was never on the
 ESP ([below](#an-install-made-before-the-two-keys-were-separated)). The page is read
 again every minute. The banner and `tpm-unlock-status` say when they were read; after a
 change that needs no reboot: `systemctl restart tpm-unlock-status phylactery-console-status`.
@@ -181,6 +182,11 @@ next boot:
 | `enrolled_since` | `tpm-enroll` ran after this boot | reboot |
 | `checking` | the check did not reach the last volume | `journalctl -b -u 'phylactery-volume-check*'` |
 | no file | the initrd is from before #12 | reboot into the present system |
+
+A boot can have checked its volumes, opened with the passphrase, and the next one asks
+again: after a new TPM, or new Secure Boot keys. The banner says `THE NEXT START WAITS FOR
+THE PASSPHRASE` and names the volumes, the page shows it under `Next start`. Run `tpm-enroll`,
+reboot.
 
 **No recovery slot.** The TPM opens the volume only while the machine starts, so no
 slot can be added to it later: copy the data off, then create the volume again (a half

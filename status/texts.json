@@ -28,6 +28,7 @@
     "stage": {
       "secured": { "glyph": "ok", "text": "Secure Boot enforcing, every volume opens with the TPM or the recovery passphrase and no other key, no first-boot key file on the ESP.", "next": null },
       "passphrase_not_recorded": { "glyph": "bad", "text": "No record that the recovery passphrase was never on the ESP: an install from before #13 left it there, readable by whoever holds the disk.", "next": "In the installed system: replace the passphrase, docs/key-slots.md, \"An install made before the two keys were separated\". Its step 3 writes the record." },
+      "next_start_passphrase": { "glyph": "bad", "text": "The TPM does not open every volume at the next start: the TPM, the Secure Boot keys or the volumes are not those of the last tpm-enroll. That start waits for the recovery passphrase.", "next": "tpm-enroll, with the recovery passphrase, then reboot. Details: docs/key-slots.md, \"When the machine asks for the passphrase\"." },
       "slots_secured": { "glyph": "none", "text": "Every volume holds the recovery slot and the TPM's and no other, no first-boot key file on the ESP. The stick reads neither Secure Boot nor whether the last boot checked its volumes.", "next": "Those are in the line above the installed system's login prompt." },
       "enrollment_not_finished": { "glyph": "warn", "text": "The enrollment is not finished: a volume has no TPM slot, or the first-boot key is on the ESP. The stick does not read Secure Boot.", "next": "Start the installed system: the line above its login prompt names the next step." },
       "boot1_keys_enrolled": { "glyph": "warn", "text": "Boot 1 done: Secure Boot keys written to firmware, not enforcing yet.", "next": "Reboot once. If this line comes back after the reboot, enable Secure Boot in the firmware." },
@@ -83,6 +84,12 @@
       "no_recovery": { "glyph": "bad", "text": "no recovery slot", "next": null },
       "no_tpm": { "glyph": "bad", "text": "no TPM slot", "next": null },
       "not_in_order": { "glyph": "bad", "text": "TPM slot not bound to the volumes before it", "next": null },
+      "not_read": { "glyph": "none", "text": "not read", "next": null }
+    },
+    "next_start": {
+      "unattended": { "glyph": "ok", "text": "unattended", "next": null },
+      "passphrase": { "glyph": "bad", "text": "waits for the passphrase", "next": null },
+      "not_compared": { "glyph": "none", "text": "not compared", "next": null },
       "not_read": { "glyph": "none", "text": "not read", "next": null }
     },
     "volume_check": {

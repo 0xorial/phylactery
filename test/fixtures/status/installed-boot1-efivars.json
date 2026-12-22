@@ -41,6 +41,10 @@
         "state": "first_boot_profile",
         "reason": null
       },
+      "next_start": {
+        "state": "not_compared",
+        "volumes": []
+      },
       "devices": [
         {
           "name": "sys-crypt",
@@ -72,7 +76,7 @@
       "units": {
         "secureboot-enroll": {
           "result": "failed",
-          "last_line": "\u203c File is immutable: /sys/firmware/efi/efivars/KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c \u2014 Key enrollment failed"
+          "last_line": "‼ File is immutable: /sys/firmware/efi/efivars/KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c — Key enrollment failed"
         },
         "tpm-auto-enroll": {
           "result": "success",

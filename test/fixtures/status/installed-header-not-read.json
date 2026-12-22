@@ -46,6 +46,10 @@
         "state": "checked",
         "reason": null
       },
+      "next_start": {
+        "state": "not_compared",
+        "volumes": []
+      },
       "devices": [
         {
           "name": "sys-crypt",

@@ -80,10 +80,10 @@ run() {
   PATH="$work/bin:$PATH" "$banner" "$@" 2>"$work/stderr"
   rc=0; PATH="$work/bin:$PATH" "$status" "$@" >"$work/status" 2>&1 || rc=$?
   # Whatever the case: SECURED on the screen and a passed unit go together, but for the
-  # reboot that a finished boot 2 still asks for, and what only the unit compares.
+  # reboot that a finished boot 2 still asks for.
   case "$(sed -n 2p "$work/issue")|$rc" in
     "SECURED: "*"|0"|"TPM BOUND, no first-boot key left"*"|0") ;;
-    "SECURED: "*"|1") [[ "$*" == *-misfit-bound* || "$*" == *-nolist-bound* ]] || wrong "the banner says SECURED, tpm-unlock-status fails" ;;
+    "SECURED: "*"|1") wrong "the banner says SECURED, tpm-unlock-status fails" ;;
     *"|0") wrong "tpm-unlock-status passes, the banner does not say SECURED" ;;
     *"|1") ;;
     *) wrong "tpm-unlock-status exited $rc" ;;
@@ -151,9 +151,16 @@ expect "NEXT: replace the passphrase: docs/key-slots.md, \"An install made befor
 fails_with "no record that the recovery passphrase was never on the ESP ($record)"
 mv "$record.away" "$record"
 
-run "a slot does not fit the volume list" 1 -- sys1=/dev/x-misfit-bound
+run "a new TPM: no slot opens at the next start" 1 -- sys1=/dev/x-misfit-bound data2=/dev/x-misfit-bound
+expect "THE NEXT START WAITS FOR THE PASSPHRASE: the TPM does not open sys1 and data2."
+expect "NEXT: tpm-enroll, with the recovery passphrase, then reboot"
 fails_with "sys1: its TPM slot does not open in the next boot (other)"
+run "a slot does not fit the volume list" 1 -- sys1=/dev/x-bound data2=/dev/x-misfit-bound
+expect "THE NEXT START WAITS FOR THE PASSPHRASE: the TPM does not open data2."
+run "a slot bound before #12 comes before one that does not fit" 1 -- sys1=/dev/x-pcr7 data2=/dev/x-misfit-bound
+expect "NOT BOUND TO THE DISKS"
 run "no usable volume list" 1 -- sys1=/dev/x-nolist-bound
+expect "NOT READ: the comparison of the TPM slots with the volume list could not be read"
 fails_with "the TPM slots were not compared with the volume list"
 
 run "not enforcing, header not read" 0 -- sys1=/dev/x-bound data2=/dev/x-broken

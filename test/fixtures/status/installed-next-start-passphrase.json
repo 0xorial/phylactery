@@ -1,0 +1,161 @@
+{
+  "fixture": {
+    "id": "installed-next-start-passphrase",
+    "title": "installed terra after a new TPM: started with the passphrase, tpm-enroll not run",
+    "origin": "synthetic",
+    "source_note": "synthetic (#12): installed-secured with TPM slots that the present TPM does not open",
+    "now": "2026-11-03T12:04:51Z"
+  },
+  "document": {
+    "schema_version": 1,
+    "generated_at": "2026-11-03T12:04:11Z",
+    "env": {
+      "kind": "installed"
+    },
+    "host": {
+      "name": "terra",
+      "role": "terra",
+      "ip": "10.0.0.100",
+      "uptime_s": 193420,
+      "generation": {
+        "label": "git-86c2b26",
+        "commit": "86c2b26f1a9e",
+        "profile": "default",
+        "built": "2026-10-19T14:56:00Z"
+      }
+    },
+    "probe": {
+      "state": "ok",
+      "errors": []
+    },
+    "unlock": {
+      "read": {
+        "ok": true
+      },
+      "stage": "next_start_passphrase",
+      "secure_boot": "enforcing",
+      "esp_key": "absent",
+      "passphrase_record": "recorded",
+      "volume_check": {
+        "state": "checked",
+        "reason": null
+      },
+      "next_start": {
+        "state": "passphrase",
+        "volumes": [
+          "sys-crypt",
+          "data1-crypt"
+        ]
+      },
+      "devices": [
+        {
+          "name": "sys-crypt",
+          "device": "/dev/disk/by-partlabel/sys",
+          "tpm_bound": "bound",
+          "key_slots": "recovery_and_tpm",
+          "slots": {
+            "tpm": [
+              2
+            ],
+            "other": [
+              1
+            ]
+          }
+        },
+        {
+          "name": "data1-crypt",
+          "device": "/dev/disk/by-partlabel/data1",
+          "tpm_bound": "bound",
+          "key_slots": "recovery_and_tpm",
+          "slots": {
+            "tpm": [
+              2
+            ],
+            "other": [
+              1
+            ]
+          }
+        }
+      ],
+      "units": {
+        "secureboot-enroll": {
+          "result": "skipped",
+          "last_line": "Secure Boot already enabled, skipping enrollment"
+        },
+        "tpm-auto-enroll": {
+          "result": "success",
+          "last_line": null
+        }
+      }
+    },
+    "pools": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "name": "tank",
+          "state": "ONLINE",
+          "used_b": 412000000000,
+          "size_b": 1770000000000,
+          "vdevs": [
+            {
+              "name": "data1-crypt",
+              "kind": "disk",
+              "state": "ONLINE",
+              "read_err": 0,
+              "write_err": 0,
+              "cksum_err": 0
+            }
+          ],
+          "scrub": {
+            "state": "completed",
+            "completed_at": "2026-11-01T02:41:00Z",
+            "errors": 0,
+            "progress_pct": null
+          }
+        }
+      ]
+    },
+    "snapshots": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "dataset": "tank/docker",
+          "expected_every": "hourly",
+          "latest_at": "2026-11-03T12:00:03Z",
+          "age": "within",
+          "count": 58
+        }
+      ]
+    },
+    "replication": {
+      "read": {
+        "ok": true
+      },
+      "role": "sender",
+      "jobs": [
+        {
+          "dataset": "tank/docker",
+          "target": "root@luna:store/backup/terra",
+          "expected_every": "daily",
+          "last_run_at": "2026-11-03T00:00:41Z",
+          "last_result": "success",
+          "age": "within",
+          "error_tail": null
+        }
+      ],
+      "received": []
+    },
+    "system": {
+      "read": {
+        "ok": true
+      },
+      "failed_units": [],
+      "root_used_pct": 31,
+      "boot_used_pct": 12
+    }
+  }
+}

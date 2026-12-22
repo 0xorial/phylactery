@@ -709,10 +709,17 @@ def _():
     t.assertEqual(hostname(), "target")
     t.assertEqual(machine.succeed(STATE).strip(), "checked")
     machine.fail("systemctl is-active tpm-unlock-status")
+    # Every volume was the enrolled one, and the next start asks all the same.
+    banner = "cat /etc/issue.d/phylactery.issue"
+    machine.wait_until_succeeds("systemctl show -p SubState --value phylactery-console-status | grep -qx exited")
+    t.assertIn("THE NEXT START WAITS FOR THE PASSPHRASE: the TPM does not open " + " and ".join(", ".join(f"{v}-crypt" for v in VOLUMES).rsplit(", ", 1)), machine.succeed(banner))
     machine.succeed(f"printf {RECOVERY} > /run/recovery")
     print(machine.succeed("RECOVERY_KEY_FILE=/run/recovery tpm-enroll 2>&1"))
     unattended("after tpm-enroll")
     machine.succeed("systemctl is-active tpm-unlock-status")
+    machine.wait_until_succeeds("systemctl show -p SubState --value phylactery-console-status | grep -qx exited")
+    t.assertIn("SECURED: ", machine.succeed(banner))
+    print(machine.succeed("time phylactery-volume-list slots " + " ".join(f"{v}-crypt=/dev/disk/by-partlabel/{v}" for v in VOLUMES) + " 2>&1"))
     off()
     start_attacker_os()
 

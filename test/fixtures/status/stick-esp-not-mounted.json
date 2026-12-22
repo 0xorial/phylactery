@@ -43,12 +43,12 @@
         {
           "name": "sys-crypt",
           "device": "/dev/disk/by-partlabel/sys",
-          "luks_uuid": "7b1c\u2026e2a4"
+          "luks_uuid": "7b1c…e2a4"
         },
         {
           "name": "data1-crypt",
           "device": "/dev/disk/by-partlabel/data1",
-          "luks_uuid": "9f03\u2026118c"
+          "luks_uuid": "9f03…118c"
         }
       ],
       "opened_at": "2026-11-03T12:08:55Z"
@@ -91,6 +91,10 @@
       "volume_check": {
         "state": "not_read",
         "reason": null
+      },
+      "next_start": {
+        "state": "not_compared",
+        "volumes": []
       },
       "devices": [
         {

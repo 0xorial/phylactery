@@ -40,6 +40,10 @@
         "state": "enrolled_since",
         "reason": null
       },
+      "next_start": {
+        "state": "unattended",
+        "volumes": []
+      },
       "devices": [
         {
           "name": "sys-crypt",

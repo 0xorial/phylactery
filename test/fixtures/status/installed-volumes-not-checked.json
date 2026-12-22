@@ -40,6 +40,10 @@
         "state": "list_not_used",
         "reason": "no certificate in the firmware's db signed it"
       },
+      "next_start": {
+        "state": "not_compared",
+        "volumes": []
+      },
       "devices": [
         {
           "name": "sys-crypt",
