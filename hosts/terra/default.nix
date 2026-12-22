@@ -32,6 +32,11 @@ in
   } // lib.optionalAttrs hasDisk2 {
     data2-crypt = "/dev/disk/by-partlabel/data2";
   };
+  # disko says /dev/mapper/sys-crypt, a link that another disk can take over (tpm-unlock.nix).
+  fileSystems."/".device = lib.mkForce "/dev/disk/by-vdev/sys-crypt";
+  # The order of the unlocks, the root's volume first (modules/volume-check.nix).
+  # A volume added at the end leaves the TPM slots of the others as they are.
+  tpm-unlock.order = [ "sys-crypt" "data1-crypt" ] ++ lib.optional hasDisk2 "data2-crypt";
 
   # Initrd opens all three LUKS volumes; after switch_root the main system's cryptsetup
   # units run and try to "start" again – they fail (device already open) and on stop they

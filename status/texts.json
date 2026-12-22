@@ -30,9 +30,12 @@
       "boot1_keys_enrolled": { "glyph": "warn", "text": "Boot 1 done: Secure Boot keys written to firmware, not enforcing yet.", "next": "Reboot once. If this line comes back after the reboot, enable Secure Boot in the firmware." },
       "boot1_enroll_failed": { "glyph": "bad", "text": "Boot 1: Secure Boot keys did not enroll; the firmware is still in setup mode.", "next": null },
       "boot2_bind_incomplete": { "glyph": "bad", "text": "Boot 2: Secure Boot enforcing, enrollment did not finish.", "next": null },
-      "boot2_bound_reboot_pending": { "glyph": "warn", "text": "Boot 2 done: TPM bound, first-boot key removed, still on the first-boot profile.", "next": "Reboot once more. The clean TPM-only profile boots." },
+      "boot2_bound_reboot_pending": { "glyph": "warn", "text": "TPM bound, no first-boot key left. This boot used the first-boot profile, which does not check the volumes.", "next": "Reboot. The TPM-only profile boots and checks them. After a disk change: tpm-enroll first." },
       "extra_key_slot": { "glyph": "bad", "text": "A volume has a key slot besides recovery and TPM: another key may open it.", "next": "cryptsetup open --test-passphrase -v <device> with the recovery passphrase names the recovery slot; cryptsetup luksKillSlot <device> <slot> removes another one. More than one TPM slot: tpm-enroll --force. Details: docs/key-slots.md." },
-      "no_recovery_slot": { "glyph": "bad", "text": "A volume has no recovery slot: only the TPM opens it, a TPM or board failure loses its data.", "next": "systemd-cryptenroll --unlock-tpm2-device=auto --password <device> adds one. Details: docs/key-slots.md." },
+      "no_recovery_slot": { "glyph": "bad", "text": "A volume has no recovery slot: only the TPM opens it, a TPM or board failure loses its data.", "next": "The TPM opens a volume only while the machine starts, so no slot can be added now: copy the data off, then re-create the volume. Details: docs/key-slots.md." },
+      "slots_not_in_order": { "glyph": "bad", "text": "The TPM opens a volume without regard to the volumes before it: whoever holds the machine can swap a disk and get its key.", "next": "If the line Volume check says no record: reboot once first. Then tpm-enroll, with the recovery passphrase, then reboot. Details: docs/key-slots.md." },
+      "enrolled_reboot_pending": { "glyph": "warn", "text": "Every volume is bound to the TPM again; this boot started before that.", "next": "Reboot once. That boot checks the volumes." },
+      "volumes_not_checked": { "glyph": "bad", "text": "This boot did not check its volumes.", "next": "The line Volume check has the reason; what to do for each is in docs/key-slots.md, under States." },
       "not_read": { "glyph": "none", "text": "Unlock state not read.", "next": "See the probe errors at the top." }
     },
     "enroll_failure": {
@@ -70,6 +73,22 @@
       "extra_slot": { "glyph": "bad", "text": "a slot besides recovery and TPM", "next": null },
       "no_recovery": { "glyph": "bad", "text": "no recovery slot", "next": null },
       "no_tpm": { "glyph": "bad", "text": "no TPM slot", "next": null },
+      "not_in_order": { "glyph": "bad", "text": "recovery and TPM, TPM slot not bound to the volumes before it", "next": null },
+      "not_read": { "glyph": "none", "text": "not read", "next": null }
+    },
+    "volume_check": {
+      "checked": { "glyph": "ok", "text": "every volume is the enrolled one", "next": null },
+      "not_recorded": { "glyph": "bad", "text": "not checked, no volume list on the ESP", "next": null },
+      "esp_not_mounted": { "glyph": "bad", "text": "not checked, the initrd did not mount the ESP", "next": null },
+      "list_not_used": { "glyph": "bad", "text": "not checked, the volume list was refused", "next": null },
+      "disk_missing": { "glyph": "bad", "text": "not checked, no disk for a volume", "next": null },
+      "first_boot_profile": { "glyph": "warn", "text": "not checked, first-boot profile", "next": null },
+      "no_tpm": { "glyph": "bad", "text": "not checked, this machine shows no TPM", "next": null },
+      "no_sha256_pcrs": { "glyph": "bad", "text": "not checked, the TPM has no SHA-256 PCRs", "next": null },
+      "tpm_unusable": { "glyph": "bad", "text": "not checked, the TPM does not work", "next": null },
+      "checking": { "glyph": "bad", "text": "not finished", "next": null },
+      "enrolled_since": { "glyph": "warn", "text": "bound to the TPM since this boot started", "next": null },
+      "no_record": { "glyph": "bad", "text": "no record for this boot", "next": null },
       "not_read": { "glyph": "none", "text": "not read", "next": null }
     },
     "unit_result": {

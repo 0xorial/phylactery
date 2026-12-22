@@ -31,7 +31,7 @@
     "enum_env_kind": { "enum": ["installed", "stick"] },
     "enum_volumes": { "enum": ["none_found", "locked", "passphrase_refused", "opened_readonly", "open_failed"] },
     "enum_role": { "enum": ["terra", "luna"] },
-    "enum_stage": { "enum": ["secured", "boot1_keys_enrolled", "boot1_enroll_failed", "boot2_bind_incomplete", "boot2_bound_reboot_pending", "extra_key_slot", "no_recovery_slot", "not_read"] },
+    "enum_stage": { "enum": ["secured", "boot1_keys_enrolled", "boot1_enroll_failed", "boot2_bind_incomplete", "boot2_bound_reboot_pending", "extra_key_slot", "no_recovery_slot", "slots_not_in_order", "enrolled_reboot_pending", "volumes_not_checked", "not_read"] },
     "enum_enroll_failure": { "enum": ["efivars_immutable", "not_setup_mode", "unknown"] },
     "enum_bind_failure": { "enum": ["unit_failed", "unit_not_run", "unknown"] },
     "enum_secure_boot": { "enum": ["enforcing", "off_setup_mode", "off_user_mode", "not_read"] },
@@ -39,8 +39,12 @@
     "enum_profile": { "enum": ["default", "firstboot"] },
     "enum_tpm_bound": { "enum": ["bound", "unbound", "not_read"] },
     "enum_key_slots": {
-      "description": "What the LUKS header of a volume holds. recovery_and_tpm: one TPM slot and one other, the finished state. extra_slot: more. no_recovery: TPM slots only. no_tpm: none the TPM opens.",
-      "enum": ["recovery_and_tpm", "extra_slot", "no_recovery", "no_tpm", "not_read"]
+      "description": "What the LUKS header of a volume holds. recovery_and_tpm: one TPM slot and one other, the finished state. extra_slot: more. no_recovery: TPM slots only. no_tpm: none the TPM opens. not_in_order: one of each, but the TPM slot's policy does not name PCR 15, the volumes opened before this one.",
+      "enum": ["recovery_and_tpm", "extra_slot", "no_recovery", "no_tpm", "not_in_order", "not_read"]
+    },
+    "enum_volume_check": {
+      "description": "What the initrd's check of the volumes came to in this boot (modules/volume-check.nix writes it). checking: it started and did not reach the last volume. enrolled_since: tpm-enroll ran after it. no_record: the boot left none. not_read: the stick, whose own boot says nothing about the installed system.",
+      "enum": ["checked", "not_recorded", "esp_not_mounted", "list_not_used", "disk_missing", "first_boot_profile", "no_tpm", "no_sha256_pcrs", "tpm_unusable", "checking", "enrolled_since", "no_record", "not_read"]
     },
     "slot_numbers": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 31 } },
     "enum_unit_result": { "enum": ["success", "failed", "skipped", "not_run"] },
@@ -130,6 +134,10 @@
         "bind_failure": { "$ref": "#/$defs/enum_bind_failure" },
         "secure_boot": { "$ref": "#/$defs/enum_secure_boot" },
         "esp_key": { "$ref": "#/$defs/enum_esp_key" },
+        "volume_check": { "type": "object", "additionalProperties": false, "required": ["state", "reason"], "properties": {
+          "state": { "$ref": "#/$defs/enum_volume_check" },
+          "reason": { "type": ["string", "null"], "description": "Why the volumes were not checked, as the initrd wrote it. null: the state says it all." }
+        } },
         "devices": { "type": "array", "items": {
           "type": "object", "additionalProperties": false, "required": ["name", "device", "tpm_bound", "key_slots", "slots"],
           "properties": { "name": { "type": "string" }, "device": { "type": "string" }, "tpm_bound": { "$ref": "#/$defs/enum_tpm_bound" },
@@ -142,7 +150,7 @@
           "properties": { "secureboot-enroll": { "$ref": "#/$defs/unit" }, "tpm-auto-enroll": { "$ref": "#/$defs/unit" } } }
       },
       "if": { "properties": { "read": { "$ref": "#/$defs/read_ok" } } },
-      "then": { "required": ["stage", "secure_boot", "esp_key", "devices", "units"],
+      "then": { "required": ["stage", "secure_boot", "esp_key", "volume_check", "devices", "units"],
         "allOf": [
           { "if": { "properties": { "stage": { "const": "boot1_enroll_failed" } } }, "then": { "required": ["enroll_failure"] } },
           { "if": { "properties": { "stage": { "const": "boot2_bind_incomplete" } } }, "then": { "required": ["bind_failure"] } }

@@ -104,14 +104,17 @@ what each "profile" means.
 - **Symptom:** TPM refused to release the key after a kernel/UKI update.
 - **Cause:** binding to measured-boot PCRs (e.g. 11) changes on every kernel/initrd
   change.
-- **Fix:** bind **PCR7 only** (Secure Boot state). Overridable to `"7+11"` for stricter
-  binding at the cost of re-enrollment on UKI changes.
+- **Fix:** do not bind to the value of PCR 11. (A signed policy or systemd-pcrlock would
+  follow the updates; lanzaboote at the pinned revision supports neither.) The slots are bound to PCR 7 (Secure Boot state),
+  12 and 13 (zero: nothing loaded beside the signed image) and 15 (the volumes opened
+  before), none of which a kernel update changes. Until #12 it was PCR 7 alone, which a
+  swapped volume passes ([key-slots.md](key-slots.md)).
 
 ### systemd v256 auto-pcrlock breaks unseal
 - **Symptom:** PCR7 matches, but unseal still returns `Invalid argument`.
 - **Cause:** since v256 `systemd-cryptenroll` auto-binds to
   `/var/lib/systemd/pcrlock.json` if present — but that file isn't in the initrd.
-- **Fix:** enroll with `--tpm2-pcrlock=` (empty) for a plain PCR7 binding.
+- **Fix:** enroll with `--tpm2-pcrlock=` (empty) for a plain PCR binding.
 
 ### `tpm-unlock-status` FAILED on boot 1 looks like failure but isn't
 - **Symptom:** `[FAILED] Assert LUKS reached the TPM + Secure Boot secured end-state`.
@@ -335,7 +338,7 @@ what each "profile" means.
 
 ### Initrd emergency shell without password
 - **Was:** `boot.initrd.systemd.emergencyAccess = true` for everyone. The initrd is
-  the context PCR7 blesses, so an unauthenticated root shell there can ask the TPM
+  the context the TPM policy blesses, so an unauthenticated root shell there can ask the TPM
   to unseal (`cryptsetup open --token-only`) whenever emergency is reached for a
   non-crypto reason - a missing data disk is enough. The TPM measures which code
   runs, not who types at it, so a stolen machine goes from "boots but I can't log

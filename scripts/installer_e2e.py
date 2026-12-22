@@ -10,7 +10,7 @@ unattended lifecycle:
       -> firstboot profile unlocks via the ESP key (SB still in setup mode)
          + activation creates SB keys, secureboot-enroll enrolls them
       -> reboot (SB now enforcing)
-      -> firstboot unlocks via the key; tpm-auto-enroll binds PCR7, clears the
+      -> firstboot unlocks via the key; tpm-auto-enroll binds the TPM, clears the
          firstboot boot-entry override, removes the key's slot from every volume
          and wipes the file. Checked with a copy of LUKSKEY.BIN saved on boot 1
          (it opens nothing any more) and on the raw ESP (neither the key nor the
@@ -1126,7 +1126,7 @@ def main() -> int:
             return 0
 
         # ---- Phase 3: SB now enforcing -> firstboot unlocks via the key, then
-        #      tpm-auto-enroll binds PCR7, wipes the key, clears the override ---- #
+        #      tpm-auto-enroll binds the TPM, wipes the key, clears the override ---- #
         reboot_and_expect_unattended(child, "phase3 (SB enforcing -> TPM bind)")
         # tpm-auto-enroll binds the LUKS devices SEQUENTIALLY (sys is bound
         # LAST) and is slow (argon2, ~20s), running in the background while we
@@ -1190,9 +1190,14 @@ def main() -> int:
             "  && echo FIRSTBOOT_PROFILE || echo STEADY_PROFILE; "
             "test -e /boot/LUKSKEY.BIN && echo KEY_PRESENT || echo KEY_WIPED; "
             "cryptsetup luksDump /dev/disk/by-partlabel/sys | grep -qi tpm2 "
-            "  && echo TPM2_BOUND || echo TPM2_MISSING"
+            "  && echo TPM2_BOUND || echo TPM2_MISSING; "
+            "cat /run/phylactery/volume-check; journalctl -b -u 'phylactery-volume-check*' -o cat --no-pager; "
+            "systemctl is-active tpm-unlock-status"
         ).stdout
         print(r)
+        # #12: the initrd checked every volume of this boot against the signed list.
+        if "state=checked" not in r:
+            raise RuntimeError("phase4: the initrd did not check the volumes")
         # The key is gone, so reaching login proves the TPM released the key; the
         # steady (non-firstboot) profile proves the override was cleared.
         if "STEADY_PROFILE" not in r:

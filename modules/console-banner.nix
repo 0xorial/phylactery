@@ -2,10 +2,11 @@
 # in tpm-unlock.nix). A standalone tool so test/console-banner-test.sh can drive
 # it with fake firmware variables and a stub cryptsetup (checks.console-banner).
 # Usage: phylactery-console-banner NAME=DEVICE...
-#   env: EFIVARS_DIR, ISSUE_FILE, KEY_FILE (defaults: the real paths)
+#   env: EFIVARS_DIR, ISSUE_FILE, KEY_FILE, CHECK_FILE (defaults: the real paths)
 # cryptsetup comes from the caller's PATH (the unit's `path`), not runtimeInputs,
 # so the test's stub is the one found (phylactery-luks-slots does the same).
-{ pkgs, keyFile, luksSlots ? import ./luks-slots.nix { inherit pkgs; } }:
+{ pkgs, keyFile, luksSlots ? import ./luks-slots.nix { inherit pkgs; }
+, volumeCheck ? import ./volume-check.nix { inherit pkgs; } }:
 
 pkgs.writeShellApplication {
   name = "phylactery-console-banner";
@@ -14,6 +15,7 @@ pkgs.writeShellApplication {
     efi="''${EFIVARS_DIR:-/sys/firmware/efi/efivars}"
     issue="''${ISSUE_FILE:-/etc/issue.d/phylactery.issue}"
     keyfile="''${KEY_FILE:-${keyFile}}"
+    checkfile="''${CHECK_FILE:-${volumeCheck.stateFile}}"
 
     # efivar NAME: the value byte; empty when the variable is absent; "not_read"
     # when it exists and od fails (od's error and ours go to the journal).
@@ -43,7 +45,8 @@ pkgs.writeShellApplication {
     sb=$(efivar SecureBoot); setup=$(efivar SetupMode)
 
     # norecovery, extra: bound volumes whose slots are not exactly recovery + TPM.
-    bound=() unbound=() unread=() norecovery=() extra=() extradev="" noredev=""
+    # unplaced: the TPM slot opens whatever was opened before it (#12).
+    bound=() unbound=() unread=() norecovery=() extra=() unplaced=() extradev=""
     for pair in "$@"; do
       name="''${pair%%=*}" dev="''${pair#*=}"
       if line=$(phylactery-luks-slots "$dev"); then
@@ -51,7 +54,8 @@ pkgs.writeShellApplication {
         case "$class" in
           recovery_and_tpm) bound+=("$name") ;;
           no_tpm) unbound+=("$name") ;;
-          no_recovery) bound+=("$name"); norecovery+=("$name"); noredev="''${noredev:-$dev}" ;;
+          no_recovery) bound+=("$name"); norecovery+=("$name") ;;
+          not_in_order) bound+=("$name"); unplaced+=("$name") ;;
           extra_slot) bound+=("$name"); extra+=("$name (TPM slots $tpm, other slots $other)"); extradev="''${extradev:-$dev}" ;;
           *)
             echo "phylactery-luks-slots $dev ($name) gave an unknown class '$class'" >&2
@@ -69,6 +73,40 @@ pkgs.writeShellApplication {
     ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}') || ip=""  # discard-ok: no route yet, the banner prints <ip>
     keystate=gone; [ -f "$keyfile" ] && keystate=present
 
+    # What the initrd wrote about its check of the volumes (volume-check.nix).
+    check=no_record reason=""
+    checknext="NEXT: if nobody else changed a disk: tpm-enroll --force, then reboot; docs/key-slots.md."
+    if [ -e "$checkfile" ]; then
+      check=""
+      while IFS='=' read -r key value; do
+        case "$key" in state) check="$value" ;; reason) reason="$value" ;; esac
+      done < "$checkfile" || echo "$checkfile: read failed" >&2
+    fi
+    case "$check" in
+      checked|enrolled_since) checktext="" ;;
+      not_recorded) checktext="no volume list on the ESP" ;;
+      list_not_used) checktext="the volume list was refused: ''${reason:-no reason recorded}" ;;
+      esp_not_mounted)
+        checktext="the initrd did not mount the ESP"
+        checknext="NEXT: journalctl -b -g phylactery-esp has the cause; docs/key-slots.md." ;;
+      disk_missing)
+        checktext="no disk for ''${reason:-a volume}"
+        checknext="NEXT: put the disk back and reboot, or replace it: docs/add-mirror-disk.md." ;;
+      first_boot_profile) checktext="" ;;
+      no_tpm|no_sha256_pcrs|tpm_unusable)
+        case "$check" in
+          no_tpm) checktext="this machine shows no TPM" ;;
+          no_sha256_pcrs) checktext="the TPM has no SHA-256 PCRs" ;;
+          tpm_unusable) checktext="the TPM does not work: ''${reason:-no reason recorded}" ;;
+        esac
+        checknext="NEXT: look at the TPM in the firmware setup; docs/key-slots.md." ;;
+      checking) checktext="the check did not finish" ;;
+      no_record)
+        checktext="the initrd left no record"
+        checknext="NEXT: reboot into the present system: this boot's was built before the volumes were checked." ;;
+      *) echo "$checkfile has an unknown state '$check'" >&2; check=not_read; checktext="" ;;
+    esac
+
     # What the stage rests on and was not read. SetupMode matters only while
     # Secure Boot is not enforcing, the LUKS headers only once it is.
     gaps=()
@@ -76,6 +114,7 @@ pkgs.writeShellApplication {
       if [ "''${#unread[@]}" = 1 ]; then gaps+=("the LUKS header of ''${unread[0]}")
       else gaps+=("the LUKS headers of $(join_and "''${unread[@]}")"); fi
     fi
+    [ "$sb" = 1 ] && [ "$check" = not_read ] && gaps+=("the volume check's record $checkfile")
     [ "$sb" = not_read ] && gaps+=("the firmware variable SecureBoot")
     [ "$sb" != 1 ] && [ "$setup" = not_read ] && gaps+=("the firmware variable SetupMode")
 
@@ -101,13 +140,23 @@ pkgs.writeShellApplication {
       [ "''${#unbound[@]}" -gt 0 ] && [ "$keystate" = present ] && next="$next Still boots via the ESP key until this is fixed."
     elif [ "''${#norecovery[@]}" -gt 0 ]; then
       stage="NO RECOVERY SLOT: only the TPM opens $(join_and "''${norecovery[@]}"); a TPM or board failure loses the data."
-      next="NEXT: systemd-cryptenroll --unlock-tpm2-device=auto --password $noredev"
+      next="NEXT: copy the data off, then re-create the volume (no slot can be added now); docs/key-slots.md."
     elif [ "''${#extra[@]}" -gt 0 ]; then
       stage="EXTRA KEY SLOT: $(join_and "''${extra[@]}"); a key besides the recovery passphrase and the TPM may open it."
       next="NEXT: cryptsetup open --test-passphrase -v $extradev names the recovery passphrase's slot; docs/key-slots.md."
-    elif [ "$profile" = firstboot ]; then
-      stage="BOOT 2 done: TPM bound, first-boot key removed from every volume and wiped."
-      next="NEXT: reboot once more (Ctrl+Alt+Del) - boots the clean TPM-only profile."
+    elif [ "''${#unplaced[@]}" -gt 0 ]; then
+      stage="NOT BOUND TO THE DISKS: whoever swaps a disk gets the key of $(join_and "''${unplaced[@]}") from the TPM."
+      next="NEXT: tpm-enroll, with the recovery passphrase, then reboot; docs/key-slots.md."
+      [ "$check" != no_record ] || next="NEXT: reboot once; then tpm-enroll, with the recovery passphrase; then reboot; docs/key-slots.md."
+    elif [ "$check" = first_boot_profile ]; then
+      stage="TPM BOUND, no first-boot key left; this boot used the first-boot profile, which does not check the volumes."
+      next="NEXT: reboot (Ctrl+Alt+Del) - boots the TPM-only profile, which does. After a disk change: tpm-enroll first."
+    elif [ "$check" = enrolled_since ]; then
+      stage="TPM BOUND AGAIN: every volume is bound; this boot started before that."
+      next="NEXT: reboot once (Ctrl+Alt+Del) - that boot checks the volumes."
+    elif [ "$check" != checked ]; then
+      stage="VOLUMES NOT CHECKED in this boot: $checktext."
+      next="$checknext"
     else
       stage="SECURED: Secure Boot enforcing, TPM-only unlock, no key on disk."
       next="Nothing to do."

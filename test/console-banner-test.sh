@@ -3,7 +3,8 @@
 # efivars and a stub cryptsetup. Catches: a LUKS header or firmware variable
 # that could not be read being shown as "unbound" / "OFF" (the wording before
 # #22 item 4); a volume with a third key slot, or without a recovery slot, being
-# shown as SECURED (#13); and the regular stages changing.
+# shown as SECURED (#13); a TPM slot bound to PCR 7 alone, or a boot that did not
+# check its volumes, being shown as SECURED (#12); and the regular stages changing.
 # Usage: console-banner-test.sh /path/to/phylactery-console-banner
 set -euo pipefail
 banner="$1"
@@ -17,12 +18,14 @@ cat >> "$work/bin/cryptsetup" <<'STUB'
 # luksDump --dump-json-metadata DEVICE, the last argument naming the slots:
 # *-bound recovery 1 + TPM 2; *-unbound first-boot 0 + recovery 1, no token;
 # *-stale a token whose slot was killed; *-extra first-boot 0 still there;
-# *-twotpm two TPM slots; *-norecovery the TPM slot alone; else an error.
+# *-twotpm two TPM slots; *-norecovery the TPM slot alone; *-pcr7 as -bound, the
+# TPM slot bound to PCR 7 alone; else an error.
 [ "$1 $2" = "luksDump --dump-json-metadata" ] || { echo "stub cryptsetup: unexpected call: $*" >&2; exit 1; }
 slot() { printf '"%s":{"type":"luks2"}' "$1"; }
-tpm() { printf '"%s":{"type":"systemd-tpm2","keyslots":[%s]}' "$1" "$2"; }
+tpm() { printf '"%s":{"type":"systemd-tpm2","keyslots":[%s],"tpm2-pcrs":[%s]}' "$1" "$2" "${3:-7,12,13,15}"; }
 case "$3" in
   *-bound) echo "{\"keyslots\":{$(slot 1),$(slot 2)},\"tokens\":{$(tpm 0 '"2"')}}" ;;
+  *-pcr7) echo "{\"keyslots\":{$(slot 1),$(slot 2)},\"tokens\":{$(tpm 0 '"2"' 7)}}" ;;
   *-unbound) echo "{\"keyslots\":{$(slot 0),$(slot 1)},\"tokens\":{}}" ;;
   *-stale) echo "{\"keyslots\":{$(slot 1)},\"tokens\":{$(tpm 0 '')}}" ;;
   *-extra) echo "{\"keyslots\":{$(slot 0),$(slot 1),$(slot 2)},\"tokens\":{$(tpm 0 '"2"')}}" ;;
@@ -35,6 +38,8 @@ chmod +x "$work/bin/cryptsetup"
 
 fails=0
 key="$work/no-key"
+check="$work/check"
+printf 'state=checked\nreason=\n' > "$check"
 # run NAME SB(1|0|dir|absent) -- DEVICES... ; then expect lines
 run() {
   local name="$1" sb="$2"; shift 3
@@ -45,7 +50,7 @@ run() {
     *) printf "\x07\x00\x00\x00\x0$sb" > "$work/efi/SecureBoot-$g" ;;
   esac
   printf '\x07\x00\x00\x00\x00' > "$work/efi/SetupMode-$g"
-  PATH="$work/bin:$PATH" EFIVARS_DIR="$work/efi" ISSUE_FILE="$work/issue" KEY_FILE="$key" \
+  PATH="$work/bin:$PATH" EFIVARS_DIR="$work/efi" ISSUE_FILE="$work/issue" KEY_FILE="$key" CHECK_FILE="$check" \
     "$banner" "$@" 2>"$work/stderr"
   current="$name"
 }
@@ -93,7 +98,43 @@ expect "EXTRA KEY SLOT: sys1 (TPM slots 2,10, other slots 1);"
 
 run "no recovery slot, before an extra slot" 1 -- sys1=/dev/x-norecovery data2=/dev/x-extra
 expect "NO RECOVERY SLOT: only the TPM opens sys1; a TPM or board failure loses the data."
-expect "NEXT: systemd-cryptenroll --unlock-tpm2-device=auto --password /dev/x-norecovery"
+expect "NEXT: copy the data off, then re-create the volume (no slot can be added now)"
+
+run "bound before #12" 1 -- sys1=/dev/x-pcr7 data2=/dev/x-pcr7
+expect "NOT BOUND TO THE DISKS: whoever swaps a disk gets the key of sys1 and data2 from the TPM."
+expect "NEXT: tpm-enroll, with the recovery passphrase, then reboot"
+mv "$check" "$check.away"
+run "bound before #12, not booted since the update" 1 -- sys1=/dev/x-pcr7
+expect "NEXT: reboot once; then tpm-enroll, with the recovery passphrase; then reboot"
+mv "$check.away" "$check"
+
+run "extra slot, before one bound before #12" 1 -- sys1=/dev/x-pcr7 data2=/dev/x-extra
+expect "EXTRA KEY SLOT: data2"
+
+# Every state of the volume check, each with bound volumes.
+while IFS='|' read -r state reason want next; do
+  printf 'state=%s\nreason=%s\n' "$state" "$reason" > "$check"
+  run "volume check $state" 1 -- sys1=/dev/x-bound
+  expect "$want"
+  expect "NEXT: $next"
+done <<'STATES'
+not_recorded||VOLUMES NOT CHECKED in this boot: no volume list on the ESP.|if nobody else changed a disk: tpm-enroll --force
+list_not_used|it has no signature line|VOLUMES NOT CHECKED in this boot: the volume list was refused: it has no signature line.|if nobody else changed a disk: tpm-enroll --force
+esp_not_mounted||VOLUMES NOT CHECKED in this boot: the initrd did not mount the ESP.|journalctl -b -g phylactery-esp
+disk_missing|data2-crypt, /dev/disk/by-partlabel/data2|VOLUMES NOT CHECKED in this boot: no disk for data2-crypt, /dev/disk/by-partlabel/data2.|put the disk back
+first_boot_profile||TPM BOUND, no first-boot key left; this boot used the first-boot profile|reboot (Ctrl+Alt+Del)
+no_tpm||VOLUMES NOT CHECKED in this boot: this machine shows no TPM.|look at the TPM
+no_sha256_pcrs||VOLUMES NOT CHECKED in this boot: the TPM has no SHA-256 PCRs.|look at the TPM
+tpm_unusable|PCR 15 could not be read.|VOLUMES NOT CHECKED in this boot: the TPM does not work: PCR 15 could not be read.|look at the TPM
+checking||VOLUMES NOT CHECKED in this boot: the check did not finish.|if nobody else changed a disk: tpm-enroll --force
+enrolled_since||TPM BOUND AGAIN: every volume is bound; this boot started before that.|reboot once
+nonsense||NOT READ: the volume check's record|journalctl
+STATES
+rm "$check"
+run "volume check without a record" 1 -- sys1=/dev/x-bound
+expect "VOLUMES NOT CHECKED in this boot: the initrd left no record."
+expect "NEXT: reboot into the present system"
+printf 'state=checked\nreason=\n' > "$check"
 
 key="$work/key"; : > "$key"
 run "bound, key file still there" 1 -- sys1=/dev/x-extra
@@ -105,4 +146,4 @@ run "unbound, key file still there" 1 -- sys1=/dev/x-unbound
 expect "Still boots via the ESP key until this is fixed."
 
 [ "$fails" = 0 ] || { echo "$fails failure(s)"; exit 1; }
-echo "PASS: console banner, 12 cases"
+echo "PASS: console banner, 27 cases"

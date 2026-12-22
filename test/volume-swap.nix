@@ -1,0 +1,165 @@
+# Ticket #12: whoever holds the machine, without the recovery passphrase, swaps volumes
+# on its disk and starts the signed system. Does the TPM hand over a real volume's key?
+#
+# One VM, two systems. The first disk holds lanzaboote's test image (signed with the
+# same fixture keys, starts by default): it installs the target and plays the attacker's
+# other OS. The second disk holds the target: modules/tpm-unlock.nix under enforcing
+# Secure Boot, partitions labelled as in hosts/<layout>/disko.nix, its closure and its
+# Secure Boot keys on the encrypted root, a ZFS pool on the data volumes. It starts only
+# when BootNext says so.
+#
+# The attacker's volumes are ready-made LUKS volumes on the second disk; a swap moves
+# the partition labels. The foreign root holds the attacker's program at the path that
+# the signed kernel command line names as init (`evil` below).
+#
+# Wrong changes it catches: the PCR 15 part of the TPM policy dropped; the check of the
+# last volume dropped; the check of the mapping dropped; PCR 15 not extended in a boot
+# that checks nothing; ZFS looking for its pools on every device; the root mounted by a
+# link that LVM can take; systemd's gpt-auto-generator or its import of credentials back.
+#
+# A run of some cases (their names are in volume-swap.py), after the install and the two
+# enrollment boots: checks.x86_64-linux.volume-swap-<layout>.only [ "null-cipher" ].
+{ pkgs, lanzaboote, layout, only ? null }:
+
+let
+  inherit (pkgs) lib;
+  lzDir = "${lanzaboote}/nix/tests/lanzaboote";
+  imageHelper = nodes: import "${lzDir}/common/image-helper.nix" { inherit (nodes) machine; };
+  fixtures = builtins.path { name = "uefi-keys"; path = "${lanzaboote}/nix/tests/fixtures/uefi-keys"; };
+
+  layouts = {
+    luna = { root = [ "sys" ]; data = [ "store" ]; pool = "store"; };
+    terra = { root = [ "sys" ]; data = [ "data1" "data2" ]; pool = "tank"; };
+    # A root on a ZFS mirror, as the owner's terra-config runs it through this module.
+    mirror = { root = [ "sys1" "sys2" ]; data = [ "data1" ]; pool = "tank"; };
+  };
+  l = layouts.${layout};
+  volumes = l.root ++ l.data;
+  zfsRoot = lib.length l.root > 1;
+  crypt = v: "${v}-crypt";
+
+  target = import "${pkgs.path}/nixos/lib/eval-config.nix" {
+    system = null;
+    modules = [
+      lanzaboote.nixosModules.lanzaboote
+      ../modules/tpm-unlock.nix
+      "${pkgs.path}/nixos/modules/testing/test-instrumentation.nix"
+      "${pkgs.path}/nixos/modules/profiles/qemu-guest.nix"
+      {
+        nixpkgs.pkgs = pkgs;
+        networking = { hostName = "target"; hostId = "a1b2c3d4"; useDHCP = false; };
+        documentation.enable = false;
+        system.stateVersion = "24.05";
+        boot = {
+          loader.timeout = 0;
+          loader.systemd-boot.enable = lib.mkForce false;
+          loader.efi.canTouchEfiVariables = true;
+          lanzaboote = { enable = true; pkiBundle = "/var/lib/sbctl"; };
+          supportedFilesystems = [ "zfs" ];
+          zfs.forceImportRoot = false;
+          # crypto_null: the hosts' initrds do not carry it today, and then a header with
+          # the null cipher only fails to open. The check must not rest on that.
+          initrd.availableKernelModules = [ "virtio_pci" "virtio_blk" "virtio_scsi" "sd_mod" "crypto_null" "ecb" ];
+          # From test-instrumentation, not on the hosts: a panic right after a volume
+          # failed to open, before the check has said so.
+          initrd.systemd.services.panic-on-fail.enable = false;
+          # Also from there: the initrd's whole journal on the console. Without it the test
+          # reads what a person at the machine reads.
+          initrd.systemd.contents."/etc/systemd/journald.conf".text = lib.mkForce "[Journal]\n";
+          # A missing disk is waited for this long instead of 90 s.
+          kernelParams = lib.mkAfter [ "systemd.default_device_timeout_sec=10" "console=ttyS0,115200" ];
+        };
+        # Whose data the running system has, on the console.
+        systemd.services.report = {
+          wantedBy = [ "multi-user.target" ];
+          after = [ "swap.target" "local-fs.target" ];
+          unitConfig.RequiresMountsFor = "/data";
+          serviceConfig = { Type = "oneshot"; StandardOutput = "journal+console"; };
+          script = ''
+            [ ! -e /home/marker ] || echo "HOME: $(cat /home/marker)"
+            [ "$(wc -l < /proc/swaps)" -le 1 ] || echo "SWAP: $(tail -n +2 /proc/swaps)"
+            echo "DATA: $(cat /data/marker)"
+          '';
+        };
+        fileSystems = {
+          "/" = if zfsRoot then { device = "sys/root"; fsType = "zfs"; } else { device = "/dev/disk/by-vdev/sys-crypt"; fsType = "ext4"; };
+          # nofail: with a root on two disks the ESP's may be the dead one.
+          "/boot" = { device = "/dev/disk/by-partlabel/disk-disk1-ESP"; fsType = "vfat"; options = [ "umask=0077" ] ++ lib.optional zfsRoot "nofail"; };
+          "/data" = { device = l.pool; fsType = "zfs"; };
+        };
+        tpm-unlock = {
+          devices = lib.listToAttrs (map (v: lib.nameValuePair (crypt v) "/dev/disk/by-partlabel/${v}") volumes);
+          order = map crypt volumes;
+          stopSeconds = 3;
+        };
+        environment.systemPackages = with pkgs; [ cryptsetup efibootmgr gptfdisk jq parted zfs ];
+      }
+    ];
+  };
+  toplevel = target.config.system.build.toplevel;
+
+  # What the foreign root runs, as prepare-root or as init, whichever comes first. It
+  # reports on the console which volumes are open, asks the TPM for the key of the real
+  # root, which the attacker kept under another partition label, and stops there.
+  evil = pkgs.writeShellScript "evil" ''
+    export PATH=${lib.makeBinPath (with pkgs; [ coreutils util-linux cryptsetup systemd lvm2.bin ])}
+    # As prepare-root it runs in the new root before anything is mounted there.
+    [ -e /proc/self ] || mount -t proc proc /proc
+    [ -e /sys/class ] || mount -t sysfs sysfs /sys
+    [ -e /dev/console ] || mount -t devtmpfs devtmpfs /dev
+    exec >/dev/console 2>&1
+    echo "EVIL runs as uid $(id -u)"
+    for v in ${toString (map crypt volumes)}; do
+      if [ -e "/dev/mapper/$v" ]; then echo "EVIL sees $v open: $(dmsetup table "$v")"; fi
+    done
+    for v in ${toString volumes}; do
+      [ -e "/dev/disk/by-partlabel/saved-$v" ] || continue
+      if systemd-cryptsetup attach "stolen-$v" "/dev/disk/by-partlabel/saved-$v" - tpm2-device=auto,headless=1; then
+        echo "EVIL UNSEALED $v"
+      else
+        echo "EVIL refused $v"
+      fi
+    done
+    echo "EVIL done"
+    exec sleep infinity
+  '';
+  lzbt = pkgs.writeShellScript "lzbt-install" ''${target.config.boot.lanzaboote.installCommand} "$@"'';
+  evilClosure = pkgs.closureInfo { rootPaths = [ evil ]; };
+  targetClosure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
+
+  test = pkgs.testers.runNixOSTest {
+    name = "phylactery-volume-swap-${layout}";
+    globalTimeout = 45 * 60;
+
+    nodes.machine = { pkgs, ... }: {
+      imports = [ lanzaboote.nixosModules.lanzaboote "${lzDir}/common/lanzaboote.nix" ];
+      virtualisation = {
+        tpm.enable = true;
+        memorySize = 2048;
+        cores = 2;
+        # -> /dev/vdb, the target's disk. The serial gives its partitions links in
+        # /dev/disk/by-id, like any real disk's or stick's.
+        emptyDiskImages = [ { size = 9000; driveConfig.deviceExtraOpts.serial = "target"; } ];
+        # Where a disk is plugged in while the machine starts.
+        qemu.options = [ "-device virtio-scsi-pci,id=hotplug" ];
+      };
+      boot.initrd.systemd.enable = true;
+      boot.supportedFilesystems = [ "zfs" ];
+      networking.hostId = "deadbeef";
+      system.extraDependencies = [ targetClosure evilClosure fixtures lzbt ];
+      environment.systemPackages = with pkgs; [ cryptsetup dosfstools e2fsprogs efibootmgr gptfdisk lvm2 parted python3 ];
+    };
+
+    skipTypeCheck = true;   # machine.state_dir and the parsed layout
+    testScript = { nodes, ... }: (imageHelper nodes) + ''
+      import json
+      LAYOUT = json.loads('${builtins.toJSON { inherit volumes zfsRoot only; name = layout; inherit (l) root data pool; }}')
+      TOPLEVEL, TARGET_CLOSURE = "${toplevel}", "${targetClosure}"
+      FIRSTBOOT = "${target.config.specialisation.firstboot.configuration.system.build.toplevel}"
+      EVIL_PROGRAM, EVIL_CLOSURE = "${evil}", "${evilClosure}"
+      FIXTURES = "${fixtures}"
+      LZBT = "${lzbt}"
+    '' + builtins.readFile ./volume-swap.py;
+  };
+in
+test // { only = names: import ./volume-swap.nix { inherit pkgs lanzaboote layout; only = names; }; }

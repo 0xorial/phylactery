@@ -35,6 +35,10 @@
       "stage": "boot2_bind_incomplete",
       "secure_boot": "enforcing",
       "esp_key": "present",
+      "volume_check": {
+        "state": "first_boot_profile",
+        "reason": null
+      },
       "devices": [
         {
           "name": "sys-crypt",

@@ -319,7 +319,10 @@
               luna.succeed("phylactery >/dev/null")
         '';
       };
-    } // import ./test/secure-boot.nix { inherit pkgs lanzaboote; });
+    } // import ./test/secure-boot.nix { inherit pkgs lanzaboote; }
+      # Volumes swapped on the disk of a signed system (#12), per disk layout.
+      // lib.listToAttrs (map (layout: lib.nameValuePair "volume-swap-${layout}"
+        (import ./test/volume-swap.nix { inherit pkgs lanzaboote layout; })) [ "luna" "terra" "mirror" ]));
 
   };
 }

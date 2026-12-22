@@ -41,6 +41,10 @@
       "stage": "not_read",
       "secure_boot": "not_read",
       "esp_key": "absent",
+      "volume_check": {
+        "state": "no_record",
+        "reason": null
+      },
       "devices": [],
       "units": {
         "secureboot-enroll": {

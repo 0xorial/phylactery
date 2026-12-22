@@ -14,6 +14,10 @@
     sys-crypt = "/dev/disk/by-partlabel/sys";
     store-crypt = "/dev/disk/by-partlabel/store";
   };
+  # disko says /dev/mapper/sys-crypt, a link that another disk can take over (tpm-unlock.nix).
+  fileSystems."/".device = lib.mkForce "/dev/disk/by-vdev/sys-crypt";
+  # The order of the unlocks, the root's volume first (modules/volume-check.nix).
+  tpm-unlock.order = [ "sys-crypt" "store-crypt" ];
 
   # Backups arrive as ZFS replication from terra (syncoid pushes over SSH as
   # root; key authorized below). The store/backup/terra dataset is created by

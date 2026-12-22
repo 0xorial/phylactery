@@ -76,6 +76,10 @@
       "stage": "secured",
       "secure_boot": "enforcing",
       "esp_key": "absent",
+      "volume_check": {
+        "state": "not_read",
+        "reason": null
+      },
       "devices": [
         {
           "name": "sys-crypt",

@@ -99,6 +99,9 @@ def render_sections(doc: dict, texts: dict, now: datetime) -> list[str]:
         if t["next"]:
             L.append(f"  Next: {t['next']}")
         L.append(f"  Secure Boot {e['secure_boot'][u['secure_boot']]['text']}; first-boot key {e['esp_key'][u['esp_key']]['text']}")
+        c = u["volume_check"]
+        ct = _t(texts, "volume_check", c["state"])
+        L.append(f"  Volume check {_g(texts, ct['glyph'])} {ct['text']}{': ' + c['reason'] if c['reason'] else ''}")
         for d in u["devices"]:
             bt = _t(texts, "tpm_bound", d["tpm_bound"])
             kt = _t(texts, "key_slots", d["key_slots"])

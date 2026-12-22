@@ -11,9 +11,10 @@ corruption (checksums, scrub) but cannot repair it: there is no second copy.
 **You need the recovery passphrase** printed at install time. There is no way to
 add an encrypted disk to this pool without it.
 
-**Do not reboot between steps 4 and 5.** Until the TPM is enrolled, the new
-volume only opens with the passphrase, and a headless box waiting at a
-passphrase prompt is a trip to the machine.
+**Do not reboot between steps 5 and 6.** The rebuilt system opens one volume more
+than the volume list names; until `tpm-enroll` has written the new list, a boot asks
+for the passphrase, and a headless box waiting at a passphrase prompt is a trip to
+the machine.
 
 ## 1. Identify the new disk
 
@@ -51,30 +52,7 @@ zpool status tank        # resilver progress; the pool stays usable throughout
 `data1-crypt` is the existing vdev name as `zpool status` prints it — the LUKS
 mapper, not the raw partition.
 
-## 5. Enroll the TPM, before rebooting
-
-`tpm-auto-enroll` cannot do this for you. It enrolls using the first-boot key
-staged on the ESP, and that key was removed once the original volumes were
-bound ([key-slots.md](key-slots.md)). So enroll by hand; it will prompt for the
-recovery passphrase:
-
-```bash
-systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7 \
-  /dev/disk/by-partlabel/data2
-```
-
-`--tpm2-pcrlock=` empty is **required**, not decoration. Since systemd v256
-`cryptenroll` otherwise binds to `/var/lib/systemd/pcrlock.json`, which is not
-in the initrd, and the volume then fails to unseal at boot with `Invalid
-argument` even though PCR7 matches.
-
-Verify that it holds the recovery slot and the TPM slot before going further:
-
-```bash
-phylactery-luks-slots /dev/disk/by-partlabel/data2    # recovery_and_tpm 1 0
-```
-
-## 6. Declare it, then rebuild
+## 5. Declare it, then rebuild
 
 Add the disk to `hosts/terra/disks.json`:
 
@@ -85,9 +63,10 @@ Add the disk to `hosts/terra/disks.json`:
 }
 ```
 
-That single key flips three things: the disk2 layout appears in
-`hosts/terra/disko.nix`, the pool declaration becomes `mode = "mirror"`, and
-`data2-crypt` joins `tpm-unlock.devices` so it unlocks unattended.
+That single key flips four things: the disk2 layout appears in
+`hosts/terra/disko.nix`, the pool declaration becomes `mode = "mirror"`, `data2-crypt`
+joins `tpm-unlock.devices` so it unlocks unattended, and it becomes the last in
+`tpm-unlock.order`, which leaves the TPM slots of the others valid.
 
 ```bash
 nixos-rebuild switch --flake .#terra-x86_64-linux --target-host root@terra
@@ -96,12 +75,57 @@ nixos-rebuild switch --flake .#terra-x86_64-linux --target-host root@terra
 `disks.json` is gitignored, so keep a note of the ids somewhere — a rebuild from
 a fresh clone needs them.
 
+## 6. Enroll the TPM, before rebooting
+
+`tpm-auto-enroll` cannot do this for you: it enrolls with the first-boot key, which
+was removed once the original volumes were bound ([key-slots.md](key-slots.md)). On
+terra, after the rebuild; it asks for the recovery passphrase:
+
+```bash
+tpm-enroll
+```
+
+If it answers that this boot's initrd is from before the update, terra has not started
+once with the volume check: reboot now, type the passphrase if it asks, and run it then.
+
+It tries the passphrase on every volume before it changes anything, signs a volume
+list that includes `data2-crypt`, and binds the volumes whose TPM slot does not fit
+that list: here the new one alone. Verify:
+
+```bash
+phylactery-luks-slots /dev/disk/by-partlabel/data2    # recovery_and_tpm 1 0
+```
+
+From then on a generation from before step 5 asks for the passphrase when you boot
+it: the list names a volume it does not open.
+
 ## 7. Confirm, then reboot
 
 ```bash
 zpool status tank        # mirror-0 with two devices, resilver done
-tpm-unlock-status        # should pass
 ```
 
-Only reboot once the TPM token is present and the resilver has finished. After
-the reboot, `zpool status` should come up ONLINE with no passphrase prompt.
+Only reboot once `tpm-enroll` has finished without an error and the resilver is done.
+After the reboot, `zpool status` should come up ONLINE with no passphrase prompt, and
+`systemctl status tpm-unlock-status` should have passed: until that boot it says that
+the volumes were not checked since the enrollment.
+
+## When a disk dies
+
+The machine waits for the disk (90 seconds, systemd's default), says `NO DISK for` with the volume's name, and
+asks for the recovery passphrase: a boot with a missing disk is not checked and opens
+nothing from the TPM ([key-slots.md](key-slots.md)). It starts with the mirror degraded;
+the import waits for the missing half first, 200 seconds in the test VM.
+
+Replace the disk: steps 1 to 3, then
+
+```bash
+zpool status tank                                              # the name or number of the missing half
+zpool replace tank <missing half> /dev/mapper/data2-crypt      # in place of `zpool attach`
+tpm-enroll
+systemctl reboot
+```
+
+The swap test does this from the boot of the `-firstboot` entry, on the layout with two
+data disks. Or take the disk out of `disks.json`, rebuild, run `tpm-enroll`, and reboot
+(not tested).

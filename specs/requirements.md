@@ -27,7 +27,12 @@ Two-host NixOS setup (`terra` primary, `luna` backup).
   via an ESP key file) until the TPM is bound, then a clean default profile
   (TPM-only crypttab) - a key file in the crypttab breaks the TPM2 unseal, so the
   steady state must be clean
-- TPM auto-unlock on boot (bound to PCR7 only - Secure Boot state)
+- TPM auto-unlock on boot, bound to the Secure Boot state (PCR 7) and to the volumes
+  opened before (PCR 15); a kernel update needs no new enrollment
+- A boot with a signed volume list compares every volume with it, and one that was
+  swapped stops the boot before anything is mounted (#12). A boot without one (no list,
+  a missing disk, the `firstboot` profile) opens nothing from the TPM and compares
+  nothing: it needs the recovery passphrase
 - Recovery passphrase fallback if TPM fails; never written to a disk
 - After enrollment every volume holds two key slots: recovery passphrase and TPM
 
@@ -43,7 +48,7 @@ Two-host NixOS setup (`terra` primary, `luna` backup).
    passphrase, printed once; select the `firstboot` profile as the boot default
 2. Reboot into installed system — unattended (firstboot profile unlocks via the ESP key file)
 3. Enroll Secure Boot keys into firmware
-4. Once Secure Boot is enforcing, bind the TPM (PCR7), clear the `firstboot`
+4. Once Secure Boot is enforcing, sign the volume list, bind the TPM, clear the `firstboot`
    boot-entry override, remove the first-boot key's slot from every volume, and
    wipe `LUKSKEY.BIN`
 5. Done - subsequent boots use the clean default profile and unlock via TPM

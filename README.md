@@ -57,7 +57,7 @@ Self-hosting has a gap between resilience and security that commercial platforms
 ## Features
 
 - **Secure Boot**: Auto-generated keys, signed boot via lanzaboote
-- **TPM Unlock**: Unattended boot — a `firstboot` profile unlocks via an ESP key file until the TPM is bound (PCR7), then that key's slot is removed from every volume, the file is wiped and boot switches to a clean TPM-only profile; recovery passphrase, never written to a disk, as fallback ([key slots](docs/key-slots.md))
+- **TPM Unlock**: Unattended boot — a `firstboot` profile unlocks via an ESP key file until the TPM is bound, then that key's slot is removed from every volume, the file is wiped and boot switches to a clean TPM-only profile; recovery passphrase, never written to a disk, as fallback ([key slots](docs/key-slots.md)). The TPM releases a volume's key only under the enrolled Secure Boot keys and after the volumes before it; a boot with the signed volume list stops at a volume that is not the enrolled one, a boot without it needs the recovery passphrase and compares nothing
 - **ZFS**: Live snapshotting (point-in-time copies while the pool stays online), compression, sanoid schedules, checksummed replication (syncoid), auto-scrub
 
 ## Operator console and status page

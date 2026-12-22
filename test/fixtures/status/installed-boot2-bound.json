@@ -35,6 +35,10 @@
       "stage": "boot2_bound_reboot_pending",
       "secure_boot": "enforcing",
       "esp_key": "absent",
+      "volume_check": {
+        "state": "first_boot_profile",
+        "reason": null
+      },
       "devices": [
         {
           "name": "sys-crypt",

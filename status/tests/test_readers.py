@@ -4,7 +4,7 @@ and the lifecycle decision table.
 Wrong changes these catch: a parser that misreads OpenZFS's `zpool status -j`
 tree (vdev kinds, error counts, scrub times) or `zpool list -Hp`; a systemctl
 timestamp parse that drifts; a stage table that calls a box secured while a
-key is on the ESP, a volume is unbound, or a volume holds any slot besides
+key is on the ESP, a volume is unbound, this boot did not check its volumes, or a volume holds any slot besides
 recovery and TPM (the banner's own bug class); a config error that does not name
 its key.
 """
@@ -159,7 +159,8 @@ def units(enroll="skipped", bind="skipped", enroll_line=None, bind_line=None):
 ])
 def test_stage_decision_table(sb, key, bound, profile, u, expected):
     on_stick = profile is None   # the stick rows have no booted profile
-    assert stage_of(sb, key, [dev("sys-crypt", bound)], profile, u, on_stick=on_stick) == expected
+    check = {"default": "checked", "firstboot": "first_boot_profile", None: "not_read"}[profile]
+    assert stage_of(sb, key, [dev("sys-crypt", bound)], u, check, on_stick=on_stick) == expected
 
 
 def test_key_state_is_not_read_without_the_esp():
@@ -171,10 +172,10 @@ def test_key_state_is_not_read_without_the_esp():
     assert any(e["section"] == "unlock" and "ESP is not mounted" in e["message"] for e in errors)
 
 
-def luks2(slots, tpm_tokens=(), **more):
+def luks2(slots, tpm_tokens=(), pcrs=(7, 12, 13, 15), **more):
     """LUKS2 metadata as `cryptsetup luksDump --dump-json-metadata` prints it, cut to what is read."""
     return {"keyslots": {str(n): {"type": "luks2"} for n in slots},
-            "tokens": {str(i): {"type": "systemd-tpm2", "keyslots": [str(n) for n in ns]} for i, ns in enumerate(tpm_tokens)}, **more}
+            "tokens": {str(i): {"type": "systemd-tpm2", "keyslots": [str(n) for n in ns], "tpm2-pcrs": list(pcrs)} for i, ns in enumerate(tpm_tokens)}, **more}
 
 
 @pytest.mark.parametrize("metadata,expected", [
@@ -186,6 +187,10 @@ def luks2(slots, tpm_tokens=(), **more):
     # luksKillSlot on the TPM slot leaves its token behind, with an empty list or a stale number
     (luks2([1], [[]]), ("no_tpm", {"tpm": [], "other": [1]})),
     (luks2([1], [[2]]), ("no_tpm", {"tpm": [], "other": [1]})),
+    # bound before #12: PCR 7 alone. What is worse is said first.
+    (luks2([1, 2], [[2]], pcrs=[7]), ("not_in_order", {"tpm": [2], "other": [1]})),
+    (luks2([0, 1, 2], [[2]], pcrs=[7]), ("extra_slot", {"tpm": [2], "other": [0, 1]})),
+    (luks2([2], [[2]], pcrs=[7]), ("no_recovery", {"tpm": [2], "other": []})),
 ])
 def test_key_slots_by_role(metadata, expected):
     assert classify_slots(metadata) == expected
@@ -197,14 +202,46 @@ def test_key_slots_by_role(metadata, expected):
     (["recovery_and_tpm", "extra_slot"], "extra_key_slot"),
     (["recovery_and_tpm", "no_recovery"], "no_recovery_slot"),
     (["extra_slot", "no_recovery"], "no_recovery_slot"),
+    (["recovery_and_tpm", "not_in_order"], "slots_not_in_order"),
+    (["not_in_order", "extra_slot"], "extra_key_slot"),
 ])
 def test_secured_needs_exactly_recovery_and_tpm_on_every_volume(slots, expected, on_stick):
     devices = [dev(f"v{i}", "bound", s) for i, s in enumerate(slots)]
-    sb, profile = ("not_read", None) if on_stick else ("enforcing", "default")
-    assert stage_of(sb, "absent", devices, profile, units(), on_stick=on_stick) == (expected, None, None)
+    sb, check = ("not_read", "not_read") if on_stick else ("enforcing", "checked")
+    assert stage_of(sb, "absent", devices, units(), check, on_stick=on_stick) == (expected, None, None)
     if not on_stick:   # a reboot does not repair a slot, so it is not what the box asks for
-        firstboot = stage_of(sb, "absent", devices, "firstboot", units(bind="success"))[0]
+        firstboot = stage_of(sb, "absent", devices, units(bind="success"), "first_boot_profile")[0]
         assert firstboot == ("boot2_bound_reboot_pending" if expected == "secured" else expected)
+
+
+@pytest.mark.parametrize("text,check,stage", [
+    ("state=checked\nreason=\n", {"state": "checked", "reason": None}, "secured"),
+    ("state=not_recorded\nreason=\n", {"state": "not_recorded", "reason": None}, "volumes_not_checked"),
+    ("state=esp_not_mounted\nreason=\n", {"state": "esp_not_mounted", "reason": None}, "volumes_not_checked"),
+    ("state=disk_missing\nreason=data1-crypt, /dev/disk/by-partlabel/data1\n", {"state": "disk_missing", "reason": "data1-crypt, /dev/disk/by-partlabel/data1"}, "volumes_not_checked"),
+    ("state=no_sha256_pcrs\nreason=\n", {"state": "no_sha256_pcrs", "reason": None}, "volumes_not_checked"),
+    ("state=tpm_unusable\nreason=PCR 15 could not be read.\n", {"state": "tpm_unusable", "reason": "PCR 15 could not be read."}, "volumes_not_checked"),
+    # the -firstboot entry of whatever generation: no link to it exists here
+    ("state=first_boot_profile\nreason=\n", {"state": "first_boot_profile", "reason": None}, "boot2_bound_reboot_pending"),
+    ("state=list_not_used\nreason=it has no signature line\n", {"state": "list_not_used", "reason": "it has no signature line"}, "volumes_not_checked"),
+    ("state=no_tpm\nreason=\n", {"state": "no_tpm", "reason": None}, "volumes_not_checked"),
+    ("state=checking\nreason=\n", {"state": "checking", "reason": None}, "volumes_not_checked"),
+    ("state=enrolled_since\nreason=\n", {"state": "enrolled_since", "reason": None}, "enrolled_reboot_pending"),
+    (None, {"state": "no_record", "reason": None}, "volumes_not_checked"),
+    ("state=fine\n", {"state": "not_read", "reason": None}, "not_read"),
+    ("", {"state": "not_read", "reason": None}, "not_read"),
+])
+def test_only_a_boot_that_checked_its_volumes_is_secured(tmp_path, text, check, stage):
+    efi = tmp_path / "efivars"
+    efi.mkdir()
+    (efi / "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c").write_bytes(b"\x06\0\0\0\x01")
+    if text is not None:
+        (tmp_path / "run/phylactery").mkdir(parents=True)
+        (tmp_path / "run/phylactery/volume-check").write_text(text)
+    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]]))})
+    section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=efi, key_file=HERE / "absent", profile_root=tmp_path)
+    assert (section["volume_check"], section["stage"]) == (check, stage)
+    assert (check["state"] == "not_read") == any("volume-check" in e["operation"] for e in errors)
 
 
 @pytest.mark.parametrize("answer", [(1, "", "Device /dev/disk/by-partlabel/sys is not a valid LUKS device."), "not json", '{"tokens": {}}'])
@@ -219,7 +256,7 @@ def test_a_header_not_read_is_never_a_slot_state(answer):
 
 def test_a_key_on_the_esp_is_never_secured():
     for sb, on_stick in (("enforcing", False), ("not_read", True)):
-        stage, *_ = stage_of(sb, "present", [dev("sys-crypt", "bound")], "default", units(), on_stick=on_stick)
+        stage, *_ = stage_of(sb, "present", [dev("sys-crypt", "bound")], units(), on_stick=on_stick)
         assert stage != "secured"
 
 

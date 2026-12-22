@@ -36,6 +36,10 @@
       "enroll_failure": "efivars_immutable",
       "secure_boot": "off_setup_mode",
       "esp_key": "present",
+      "volume_check": {
+        "state": "first_boot_profile",
+        "reason": null
+      },
       "devices": [
         {
           "name": "sys-crypt",

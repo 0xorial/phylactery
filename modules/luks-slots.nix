@@ -5,6 +5,8 @@
 #   prints "<class> <TPM slots> <other slots>", e.g. "recovery_and_tpm 2 1";
 #   slots are comma-separated numbers, "-" = none.
 #   recovery_and_tpm  one slot of each kind, no more: the finished state
+#   not_in_order      the same, but the TPM slot is not bound to PCR 15, the volumes
+#                     opened before this one (#12): bound before that existed
 #   extra_slot        more than one TPM slot or more than one other slot
 #   no_recovery       TPM slots only: a TPM or board failure loses the volume
 #   no_tpm            no slot the TPM opens
@@ -30,9 +32,12 @@ pkgs.writeShellApplication {
       | ([(.tokens // {})[] | select(.type == "systemd-tpm2") | .keyslots[]] | unique) as $tokens
       | ($slots - ($slots - $tokens)) as $tpm
       | ($slots - $tpm) as $other
+      | ([(.tokens // {})[] | select(.type == "systemd-tpm2" and (.keyslots | length) > 0)
+          | (."tpm2-pcrs" // []) | index(15) != null] | all) as $placed
       | (if ($tpm | length) == 0 then "no_tpm"
          elif ($other | length) == 0 then "no_recovery"
-         elif ($tpm | length) == 1 and ($other | length) == 1 then "recovery_and_tpm"
+         elif ($tpm | length) == 1 and ($other | length) == 1
+           then (if $placed then "recovery_and_tpm" else "not_in_order" end)
          else "extra_slot" end) as $class
       | "\($class) \($tpm | list) \($other | list)"'
   '';

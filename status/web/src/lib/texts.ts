@@ -8,7 +8,7 @@ import type {
   EnumAge, EnumBindFailure, EnumEnrollFailure, EnumEnvKind, EnumEspKey, EnumKeySlots, EnumOp, EnumPoolState,
   EnumProbeState, EnumProfile, EnumReplicationRole, EnumResultSource, EnumRole, EnumRunResult,
   EnumScrubState, EnumSecureBoot, EnumStage, EnumTpmBound, EnumUnitResult, EnumVdevKind,
-  EnumVdevState, EnumVerifyResult, EnumVolumes,
+  EnumVdevState, EnumVerifyResult, EnumVolumeCheck, EnumVolumes,
 } from './schema';
 
 export type Glyph = 'ok' | 'warn' | 'bad' | 'none';
@@ -27,6 +27,7 @@ e.esp_key satisfies Record<EnumEspKey, Keyed>;
 e.profile satisfies Record<EnumProfile, Keyed>;
 e.tpm_bound satisfies Record<EnumTpmBound, Keyed>;
 e.key_slots satisfies Record<EnumKeySlots, Keyed>;
+e.volume_check satisfies Record<EnumVolumeCheck, Keyed>;
 e.unit_result satisfies Record<EnumUnitResult, Keyed>;
 e.pool_state satisfies Record<EnumPoolState, Keyed>;
 e.vdev_kind satisfies Record<EnumVdevKind, Keyed>;

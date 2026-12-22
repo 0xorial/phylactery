@@ -6,8 +6,8 @@
 |--------|-----------|------------|-------------|---------------------|-----------|------------------------|
 | **0** | Installer ISO | — | setup mode (required) | — | — | Installer: disko with a first-boot key, add the recovery passphrase to every volume, `nixos-install`, stage the first-boot key on the ESP, set default to `firstboot`, export ZFS pool, reboot to disk. |
 | **1** | Installed system (first disk boot) | **`firstboot`** | **not enforcing yet** | present | none | Unlocks via ESP key (no prompt). SB keys written to firmware. TPM bind skipped (SB off). `tpm-unlock-status` **FAILS** — expected. |
-| **2** | Installed system | **`firstboot`** | **enforcing** (keys took effect on boot 1) | present | none until end of boot | Unlocks via ESP key. TPM bound (PCR7), boot default cleared, the first-boot key's slot removed from every volume, `LUKSKEY.BIN` wiped. `tpm-unlock-status` should **pass**. |
-| **3+** | Installed system | **default** | enforcing | **gone** | bound | TPM-only unlock (no prompt). Done. |
+| **2** | Installed system | **`firstboot`** | **enforcing** (keys took effect on boot 1) | present | none until end of boot | Unlocks via ESP key. The volume list signed and written to the ESP, TPM bound, boot default cleared, the first-boot key's slot removed from every volume, `LUKSKEY.BIN` wiped. `tpm-unlock-status` should **pass**. |
+| **3+** | Installed system | **default** | enforcing | **gone** | bound | TPM-only unlock (no prompt); every volume checked against the list. Done. |
 
 ### How to tell which boot you are on
 

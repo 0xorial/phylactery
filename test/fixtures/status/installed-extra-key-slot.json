@@ -35,6 +35,10 @@
       "stage": "extra_key_slot",
       "secure_boot": "enforcing",
       "esp_key": "absent",
+      "volume_check": {
+        "state": "checked",
+        "reason": null
+      },
       "devices": [
         {
           "name": "sys-crypt",

@@ -51,7 +51,7 @@ echo_err() { echo -e "${RED}==>${NC} $1"; }
 
 # HARD REQUIREMENT: the firmware must expose Secure Boot AND be in SETUP MODE.
 # Only in setup mode can the installed system enroll its own keys on first boot,
-# flip SB to enforcing, and bind the LUKS key to the TPM (PCR7). Without it the
+# flip SB to enforcing, and bind the LUKS keys to the TPM. Without it the
 # disk could only ever boot via the cleartext key staged on the ESP - which
 # never gets wiped - so we refuse to install rather than hand over a box that
 # can never reach the secured end-state. Reads byte 5 of the efivar (4-byte attr
@@ -560,7 +560,7 @@ download-buffer-size = 67108864"
   echo "Then:"
   echo "  1. The system creates and enrolls Secure Boot keys into the firmware."
   echo "  2. Enable Secure Boot in the firmware if it is not already on."
-  echo "  3. Reboot - tpm-auto-enroll binds the TPM (PCR7), switches the boot"
+  echo "  3. Reboot - tpm-auto-enroll binds the TPM, switches the boot"
   echo "     default to the clean TPM-only profile, and removes the first-boot"
   echo "     key: its slot on every volume and its file on the ESP;"
   echo "     every later boot auto-unlocks via the TPM, no password needed."

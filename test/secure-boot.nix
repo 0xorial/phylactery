@@ -60,7 +60,7 @@ in
           machine.succeed("tpm2_pcrread sha256:7")
 
       with subtest("A LUKS key bound to PCR7 is released by the TPM"):
-          # Mirrors modules/tpm-unlock.nix: enroll a TPM2 token bound to PCR7
+          # The Secure Boot half of modules/tpm-unlock.nix's policy: a TPM2 token bound to PCR7
           # using the existing passphrase, then prove the TPM releases the key
           # with no passphrase because the Secure Boot measurement matches.
           machine.succeed("truncate -s 48M /luks.img")
@@ -107,7 +107,11 @@ in
   # installer's slot layout (slot 0 first-boot key, slot 1 recovery passphrase).
   # Wrong changes it catches (#13): the first-boot key's slot or its bytes left
   # behind; a slot removed from a volume that has no recovery slot; a run that was
-  # interrupted between two steps not being finished by the next one.
+  # interrupted between two steps not being finished by the next one. (#12): a TPM slot
+  # that opens out of its place; tpm-enroll changing something with a wrong passphrase,
+  # or leaving a slot bound to PCR 7 alone, or binding on a machine that has not shown
+  # that it measures; the firstboot entry stopping on a dead TPM. The rest of the
+  # initrd's half is in volume-swap.nix.
   secureboot-enroll = pkgs.testers.runNixOSTest {
     name = "terra-luna-secureboot-enroll";
     globalTimeout = 20 * 60;
@@ -116,10 +120,14 @@ in
       imports = [ baseNode ../modules/tpm-unlock.nix ];
       virtualisation.tpm.enable = true;
       virtualisation.memorySize = 2048;
-      environment.systemPackages = [ pkgs.cryptsetup pkgs.dosfstools ];
+      environment.systemPackages = [ pkgs.cryptsetup pkgs.dosfstools pkgs.openssl ];
+      environment.etc."db.key".source = "${lanzaboote}/nix/tests/fixtures/uefi-keys/keys/db/db.key";
+      tpm-unlock.signKeyFile = "/etc/db.key";
     };
 
     testScript = { nodes, ... }: (imageHelper nodes) + ''
+      import json
+
       KDF = "--pbkdf pbkdf2 --pbkdf-force-iterations 1000"
       machine.start()
       t.assertIn("Secure Boot: enabled (user)", machine.succeed("bootctl status"))
@@ -149,6 +157,19 @@ in
       def slots(dev):
           return machine.succeed(f"phylactery-luks-slots {dev}").strip()
 
+      def bind(a, b, only):
+          """The volume list, and a TPM slot on those of the two that `only` names."""
+          for row in machine.succeed(f"ESP=/esp SIGN_KEY=/etc/db.key phylactery-volume-list write --key-file /run/key a={a} b={b}").splitlines():
+              name, dev, pcrs = row.split()
+              if name in only:
+                  machine.succeed(f"systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs={pcrs} --unlock-key-file=/run/key {dev}")
+
+      def bind_before_12(dev, key="/run/key"):
+          machine.succeed(f"systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7 --unlock-key-file={key} {dev}")
+
+      def tpm_enroll(args, key="/run/recovery"):
+          return f"ESP=/esp RECOVERY_KEY_FILE={key} tpm-enroll {args} 2>&1"
+
       def stage_key():
           machine.succeed(f"install -m600 /run/key {KEY} && sync -f /esp")
 
@@ -157,7 +178,7 @@ in
 
       def assert_retired(a, b):
           for dev in (a, b):
-              t.assertEqual(slots(dev), "recovery_and_tpm 2 1")
+              t.assertEqual(slots(dev).split()[0], "recovery_and_tpm")
               t.assertFalse(opens(dev, "/run/key"), f"the first-boot key still opens {dev}")
               t.assertTrue(opens(dev, "/run/recovery"), f"the recovery passphrase does not open {dev}")
           machine.fail(f"test -e {KEY}")
@@ -167,43 +188,59 @@ in
           hexkey = machine.succeed("od -An -tx1 -v /run/key | tr -d ' \\n'")
           return hexkey in machine.succeed(f"od -An -tx1 -v {esp} | tr -d ' \\n'")
 
-      with subtest("binds both volumes, removes the first-boot key's slots, wipes the file"):
+      with subtest("nothing is bound before one boot has checked and measured, or without the ESP"):
           a, b = volume("a"), volume("b")
+          untouched = slots(a), slots(b)
           stage_key()
+          t.assertIn("Reboot into the present system first", machine.fail(enroll(a, b)))
+          # This VM opens no volume at boot. What the initrd and systemd leave behind:
+          machine.succeed("mkdir -p /run/phylactery && printf 'state=checked\\nreason=\\n' > /run/phylactery/volume-check")
+          t.assertIn("without measuring one into PCR 15", machine.fail(enroll(a, b)))
+          record = json.dumps({"pcr": 15, "digests": [{"hashAlg": "sha256", "digest": "0" * 64}],
+                               "content_type": "systemd", "content": {"string": "cryptsetup:other:0", "eventType": "volume-key"}})
+          machine.succeed(f"mkdir -p /run/log/systemd && printf '\\036%s\\n' '{record}' >> /run/log/systemd/tpm2-measure.log")
+          machine.succeed("mkdir -p /run/no-esp")
+          t.assertIn("the ESP is not mounted at /run/no-esp", machine.fail(f"ESP=/run/no-esp {enroll(a, b)}"))
+          t.assertEqual(untouched, (slots(a), slots(b)))
+          machine.succeed("test ! -e /run/no-esp/EFI")
+
+      with subtest("binds both volumes, removes the first-boot key's slots, wipes the file"):
           t.assertEqual(slots(a), "no_tpm - 0,1")
           t.assertTrue(opens(a, "/run/key") and opens(b, "/run/key"))
           t.assertTrue(key_on_raw_esp(), "the search of the raw ESP does not find a key that is there")
           print(machine.succeed(enroll(a, b)))
           assert_retired(a, b)
           t.assertFalse(key_on_raw_esp(), "the deleted key can be read back from the raw ESP")
-          # '-' = no key file: the TPM must hand over the key on its own.
+          # '-' = no key file: the TPM must hand over the key on its own. PCR 15 is zero in
+          # this VM, which opens no volume at boot: the place of the first one, not of b.
+          t.assertEqual(machine.succeed("cat /sys/class/tpm/tpm0/pcr-sha256/15").strip(), "0" * 64)
           machine.succeed(f"systemd-cryptsetup attach enrolled {a} - tpm2-device=auto,headless=1")
           machine.succeed("systemd-cryptsetup detach enrolled")
+          machine.fail(f"systemd-cryptsetup attach out-of-place {b} - tpm2-device=auto,headless=1")
 
       with subtest("a second run finds nothing to do"):
           t.assertEqual(machine.succeed(enroll(a, b)).strip(), "")
           assert_retired(a, b)
 
       with subtest("no recovery slot: nothing is bound or removed, and the message names the way out"):
-          c = volume("c", recovery=False)
+          k, c = volume("k"), volume("c", recovery=False)
           stage_key()
-          rc, out = machine.execute(enroll(a, c))
+          rc, out = machine.execute(enroll(k, c))
           print(out)
           t.assertEqual(rc, 1)
           t.assertIn("there is no recovery slot", out.strip().splitlines()[-1])
-          t.assertEqual(slots(c), "no_tpm - 0")
+          t.assertEqual((slots(k), slots(c)), ("no_tpm - 0,1", "no_tpm - 0"))
           t.assertTrue(opens(c, "/run/key"))
           machine.succeed(f"cmp /run/key {KEY}")
           # As the message says; then the run finishes.
           machine.succeed(f"cryptsetup luksAddKey --batch-mode {KDF} --key-file {KEY} {c} /run/recovery")
-          machine.succeed(enroll(a, c))
-          assert_retired(a, c)
+          machine.succeed(enroll(k, c))
+          assert_retired(k, c)
 
       with subtest("no recovery slot on a volume that is already bound: no slot is removed anywhere"):
           d, e = volume("d"), volume("e", recovery=False)
           stage_key()
-          for dev in (d, e):
-              machine.succeed(f"systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7 --unlock-key-file=/run/key {dev}")
+          bind(d, e, only="ab")
           t.assertEqual(slots(e), "recovery_and_tpm 1 0")   # by number alone it looks finished
           rc, out = machine.execute(enroll(d, e))
           print(out)
@@ -213,12 +250,20 @@ in
           t.assertTrue(opens(d, "/run/key") and opens(e, "/run/key"))
           machine.succeed(f"cmp /run/key {KEY}")
 
+      def cut_list(a, b):
+          bind(a, b, only="")
+
       def cut_bind(a, b):
-          machine.succeed(f"systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7 --unlock-key-file=/run/key {a}")
+          bind(a, b, only="a")
+
+      def cut_update(a, b):
+          """Updated between boot 2's binding and the removal of the first-boot key."""
+          machine.succeed("rm /esp/EFI/phylactery/volumes")
+          bind_before_12(a)
+          bind_before_12(b)
 
       def cut_remove(a, b):
-          cut_bind(a, b)
-          cut_bind(b, a)
+          bind(a, b, only="ab")
           machine.succeed(f"cryptsetup luksRemoveKey --batch-mode {a} /run/key")
 
       def cut_wipe(a, b):
@@ -234,7 +279,9 @@ in
           machine.succeed(f"truncate -s 0 {KEY}")
 
       for n, (what, cut) in enumerate([
+          ("the volume list written, nothing bound", cut_list),
           ("one volume bound, the other not", cut_bind),
+          ("both bound by the version before #12", cut_update),
           ("both bound, the slot removed from one", cut_remove),
           ("both slots removed, the file still there", cut_wipe),
           ("the file overwritten, not deleted", cut_overwritten),
@@ -250,14 +297,60 @@ in
 
       with subtest("docs/key-slots.md, install made before #13: luksChangeKey replaces the passphrase that was on the ESP"):
           h = volume("h", recovery=False)   # one secret for both; the old tool bound the TPM and deleted the file
-          cut_bind(h, None)
-          t.assertEqual(slots(h), "recovery_and_tpm 1 0")
+          bind_before_12(h)
+          t.assertEqual(slots(h), "not_in_order 1 0")
           machine.succeed(f"cryptsetup luksChangeKey --batch-mode {KDF} --key-file /run/key {h} /run/recovery")
-          t.assertEqual(slots(h).split()[0], "recovery_and_tpm")
+          t.assertEqual(slots(h).split()[0], "not_in_order")
           t.assertFalse(opens(h, "/run/key"))
           t.assertTrue(opens(h, "/run/recovery"))
           machine.succeed(f"systemd-cryptsetup attach migrated {h} - tpm2-device=auto,headless=1")
           machine.succeed("systemd-cryptsetup detach migrated")
+
+      with subtest("docs/key-slots.md, install made before #12: tpm-enroll binds the volumes to their places"):
+          i = volume("i")
+          machine.succeed(f"cryptsetup luksRemoveKey --batch-mode {i} /run/key")
+          bind_before_12(i, "/run/recovery")
+          pair = f"h={h} i={i}"
+          # tpm-auto-enroll has no key for them: it says so and does not fail
+          t.assertIn("run tpm-enroll with the recovery passphrase", machine.succeed(f"KEY_FILE={KEY} tpm-auto-enroll {pair} 2>&1"))
+          before = [machine.succeed(f"cryptsetup luksDump --dump-json-metadata {dev}") for dev in (h, i)]
+          machine.succeed(f"cryptsetup luksAddKey --batch-mode {KDF} --key-file /run/recovery {h} /run/other")
+          machine.succeed(f"cryptsetup luksRemoveKey --batch-mode {h} /run/other")
+          rc, out = machine.execute(tpm_enroll(pair, "/run/other"))
+          t.assertEqual(rc, 1)
+          t.assertIn("nothing was changed", out)
+          t.assertEqual(before, [machine.succeed(f"cryptsetup luksDump --dump-json-metadata {dev}") for dev in (h, i)])
+          print(machine.succeed(tpm_enroll(pair)))
+          for dev in (h, i):
+              t.assertEqual(slots(dev).split()[0], "recovery_and_tpm")
+              t.assertTrue(opens(dev, "/run/recovery"))
+          t.assertIn("fits the volume list already", machine.succeed(tpm_enroll(pair)))
+          # the other order: every slot is at the wrong place
+          t.assertEqual(machine.succeed(f"ESP=/esp phylactery-volume-list slots {pair}"), "h fits\ni fits\n")
+          machine.succeed(tpm_enroll(f"i={i} h={h}"))
+          t.assertEqual(machine.succeed(f"ESP=/esp phylactery-volume-list slots i={i} h={h}"), "i fits\nh fits\n")
+
+      with subtest("docs/add-mirror-disk.md: tpm-enroll with one volume more, at the end, changes no slot of the others"):
+          m = volume("m")
+          machine.succeed(f"cryptsetup luksRemoveKey --batch-mode {m} /run/key")
+          before = [machine.succeed(f"cryptsetup luksDump --dump-json-metadata {dev}") for dev in (i, h)]
+          print(machine.succeed(tpm_enroll(f"i={i} h={h} m={m}")))
+          t.assertEqual(before, [machine.succeed(f"cryptsetup luksDump --dump-json-metadata {dev}") for dev in (i, h)])
+          t.assertEqual(machine.succeed(f"ESP=/esp phylactery-volume-list slots i={i} h={h} m={m}"), "i fits\nh fits\nm fits\n")
+
+      with subtest("a volume list that was changed, or signed with another key, is refused"):
+          machine.succeed(tpm_enroll(f"i={i} h={h}"))   # a disk less
+          names = "/esp/EFI/phylactery/volumes i h"
+          machine.succeed(f"phylactery-volume-check verify {names}")
+          machine.succeed("cp /esp/EFI/phylactery/volumes /run/list")
+          machine.fail("phylactery-volume-check verify /esp/EFI/phylactery/volumes h i")
+          machine.succeed("sed '2s/ ./ x/' /run/list > /run/changed")
+          t.assertIn("no certificate in the firmware's db signed it", machine.fail("phylactery-volume-check verify /run/changed i h"))
+          machine.succeed("openssl genrsa -out /run/theirs 2048 && grep -v '^signature' /run/list > /run/body"
+                          " && { cat /run/body; echo signature $(openssl dgst -sha256 -sign /run/theirs /run/body | base64 -w0); } > /run/changed")
+          t.assertIn("no certificate in the firmware's db signed it", machine.fail("phylactery-volume-check verify /run/changed i h"))
+          machine.succeed("grep -v '^signature' /run/list > /run/changed")
+          t.assertIn("no signature line", machine.fail("phylactery-volume-check verify /run/changed i h"))
 
       with subtest("a third slot is not reported as the finished state"):
           machine.succeed(f"cryptsetup luksAddKey --batch-mode {KDF} --key-file /run/recovery {a} /run/other")
@@ -268,19 +361,51 @@ in
           t.assertEqual(slots(a), "recovery_and_tpm 2 1")
           t.assertFalse(opens(a, "/run/other"))
 
-      with subtest("a second TPM slot is not the finished state; tpm-enroll --force's flags leave one"):
+      with subtest("a second TPM slot is not the finished state; tpm-enroll --force leaves one"):
           # under another PCR policy: for the same one cryptenroll keeps the slot there is
           machine.succeed(f"systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=0+7 --unlock-key-file=/run/recovery {a}")
           t.assertEqual(slots(a).split()[0], "extra_slot")
-          machine.succeed(f"systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7 --unlock-key-file=/run/recovery {a}")
+          machine.succeed(tpm_enroll(f"--force a={a} b={b}"))
           t.assertEqual(slots(a).split()[0], "recovery_and_tpm")
 
-      with subtest("a volume without a recovery slot is named, and the printed command adds one"):
+      with subtest("no recovery slot: the running system adds one only through a TPM slot from before #12"):
+          add = "NEWPASSWORD=recovery-pass systemd-cryptenroll --unlock-tpm2-device=auto --password"
           machine.succeed(f"cryptsetup luksRemoveKey --batch-mode {b} /run/recovery")
-          t.assertEqual(slots(b), "no_recovery 2 -")
-          machine.succeed(f"NEWPASSWORD=recovery-pass systemd-cryptenroll --unlock-tpm2-device=auto --password {b}")
-          t.assertEqual(slots(b).split()[0], "recovery_and_tpm")
-          t.assertTrue(opens(b, "/run/recovery"))
+          t.assertEqual(slots(b).split()[0], "no_recovery")
+          machine.fail(f"{add} {b}")
+          j = volume("j", recovery=False)
+          bind_before_12(j)
+          machine.succeed(f"cryptsetup luksRemoveKey --batch-mode {j} /run/key")
+          t.assertEqual(slots(j), "no_recovery 1 -")
+          machine.succeed(f"{add} {j}")
+          t.assertEqual(slots(j).split()[0], "not_in_order")
+          t.assertTrue(opens(j, "/run/recovery"))
+
+      # The initrd's tool on a TPM that is listed and does not work: files stand in for it.
+      # The last subtest: a tool that reached the VM's own TPM would extend its PCR 15.
+      def start_with(pcr15, first_boot):
+          """phylactery-volume-check start; (exit code or 124 when it stays, output, state)."""
+          machine.succeed("rm -rf /run/fake /run/state && mkdir -p /run/fake/tpm0/pcr-sha256 /run/state")
+          for n in (12, 13):
+              machine.succeed(f"echo {'0' * 64} > /run/fake/tpm0/pcr-sha256/{n}")
+          machine.succeed(pcr15.format("/run/fake/tpm0/pcr-sha256/15"))
+          rc, out = machine.execute(
+              "unshare -m sh -c 'mount --bind /run/fake /sys/class/tpm && mount --bind /run/state /run/phylactery"
+              f" && VOLUMES=x DEVICES=/dev/null ESP=/esp FIRST_BOOT={first_boot} STOP_SECONDS=600 timeout 20 phylactery-volume-check start' 2>&1")
+          print(out)
+          return rc, out, machine.succeed("cat /run/state/volume-check 2>&1 || true")
+
+      with subtest("a TPM that does not work: the firstboot entry goes on to the passphrase, the default one stops"):
+          for what, pcr15, cause in (("not readable", "mkdir {}", "PCR 15 could not be read"),
+                                     ("not extendable", "echo " + "0" * 64 + " > {}", "systemd-pcrextend failed to extend PCR 15")):
+              rc, out, state = start_with(pcr15, 1)
+              t.assertEqual(rc, 0, what)
+              t.assertIn("state=tpm_unusable", state)
+              t.assertIn(cause, state)
+              rc, out, state = start_with(pcr15, 0)
+              t.assertEqual(rc, 124, what)
+              t.assertIn("THE BOOT STOPS HERE. " + cause, out)
+              t.assertIn("whose name ends in -firstboot", out)
     '';
   };
 
@@ -368,7 +493,7 @@ in
   #      passphrase), the first-boot key staged as a plain file on the ESP; the
   #      "firstboot" entry (key file + ESP mount) is made the boot default.
   #   2. First boot (firstboot profile): the initrd mounts the ESP and unlocks
-  #      with the key file (no prompt). The TPM is then bound (PCR7).
+  #      with the key file (no prompt). The TPM is then bound.
   #   3. Power lost right after the binding: the firstboot profile boots again and
   #      still unlocks with the key file. Then the boot default is switched to the
   #      clean "steady" profile.
@@ -379,8 +504,9 @@ in
   # 3 and 4 are what the order of tpm-auto-enroll's steps rests on (#13): with the
   # slot removed before the switch, boot 4 would stop at a passphrase prompt.
   # The qemu-vm framework forces boot.initrd.luks.devices via mkVMOverride, so
-  # both profiles are replicated here at the same priority as the module. The
-  # SB-gating of enrollment is covered by secureboot-enroll / tpm-enroll-guard.
+  # both profiles are replicated here at the same priority as the module, without the
+  # check of the volumes; the module itself boots in volume-swap.nix. The SB-gating of
+  # enrollment is covered by secureboot-enroll / tpm-enroll-guard.
   disk-encryption-lifecycle = pkgs.testers.runNixOSTest {
     name = "terra-luna-disk-encryption-lifecycle";
     globalTimeout = 45 * 60;     # ceiling only; 3 cold boots can be slow under load
@@ -406,7 +532,6 @@ in
           cryptroot = {
             device = "/dev/vdb";
             keyFile = "/firstboot-key/LUKSKEY.BIN";
-            crypttabExtraOpts = [ "tpm2-device=auto" ];
           };
         };
         boot.initrd.systemd.mounts = [{
@@ -485,15 +610,16 @@ in
           machine.succeed("test -e /boot/LUKSKEY.BIN")
           machine.fail("cryptsetup luksDump /dev/vdb | grep -qi tpm2")
 
-      with subtest("Bind the TPM (PCR7); power lost right after"):
+      with subtest("Bind the TPM; power lost right after"):
           # Mirrors tpm-auto-enroll's effect once Secure Boot is enforcing.
           # --tpm2-pcrlock= disables systemd's automatic pcrlock policy (v256+);
           # without it the token is bound to /var/lib/systemd/pcrlock.json, which
           # the initrd cannot read, so the unseal fails with "Invalid argument"
-          # even though PCR7 matches. We want a plain PCR7 binding.
+          # even though the PCRs match. The place of the first volume: PCR 15 is zero.
+          # (PCR 12, which the module binds too, is not zero without lanzaboote's stub.)
           machine.succeed(
               "systemd-cryptenroll --unlock-key-file=/boot/LUKSKEY.BIN "
-              "--tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7 /dev/vdb"
+              f"--tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7+15:sha256={'0' * 64} /dev/vdb"
           )
           machine.succeed("cryptsetup luksDump /dev/vdb | grep -qi tpm2")
           machine.succeed("sync")
