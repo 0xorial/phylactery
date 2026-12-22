@@ -540,6 +540,7 @@ let
   unlockStatus = import ./unlock-status.nix { inherit pkgs luksSlots volumeCheck recordFile; keyFile = cfg.firstBootKeyFile; };
 
   # In the initrd.
+  labShell = config.boot.initrd.systemd.emergencyAccess == true;
   espMount = "/phylactery-esp";
   cryptsetupUnit = name: "systemd-cryptsetup@${utils.escapeSystemdPath name}.service";
   checkUnit = n: "phylactery-volume-check-${toString n}";
@@ -629,6 +630,9 @@ in
       } {
         assertion = lib.all (fs: !(lib.elem fs.device (map (n: "/dev/mapper/${n}") cfg.order))) (lib.attrValues config.fileSystems);
         message = "A file system on a volume of tpm-unlock.devices must be mounted from /dev/disk/by-vdev/<name>: an LVM volume on a disk somebody plugs in can take the link /dev/mapper/<name> after the check.";
+      } {
+        assertion = !(lib.isString config.boot.initrd.systemd.emergencyAccess);
+        message = "boot.initrd.systemd.emergencyAccess cannot be a password with tpm-unlock.devices: Control-D at its prompt, without the password, starts the initrd again beside the volumes that are open.";
       }];
 
       # On the signed command line, for the initrd and the real system.
@@ -698,7 +702,19 @@ in
             environment.SYSTEMD_LOG_TARGET = "console";
             serviceConfig.StandardError = "journal+console";
           };
-        } // lib.listToAttrs (lib.imap1 (n: name: let
+        } // lib.genAttrs (lib.optionals (!labShell) [ "emergency" "rescue" ]) (_: {
+          # Emergency mode is where every failure on the way to the root ends. systemd's own
+          # is, with a locked root account, a prompt whose Enter starts initrd.target again.
+          # The lab build keeps its shell (modules/common.nix).
+          environment = checkEnv;
+          unitConfig = { FailureAction = "poweroff-force"; SuccessAction = "poweroff-force"; };
+          serviceConfig = {
+            ExecStart = [ "" "/bin/phylactery-volume-check emergency" ];
+            StandardInput = "null";
+            StandardOutput = "journal+console";
+            StandardError = "journal+console";
+          };
+        }) // lib.listToAttrs (lib.imap1 (n: name: let
           next = lib.drop n cfg.order;
           # Everything that reads what is on the volumes.
           mounts = [ "sysroot.mount" "initrd-switch-root.service" "systemd-fsck-root.service" ]
@@ -709,6 +725,8 @@ in
           # A check that dies without a word: power off, with volumes open there is no
           # waiting in emergency mode.
           unitConfig = checkUnitConfig // { FailureAction = "poweroff-force"; };
+          # A volume that closes takes its check along, and with it every later volume.
+          partOf = [ (cryptsetupUnit name) ];
           requires = [ "phylactery-volume-check.service" ];
           after = [ "phylactery-volume-check.service" (cryptsetupUnit name) ];
           wantedBy = [ "cryptsetup.target" ];

@@ -345,7 +345,8 @@ what each "profile" means.
   runs, not who types at it, so a stolen machine goes from "boots but I can't log
   in" to full plaintext access.
 - **Now:** gated on the `lab` module arg (`modules/common.nix`). Production
-  `<host>-<system>` configs keep the locked-root default; only
+  `<host>-<system>` configs have no shell and power off instead (`modules/tpm-unlock.nix`:
+  the locked-root prompt of systemd starts the initrd again on Enter); only
   `<host>-<system>-lab` opens the shell, and `scripts/e2e-prefetch.sh` installs
   that variant (`E2E_LAB=0` to test the production closure instead).
   `PHYLACTERY_LAB=1 installer` does the same for a hand-run VM install.

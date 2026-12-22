@@ -12,7 +12,7 @@ was chosen, what was rejected, the ticket. A superseded decision says
 ## Disk unlock
 
 - [2026-12-22 the first-boot key is not the recovery passphrase](2026-12-22-first-boot-key-apart-from-recovery-passphrase.md) — two secrets, the first-boot key's slot removed on boot 2, `secured` needs exactly recovery + TPM; #13
-- [2026-12-22 the initrd checks every volume against a signed list on the ESP](2026-12-22-volume-list-signed-on-the-esp.md) — fixed order, TPM slots under PCR 7+12+13+15, power off on a foreign volume, `-firstboot` entry for a dead disk; #12
+- [2026-12-22 the initrd checks every volume against a signed list on the ESP](2026-12-22-volume-list-signed-on-the-esp.md) — fixed order, TPM slots under PCR 7+12+13+15, power off on a foreign volume, one pass per boot, `-firstboot` entry for a dead disk, TPM off in the firmware setup for a dead TPM; #12
 
 ## Superseded
 

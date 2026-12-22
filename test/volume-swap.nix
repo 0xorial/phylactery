@@ -66,6 +66,12 @@ let
           # Also from there: the initrd's whole journal on the console. Without it the test
           # reads what a person at the machine reads.
           initrd.systemd.contents."/etc/systemd/journald.conf".text = lib.mkForce "[Journal]\n";
+          # The passphrase prompt has no newline, so the test driver does not see it: this
+          # line is printed when the prompt comes up.
+          initrd.systemd.services.systemd-ask-password-console.serviceConfig = {
+            ExecStartPre = "/bin/echo PASSPHRASE PROMPT";
+            StandardOutput = "journal+console";
+          };
           # A missing disk is waited for this long instead of 90 s.
           kernelParams = lib.mkAfter [ "systemd.default_device_timeout_sec=10" "console=ttyS0,115200" ];
         };

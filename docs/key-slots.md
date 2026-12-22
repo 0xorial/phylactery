@@ -48,6 +48,9 @@ passphrase. A machine whose firmware lists no TPM starts the same way.
 A boot that finds something loaded beside the signed image (PCR 12 or 13 not zero) stops
 before it asks for anything, whichever entry was chosen.
 
+A boot has one pass through the initrd: it reaches the root, or the machine powers off.
+There is no shell and no second try, since the disks can be others by then.
+
 How it works and what was rejected: [modules/volume-check.nix](../modules/volume-check.nix)
 and [the decision](../decisions/2026-12-22-volume-list-signed-on-the-esp.md).
 
@@ -101,6 +104,16 @@ in, both with the recovery passphrase:
    stick is not signed: switch Secure Boot off for it, without deleting the keys.
 
 `The TPM has no SHA-256 PCRs`: switch that PCR bank on in the firmware setup.
+
+### When the initrd cannot start the system
+
+`THE BOOT STOPS HERE. The initrd could not start the system` names the units that failed
+and the end of their journal, for example a root file system that does not mount or a root
+pool that is not found. The machine powers off after a minute.
+
+- After an update: an older entry of the boot menu.
+- Else the installer stick, with the recovery passphrase (Secure Boot off for it, see
+  above): `fsck`, `zpool import`, or the restore from luna.
 
 ### tpm-enroll
 

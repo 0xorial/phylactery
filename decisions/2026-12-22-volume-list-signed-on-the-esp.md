@@ -34,6 +34,13 @@ authenticated), and the TPM gave the keys of the others to what ran then.
   keys, and whoever holds the machine can bring that about: with volumes of their own
   behind that entry they got the key of the real root volume. Now the owner switches the TPM off in
   the firmware setup, and every entry asks for the passphrase, or takes the installer stick.
+- One pass through the initrd: a boot reaches the root, or the machine powers off.
+  Emergency and rescue mode in the initrd print what failed and power off. systemd's own
+  prompt, with a locked root account, starts the initrd again on Enter: the checks of the first
+  pass counted for the second, and a foreign root ran beside the real data volumes. Each
+  check is also bound to its volume (`PartOf=`), so a volume that closes takes the later ones
+  along. Only the lab build has a shell; a shell behind a password is refused at
+  evaluation, since leaving its prompt starts the initrd again too.
 - A missing disk is looked for before the first unlock. At its turn, with the volumes
   before it already opened from the TPM, a foreign one after it would be mounted beside
   them. The price: a machine with a dead disk does not start unattended.
@@ -54,6 +61,10 @@ authenticated), and the TPM gave the keys of the others to what ran then.
 
 ## Rejected
 
+- The length of the mapping in what is measured, against a stick that carries only the real
+  header: a partition of the same size gives the same length.
+- Another try from emergency mode for the owner, with everything closed first: one more state
+  that the checks have to hold in, and a reset does the same.
 - The ticket's 1a, the values in the signed initrd: the same trust anchor, the `db` key,
   but it costs a rebuild on the machine during the enrollment and after every disk change,
   and an older generation carries the older values.
@@ -87,6 +98,8 @@ authenticated), and the TPM gave the keys of the others to what ran then.
   second volume.
 - A TPM that the firmware lists and Linux cannot use in the initrd (no driver, no SHA-256
   PCRs) stops every entry, on a new install too: switch it off in the firmware setup.
+- A root that does not mount powers the machine off after a minute; what is left is an
+  older entry of the boot menu or the installer stick.
 
 ## Not covered
 

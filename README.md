@@ -90,8 +90,8 @@ Details, tests and how to add a state: [status/README.md](status/README.md).
 | [Lima](https://lima-vm.io) (`mynixos`) | Only on Mac — can't build Linux closures natively. **Building `x86_64-linux` needs Rosetta binfmt + `extra-platforms` inside that VM, configured outside this repo** ([gotcha](docs/technical-challenges.md#the-x86_64-iso-build-depends-on-undocumented-mynixos-vm-state)). From a hive container: [docs/build-from-hive.md](docs/build-from-hive.md) |
 | `keys/admin.pub` | Your SSH pubkey, before `build-iso.sh` |
 
-**Initrd emergency shell:** off on production hosts (locked root, the NixOS
-default). It is open only in the `<host>-<system>-lab` configurations, which the
+**Initrd emergency shell:** none on production hosts: the console says what failed, and
+the machine powers off ([docs/key-slots.md](docs/key-slots.md#when-the-initrd-cannot-start-the-system)). It is open only in the `<host>-<system>-lab` configurations, which the
 e2e installs - see `modules/common.nix` for why it must not ship to real hardware.
 
 ## Testing

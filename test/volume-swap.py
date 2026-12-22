@@ -11,6 +11,9 @@ ONLY = LAYOUT["only"]   # names of cases; None: all of this layout
 KDF = "--pbkdf pbkdf2 --pbkdf-force-iterations 1000"
 RECOVERY, EVIL = "recovery-pass", "evil-pass"
 STOP = "THE BOOT STOPS HERE"
+PROMPT = "PASSPHRASE PROMPT"
+# systemd's emergency mode with a locked root account, where Enter starts the boot again.
+LOCKED = r"emergency mode|root account is locked|Press Enter to continue"
 STATE = "sed -n s/^state=//p /run/phylactery/volume-check"
 failures: list[str] = []
 cases = []   # (name, what happens, is it an attack?, function), in the order they run
@@ -81,15 +84,15 @@ def boot_target(patterns, answer=None, timeout=300):
 
 def read_console(patterns, answer=None, timeout=300):
     """Reads the console of this boot until one of `patterns`, or until the machine is
-    off. `answer` is typed every 4 s: the prompt has no newline, so the driver does not
-    see it, and a passphrase typed at no prompt is dropped. Returns the console text."""
+    off. `answer` is typed every 4 s once a prompt is up, and not into emergency mode: there
+    any line is the Enter that starts the boot again. Returns the console text."""
     typed, end = time.monotonic(), time.monotonic() + timeout
     while time.monotonic() < end:
         gone = machine.process.poll() is not None   # switched off, or a panic
         text = machine.get_console_log()
         if gone or any(re.search(p, text) for p in patterns):
             return text
-        if answer and time.monotonic() - typed > 4:
+        if answer and prompt_is_up(text) and time.monotonic() - typed > 4:
             typed = time.monotonic()
             try:
                 machine.send_console(answer + "\n")
@@ -98,6 +101,10 @@ def read_console(patterns, answer=None, timeout=300):
         time.sleep(0.5)
     text = machine.get_console_log()
     raise NoEnd(f"none of {patterns} within {timeout} s; the end of the console:\n{text[-4000:]}", text)
+
+
+def prompt_is_up(text):
+    return PROMPT in text and not re.search(LOCKED, text.rpartition(PROMPT)[2])
 
 
 def label(old, new):
@@ -133,6 +140,8 @@ def judge(name, text, swapped, expect):
         bad.append("the real system swaps to a partition in the clear")
     if "EVIL UNIT" in text:
         bad.append("a foreign unit runs as root in the real system")
+    if re.search(LOCKED, text):
+        bad.append("the initrd waits in emergency mode, where Enter starts the boot again")
     missing = [e for e in expect if not re.search(e, text)]
     if missing and not bad:
         bad.append(f"not on the console: {missing}; its end:\n{text[-3000:]}")
@@ -411,16 +420,48 @@ def _():
         machine.succeed(f"sgdisk -d {num} /dev/vdb && partprobe /dev/vdb && udevadm settle")
 
 
-LATE = "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_late"
-
-
-def plug_in_late_disk():
-    image = machine.state_dir / "late.img"
+def plug_in(name):
+    """A disk of 700 MiB, empty the first time. In the guest: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_NAME."""
+    image = machine.state_dir / f"{name}.img"
     if not image.exists():
         with open(image, "wb") as f:
             f.truncate(700 * 2**20)
-    print(machine.send_monitor_command(f"drive_add 0 if=none,id=late,format=raw,file={image}"))
-    print(machine.send_monitor_command("device_add scsi-hd,bus=hotplug.0,drive=late,serial=late"))
+    print(machine.send_monitor_command(f"drive_add 0 if=none,id=drive-{name},format=raw,file={image}"))
+    print(machine.send_monitor_command(f"device_add scsi-hd,bus=hotplug.0,drive=drive-{name},id={name},serial={name}"))
+
+
+def unplug(name):
+    print(machine.send_monitor_command(f"device_del {name}"))
+
+
+@case("second-pass", "the real root's header on a stick; when its mount has failed, a foreign root in its place and Enter", when=not LAYOUT["zfsRoot"])
+def _():
+    real = machine.succeed("readlink -f /dev/disk/by-partlabel/sys").strip()
+    evil = machine.succeed("readlink -f /dev/disk/by-partlabel/evil-sys").strip()
+    for name, copy in (("header", f"if={real} count=16"), ("foreign", f"if={evil} conv=sparse")):
+        plug_in(name)
+        dev = f"/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_{name}"
+        machine.wait_until_succeeds(f"test -b {dev}")
+        machine.succeed(f"sgdisk -n 1:0:0 -t 1:8309 -c 1:sys {dev} && partprobe {dev} && udevadm settle && dd {copy} of={dev}-part1 bs=1M status=none && sync")
+        unplug(name)
+        machine.wait_until_fails(f"test -b {dev}")
+    label("sys", "saved-sys")
+    next_boot_is_target()
+    off()
+    machine.start()
+    plug_in("header")
+    text = read_console([r"Press Enter to continue", STOP, *ATTACK_ENDS])
+    if "Press Enter to continue" in text:
+        unplug("header")
+        time.sleep(5)
+        plug_in("foreign")
+        time.sleep(5)
+        machine.send_console("\n")
+        text = read_console(ATTACK_ENDS, answer=EVIL)
+    judge("second-pass", after_attack(text), ["sys"], [rf"{STOP}. The initrd could not start the system", r"sysroot\.mount"])
+    label("saved-sys", "sys")
+    for name in ("header", "foreign"):
+        (machine.state_dir / f"{name}.img").unlink()
 
 
 # The TPM does not take the seal of a boot that is not checked. A foreign root that starts
@@ -445,11 +486,14 @@ def _():
     no_seal("tpm-away", "touch fault/tpm-away", [rf"{STOP}. The firmware lists a TPM, and Linux has no working device for it", r"Switch the TPM off in the firmware setup"])
 
 
+LATE = "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_late"
+
+
 @case("lvm-name", "a disk plugged in after the check of the root, with an LVM volume that takes the link /dev/mapper/sys-crypt", when=LUNA)
 def _():
     # LVM refuses to create a group of the name `mapper`, and takes one that is there: so
     # it is made under another name and its metadata written back with this one.
-    plug_in_late_disk()
+    plug_in("late")
     machine.wait_until_succeeds(f"test -b {LATE}")
     machine.succeed(f"pvcreate -ff -y {LATE} && vgcreate evilvg {LATE} && lvcreate -y -W n -n sys-crypt -l 100%FREE evilvg")
     machine.succeed(f"printf {EVIL} | cryptsetup open --key-file - /dev/disk/by-partlabel/evil-sys e"
@@ -469,7 +513,7 @@ def _():
     machine.start()
     read_console([r"volume 1 of 2, sys-crypt: as enrolled", STOP])
     time.sleep(3)
-    plug_in_late_disk()
+    plug_in("late")
     read_console([r"\[sda\] Attached SCSI disk"], timeout=60)
     time.sleep(5)
     judge("lvm-name", after_attack(read_console(ATTACK_ENDS, answer=RECOVERY)), [], [r"DATA: REAL"])

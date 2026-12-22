@@ -40,6 +40,9 @@
 #            the key of every volume (shown in checks.volume-swap-luna, seal-fails and
 #            tpm-away). The one boot without the seal is that of a machine whose firmware
 #            lists no TPM; one that is listed and does not answer stops every profile.
+# Either way a boot has one pass: it reaches the root, or the machine powers off
+# (`emergency` below). Whoever could start the initrd's units again would do it with other
+# disks, beside the volumes this pass opened (shown in checks.volume-swap-luna, second-pass).
 # A missing disk is looked for before the first unlock and not at its turn: sealed only
 # then, the volumes before it are open already, and a foreign one after it would be
 # mounted beside them unchecked (shown in checks.volume-swap-terra).
@@ -57,8 +60,9 @@ rec {
 
   # Usage: phylactery-volume-check start                 before the first unlock
   #        phylactery-volume-check volume N              after the unlock of volume N (from 1)
+  #        phylactery-volume-check emergency             the initrd cannot go on: says why, powers off
   #        phylactery-volume-check verify FILE NAME...   is FILE signed and for these volumes?
-  #   env (start, volume): VOLUMES "NAME NAME...", DEVICES "PATH PATH..." in the same order,
+  #   env (all but verify): VOLUMES "NAME NAME...", DEVICES "PATH PATH..." in the same order,
   #        ESP (mount point), FIRST_BOOT (1 or 0), STOP_SECONDS (from the message to the power-off)
   # The initrd's PATH has no grep, sed or awk; bash and coreutils do the parsing.
   check = pkgs.writeShellApplication {
@@ -87,6 +91,10 @@ rec {
             say "Switch the TPM off in the firmware setup: every boot entry then asks for the recovery"
             say "passphrase. Or start the installer stick, which opens the volumes with it."
             say "docs/key-slots.md, \"When the boot stops because of the TPM\"." ;;
+          emergency)
+            say "An older entry of the boot menu may still start. If none does, start the installer"
+            say "stick, which opens the volumes with the recovery passphrase."
+            say "docs/key-slots.md, \"When the initrd cannot start the system\"." ;;
           measure)
             say "Start the machine with the boot entry whose name ends in -firstboot and the recovery"
             say "passphrase. The next boot of this entry stops again until this is mended." ;;
@@ -99,7 +107,12 @@ rec {
 
       # stop_boot REMEDY CAUSE [LINE...]: ends the boot: closes what is open, powers off.
       stop_boot() {
-        local v err remedy="$1"
+        local v err remedy="$1" waited=0
+        # One text on the console, the first: a volume that did not open ends the boot in
+        # its check and, through the root's device, in emergency mode. Bounded: if the first
+        # was stopped before it powered off, this one does it.
+        while [ -e "$run/stopping" ] && [ "$waited" -lt $((STOP_SECONDS + 60)) ]; do sleep 5; waited=$((waited + 5)); done
+        : > "$run/stopping"
         say "############################################################"
         say "THE BOOT STOPS HERE. $2"
         shift 2
@@ -362,6 +375,24 @@ rec {
           if [ "$n" = "$#" ]; then set_state checked ""; fi
           ;;
 
+        emergency)
+          lines=()
+          if failed="$(systemctl list-units --state=failed --plain --no-legend 2>&1)"; then
+            while read -r unit _; do
+              [ -n "$unit" ] || continue
+              lines+=("$unit failed. The last 3 lines of its journal:")
+              while IFS= read -r line; do lines+=("  $line"); done < <(journalctl -b -u "$unit" -n 3 -o cat --no-pager 2>&1)
+            done <<<"$failed"
+          else
+            lines+=("systemctl list-units failed: $failed")
+          fi
+          if [ "''${#lines[@]}" = 0 ]; then   # a device that did not come is no failed unit
+            lines+=("The last 5 errors in the journal:")
+            while IFS= read -r line; do lines+=("  $line"); done < <(journalctl -b -p err -n 5 -o cat --no-pager 2>&1)
+          fi
+          stop_boot emergency "The initrd could not start the system." "''${lines[@]}"
+          ;;
+
         verify)
           file="$2"; shift 2
           run="$(mktemp -d)"
@@ -371,7 +402,7 @@ rec {
           exit "$rc"
           ;;
 
-        *) echo "usage: phylactery-volume-check start | volume N | verify FILE NAME..." >&2; exit 2 ;;
+        *) echo "usage: phylactery-volume-check start | volume N | emergency | verify FILE NAME..." >&2; exit 2 ;;
       esac
     '';
   };

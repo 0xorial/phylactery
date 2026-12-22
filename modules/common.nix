@@ -34,18 +34,11 @@
   # That turns a stolen machine from "boots but I can't log in" into full
   # plaintext access, and TPM auto-unlock means no human has to be present.
   #
-  # So production hosts keep the locked-root default, which blocks that path:
-  # modifying the boot chain to get in changes PCR7, and then the TPM refuses to
-  # unseal at all. Headless hosts lose nothing anyway - there is no console to
-  # read that shell from. The `-lab` configurations (phylactery.lab = true)
-  # open it for test installs, where a serial console is how a failed unlock
-  # gets diagnosed.
-  #
-  # A middle option, if a console-recoverable production host is ever wanted:
-  # gate it behind a password instead of opening it -
-  #   boot.initrd.systemd.emergencyAccess = "$y$j9T$...";  # mkpasswd -m yescrypt
-  # noting the hash ships in the initrd on the unencrypted ESP, so it is
-  # extractable for offline attack and wants a real passphrase.
+  # So production hosts have no shell there: the console names the unit that failed and
+  # what to do, and the machine powers off (tpm-unlock.nix). A shell behind a password
+  # is refused too: leaving its prompt without the password starts the initrd again. The
+  # `-lab` configurations (phylactery.lab = true) open it for test installs, where a
+  # serial console is how a failed unlock gets diagnosed.
   boot.initrd.systemd.emergencyAccess = config.phylactery.lab;
 
   # The e2e drives the serial console. ARM's virt machine hands the kernel its
