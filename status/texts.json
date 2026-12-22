@@ -26,14 +26,17 @@
       "luna": { "glyph": null, "text": "luna (backup)", "next": null }
     },
     "stage": {
-      "secured": { "glyph": "ok", "text": "Secure Boot enforcing, every volume opens with the TPM or the recovery passphrase and no other key, no key on the ESP.", "next": null },
+      "secured": { "glyph": "ok", "text": "Secure Boot enforcing, every volume opens with the TPM or the recovery passphrase and no other key, no first-boot key file on the ESP.", "next": null },
+      "passphrase_not_recorded": { "glyph": "bad", "text": "No record that the recovery passphrase was never on the ESP: an install from before #13 left it there, readable by whoever holds the disk.", "next": "In the installed system: replace the passphrase, docs/key-slots.md, \"An install made before the two keys were separated\". Its step 3 writes the record." },
+      "slots_secured": { "glyph": "none", "text": "Every volume holds the recovery slot and the TPM's and no other, no first-boot key file on the ESP. The stick reads neither Secure Boot nor whether the last boot checked its volumes.", "next": "Those are in the line above the installed system's login prompt." },
+      "enrollment_not_finished": { "glyph": "warn", "text": "The enrollment is not finished: a volume has no TPM slot, or the first-boot key is on the ESP. The stick does not read Secure Boot.", "next": "Start the installed system: the line above its login prompt names the next step." },
       "boot1_keys_enrolled": { "glyph": "warn", "text": "Boot 1 done: Secure Boot keys written to firmware, not enforcing yet.", "next": "Reboot once. If this line comes back after the reboot, enable Secure Boot in the firmware." },
       "boot1_enroll_failed": { "glyph": "bad", "text": "Boot 1: Secure Boot keys did not enroll; the firmware is still in setup mode.", "next": null },
       "boot2_bind_incomplete": { "glyph": "bad", "text": "Boot 2: Secure Boot enforcing, enrollment did not finish.", "next": null },
       "boot2_bound_reboot_pending": { "glyph": "warn", "text": "TPM bound, no first-boot key left. This boot used the first-boot profile, which does not check the volumes.", "next": "Reboot. The TPM-only profile boots and checks them. After a disk change: tpm-enroll first." },
-      "extra_key_slot": { "glyph": "bad", "text": "A volume has a key slot besides recovery and TPM: another key may open it.", "next": "cryptsetup open --test-passphrase -v <device> with the recovery passphrase names the recovery slot; cryptsetup luksKillSlot <device> <slot> removes another one. More than one TPM slot: tpm-enroll --force. Details: docs/key-slots.md." },
+      "extra_key_slot": { "glyph": "bad", "text": "A volume has a key slot besides recovery and TPM: another key may open it.", "next": "cryptsetup open --test-passphrase -v <device>, with the recovery passphrase, names the recovery slot. cryptsetup luksKillSlot <device> <slot> removes one listed under other that is not the recovery slot; leave the TPM's. More than one TPM slot: in the installed system, tpm-enroll --force. Details: docs/key-slots.md." },
       "no_recovery_slot": { "glyph": "bad", "text": "A volume has no recovery slot: only the TPM opens it, a TPM or board failure loses its data.", "next": "The TPM opens a volume only while the machine starts, so no slot can be added now: copy the data off, then re-create the volume. Details: docs/key-slots.md." },
-      "slots_not_in_order": { "glyph": "bad", "text": "The TPM opens a volume without regard to the volumes before it: whoever holds the machine can swap a disk and get its key.", "next": "If the line Volume check says no record: reboot once first. Then tpm-enroll, with the recovery passphrase, then reboot. Details: docs/key-slots.md." },
+      "slots_not_in_order": { "glyph": "bad", "text": "The TPM opens a volume without regard to the volumes before it: whoever holds the machine can swap a disk and get its key.", "next": "In the installed system: if its line Volume check says no record, reboot once first. Then tpm-enroll, with the recovery passphrase, then reboot. Details: docs/key-slots.md." },
       "enrolled_reboot_pending": { "glyph": "warn", "text": "Every volume is bound to the TPM again; this boot started before that.", "next": "Reboot once. That boot checks the volumes." },
       "volumes_not_checked": { "glyph": "bad", "text": "This boot did not check its volumes.", "next": "The line Volume check has the reason; what to do for each is in docs/key-slots.md, under States." },
       "not_read": { "glyph": "none", "text": "Unlock state not read.", "next": "See the probe errors at the top." }
@@ -59,6 +62,11 @@
       "absent": { "glyph": null, "text": "not on the ESP", "next": null },
       "not_read": { "glyph": null, "text": "not read", "next": null }
     },
+    "passphrase_record": {
+      "recorded": { "glyph": null, "text": "recorded as never on the ESP", "next": null },
+      "no_record": { "glyph": null, "text": "no record that it was never on the ESP", "next": null },
+      "not_read": { "glyph": null, "text": "record not read", "next": null }
+    },
     "profile": {
       "default": { "glyph": null, "text": "default (TPM-only)", "next": null },
       "firstboot": { "glyph": null, "text": "firstboot (ESP key)", "next": null }
@@ -70,10 +78,11 @@
     },
     "key_slots": {
       "recovery_and_tpm": { "glyph": "ok", "text": "recovery and TPM", "next": null },
+      "tpm_and_other": { "glyph": "warn", "text": "TPM and one other slot", "next": null },
       "extra_slot": { "glyph": "bad", "text": "a slot besides recovery and TPM", "next": null },
       "no_recovery": { "glyph": "bad", "text": "no recovery slot", "next": null },
       "no_tpm": { "glyph": "bad", "text": "no TPM slot", "next": null },
-      "not_in_order": { "glyph": "bad", "text": "recovery and TPM, TPM slot not bound to the volumes before it", "next": null },
+      "not_in_order": { "glyph": "bad", "text": "TPM slot not bound to the volumes before it", "next": null },
       "not_read": { "glyph": "none", "text": "not read", "next": null }
     },
     "volume_check": {

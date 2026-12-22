@@ -2,10 +2,12 @@
 
 Same facts the console banner in modules/tpm-unlock.nix reads (Secure Boot and
 setup-mode efivars, the key slots of each LUKS volume, the first-boot key on the
-ESP, the booted profile, the initrd's check of the volumes) plus the two
-enrollment units' results, classified into one `stage` so every surface says the
-same thing. `secured` needs exactly the recovery slot and one TPM slot on every
-volume, and a boot that checked every volume (docs/key-slots.md).
+ESP, the booted profile, the initrd's check of the volumes, the record that the
+recovery passphrase was never on the ESP) plus the two enrollment units' results,
+classified into one `stage` so every surface says the same thing. `secured` needs
+exactly the recovery slot and one TPM slot on every volume, a boot that checked every
+volume, and that record (docs/key-slots.md). The stick reads neither the firmware nor
+a boot, so it has stages of its own and never says `secured`.
 """
 from __future__ import annotations
 
@@ -22,49 +24,71 @@ log = logging.getLogger("phylactery.status.unlock")
 EFI_GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
 EFIVARS = Path("/sys/firmware/efi/efivars")
 UNITS = ("secureboot-enroll", "tpm-auto-enroll")
+PASSPHRASE_RECORD = Path("etc/phylactery/recovery-passphrase-never-on-esp")   # modules/tpm-unlock.nix, recordFile
 VOLUME_CHECK = Path("run/phylactery/volume-check")   # written by modules/volume-check.nix
 VOLUME_CHECK_STATES = ("checked", "not_recorded", "esp_not_mounted", "list_not_used", "disk_missing", "first_boot_profile",
                        "no_tpm", "no_sha256_pcrs", "tpm_unusable", "checking", "enrolled_since")
 
 
-def read_efivar_byte(name: str, efivars: Path = EFIVARS) -> int | None:
-    """Value byte of a boolean efivar (4-byte attribute header first), or None."""
+def read_efivar_byte(name: str, efivars: Path = EFIVARS) -> tuple[int | None, str | None]:
+    """(value byte of a boolean efivar, None), or (None, why there is no value)."""
     p = efivars / f"{name}-{EFI_GUID}"
     try:
         data = p.read_bytes()
     except FileNotFoundError:
-        return None
+        return None, "not there: no UEFI firmware state (BIOS boot, or efivarfs not mounted)"
     except OSError as e:
         log.warning("efivar %s not read: %s", p, e)
-        return None
-    return data[4] if len(data) >= 5 else None
+        return None, f"not read: {e}"
+    if len(data) < 5:   # a 4-byte attribute header comes first
+        return None, f"not read: {len(data)} bytes, expected 5"
+    return data[4], None
 
 
-def secure_boot_state(efivars: Path = EFIVARS) -> str:
-    sb, setup = read_efivar_byte("SecureBoot", efivars), read_efivar_byte("SetupMode", efivars)
-    if sb is None:
-        return "not_read"
-    if sb == 1:
-        return "enforcing"
-    return "off_setup_mode" if setup == 1 else "off_user_mode"
+def secure_boot_state(efivars: Path = EFIVARS) -> tuple[str, dict | None]:
+    """The enum value and, for not_read, the probe error with the variable that is
+    missing. SetupMode counts only while Secure Boot is off: it then decides the stage."""
+    for name in ("SecureBoot", "SetupMode"):
+        value, why = read_efivar_byte(name, efivars)
+        if why:
+            return "not_read", {"section": "unlock", "operation": f"read {efivars}/{name}-{EFI_GUID}",
+                                "message": why + ("" if name == "SecureBoot" else "; SecureBoot says off")}
+        if name == "SecureBoot" and value == 1:
+            return "enforcing", None
+    return ("off_setup_mode" if value == 1 else "off_user_mode"), None
+
+
+def read_passphrase_record(path: Path) -> tuple[str, str | None]:
+    """Is there the record that the recovery passphrase was never on the ESP, and why it
+    was not read. An install from before #13 left the passphrase there and has none."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return "no_record", None
+    except OSError as e:
+        return "not_read", str(e)
+    return "recorded", None
 
 
 def classify_slots(metadata: dict) -> tuple[str, dict]:
     """(key_slots enum value, {"tpm": [...], "other": [...]}) from the LUKS2 header's
     JSON metadata. The header does not say what a slot's key is: a TPM slot is one a
-    systemd-tpm2 token points to, the recovery slot is the one that is left. A token
-    whose slot was killed keeps an empty or stale list; only existing slots count.
+    systemd-tpm2 token points to, the recovery slot is the one that is left, unless a
+    token of another kind (FIDO2, PKCS#11) points to it. A token whose slot was killed
+    keeps an empty or stale list; only existing slots count.
     not_in_order: the TPM slot's policy does not name PCR 15 (#12).
     modules/luks-slots.nix classifies the same way for the units and the banner."""
     existing = {int(n) for n in metadata["keyslots"]}
     tokens = [t for t in (metadata.get("tokens") or {}).values() if t["type"] == "systemd-tpm2" and t["keyslots"]]
     tpm = {int(n) for t in tokens for n in t["keyslots"]} & existing
     other = existing - tpm
+    keyed = {int(n) for t in (metadata.get("tokens") or {}).values()
+             if t["type"] not in ("systemd-tpm2", "systemd-recovery") for n in t["keyslots"]}
     if not tpm:
         state = "no_tpm"
     elif not other:
         state = "no_recovery"
-    elif len(tpm) == 1 and len(other) == 1:
+    elif len(tpm) == 1 and len(other) == 1 and not other & keyed:
         state = "recovery_and_tpm" if all(15 in (t.get("tpm2-pcrs") or []) for t in tokens) else "not_in_order"
     else:
         state = "extra_slot"
@@ -145,11 +169,12 @@ def check_stage(volume_check: str) -> str:
             "first_boot_profile": "boot2_bound_reboot_pending"}.get(volume_check, "volumes_not_checked")
 
 
-def stage_of(secure_boot: str, esp_key: str, devices: list[dict], units: dict,
-             volume_check: str = "checked", on_stick: bool = False) -> tuple[str, str | None, str | None]:
+def stage_of(secure_boot: str, esp_key: str, devices: list[dict], units: dict, volume_check: str = "checked",
+             passphrase_record: str = "recorded", on_stick: bool = False) -> tuple[str, str | None, str | None]:
     """Returns (stage, enroll_failure, bind_failure). `on_stick`: the firmware
     state and the volume check were skipped on purpose (the stick's own boot is not
-    the installed system's), so the stage is judged by tokens, key and the installed units."""
+    the installed system's), so the stage is judged by tokens, key and the installed
+    units, and is one that claims neither."""
     if esp_key == "not_read" or any(d["key_slots"] == "not_read" for d in devices):
         # A fact the stage rests on was not read: say so, never conclude from a gap.
         return "not_read", None, None
@@ -157,14 +182,17 @@ def stage_of(secure_boot: str, esp_key: str, devices: list[dict], units: dict,
         return "not_read", None, None
     unbound = [d for d in devices if d["tpm_bound"] != "bound"]
     enroll, bind = units["secureboot-enroll"], units["tpm-auto-enroll"]
-    if secure_boot == "not_read":
+    record_stage = {"recorded": "secured", "no_record": "passphrase_not_recorded", "not_read": "not_read"}[passphrase_record]
+    if on_stick:
         if not unbound and esp_key == "absent":
-            return slots_stage(devices), None, None
+            stage = slots_stage(devices)
+            stage = record_stage if stage == "secured" else stage
+            return ("slots_secured" if stage == "secured" else stage), None, None
         if enroll["result"] == "failed":
-            return "boot1_enroll_failed", classify_enroll_failure(enroll["last_line"]), None
+            return "enrollment_not_finished", classify_enroll_failure(enroll["last_line"]), None
         if bind["result"] == "failed":
-            return "boot2_bind_incomplete", None, "unit_failed"
-        return "boot1_keys_enrolled", None, None
+            return "enrollment_not_finished", None, "unit_failed"
+        return "enrollment_not_finished", None, None
     if secure_boot != "enforcing":
         if secure_boot == "off_setup_mode":
             return "boot1_enroll_failed", classify_enroll_failure(enroll["last_line"]), None
@@ -175,21 +203,26 @@ def stage_of(secure_boot: str, esp_key: str, devices: list[dict], units: dict,
         if bind["result"] == "not_run":
             return "boot2_bind_incomplete", None, "unit_not_run"
         return "boot2_bind_incomplete", None, "unknown"
-    stage = slots_stage(devices)
-    return (check_stage(volume_check) if stage == "secured" else stage), None, None
+    for stage in (slots_stage(devices), check_stage(volume_check), record_stage):
+        if stage != "secured":
+            return stage, None, None
+    return "secured", None, None
 
 
 def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | OfflineJournal, *,
-                efivars: Path | None, key_file: Path | None, profile_root: Path | None) -> tuple[dict, list[dict]]:
+                efivars: Path | None, key_file: Path | None, profile_root: Path | None, record_root: Path) -> tuple[dict, list[dict]]:
     """The section and the probe errors it produced. `efivars` None = do not read
     the machine's firmware state (the stick); `key_file` None = the ESP is not
     mounted, so the key's presence is not read; `profile_root` None = not booted, so
-    neither a profile nor the volume check of a boot."""
+    neither a profile nor the volume check of a boot; `record_root` = the installed
+    system's root, for the record about the recovery passphrase."""
     errors: list[dict] = []
-    sb = secure_boot_state(efivars) if efivars is not None else "not_read"
-    if efivars is not None and sb == "not_read":
-        errors.append({"section": "unlock", "operation": f"read {efivars}/SecureBoot-{EFI_GUID}",
-                       "message": "not present or not readable: no UEFI firmware state (BIOS boot, or efivarfs not mounted)"})
+    sb, why = secure_boot_state(efivars) if efivars is not None else ("not_read", None)
+    if why:
+        errors.append(why)
+    record, why = read_passphrase_record(record_root / PASSPHRASE_RECORD)
+    if why:
+        errors.append({"section": "unlock", "operation": f"stat {record_root / PASSPHRASE_RECORD}", "message": why})
     if key_file is None:
         esp_key = "not_read"
         errors.append({"section": "unlock", "operation": f"stat {cfg.first_boot_key_file}",
@@ -203,6 +236,10 @@ def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | Offline
     devices = []
     for name, dev in cfg.devices.items():
         d, why = read_device(name, dev, runner)
+        if d["key_slots"] == "recovery_and_tpm" and esp_key != "absent":
+            # The one slot besides the TPM's can be the first-boot key's: only trying the
+            # file tells, which tpm-auto-enroll does.
+            d["key_slots"] = "tpm_and_other"
         devices.append(d)
         if why:
             errors.append({"section": "unlock", "operation": f"cryptsetup luksDump --dump-json-metadata {dev}",
@@ -218,9 +255,9 @@ def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | Offline
         check, why = read_volume_check(profile_root / VOLUME_CHECK)
         if why:
             errors.append({"section": "unlock", "operation": f"read {profile_root / VOLUME_CHECK}", "message": why})
-    stage, enroll_failure, bind_failure = stage_of(sb, esp_key, devices, units, check["state"], on_stick=efivars is None)
+    stage, enroll_failure, bind_failure = stage_of(sb, esp_key, devices, units, check["state"], record, on_stick=efivars is None)
     section = {"read": {"ok": True}, "stage": stage, "secure_boot": sb, "esp_key": esp_key,
-               "volume_check": check, "devices": devices, "units": units}
+               "volume_check": check, "passphrase_record": record, "devices": devices, "units": units}
     if enroll_failure:
         section["enroll_failure"] = enroll_failure
     if bind_failure:

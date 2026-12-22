@@ -5,13 +5,15 @@ three keys exist, each with its own slot on every volume:
 
 | Key | Usual slot | Where it is | How long |
 |-----|-----------|-------------|----------|
-| first-boot key, 32 random bytes | 0 | `LUKSKEY.BIN` on the unencrypted ESP | until boot 2 |
+| first-boot key, 32 bytes, 30 of them random | 0 | `LUKSKEY.BIN` on the unencrypted ESP | until boot 2 |
 | recovery passphrase, 32 hex characters | 1 | on paper: printed once by the installer, written to no disk | permanent |
 | TPM | 2 | sealed in the header, released by this machine's TPM under the policy below; made on boot 2 | permanent |
 
 The slot numbers are what a fresh install gets; nothing relies on them. The header
 does not say what a slot's key is: a slot that a `systemd-tpm2` token points to is
-the TPM's, the slot that is left is called the recovery slot.
+the TPM's, the slot that is left is called the recovery slot. While `LUKSKEY.BIN` is on
+the ESP the slot that is left can be the first-boot key's; the status page then calls it
+`TPM and one other slot`. `tpm-auto-enroll` tries the file on every volume.
 
 `phylactery-luks-slots <device>` prints the state, the TPM slots and the others:
 
@@ -98,28 +100,36 @@ Sign the volume list, bind the TPM on every volume, check that every volume has 
 recovery slot, switch the boot default to the TPM-only profile, remove the
 first-boot key's slot from every volume, overwrite and delete `LUKSKEY.BIN`, trim
 the ESP. A copy of the file, or its bytes read back from the disk, opens nothing
-after that. The order, and what a power loss between two steps leaves, is written
+after that. An image of the disk taken before boot 2 is different: its LUKS headers still
+have the slot, and with the file beside them it opens the volumes for good; only
+`cryptsetup reencrypt` ends that. The order, and what a power loss between two steps leaves, is written
 at the top of the tool in [modules/tpm-unlock.nix](../modules/tpm-unlock.nix).
 
 It removes nothing while any volume lacks a recovery slot or a TPM slot. It then
 fails, and its last journal line names the volume and the command:
 
 ```bash
-cryptsetup luksAddKey --key-file /boot/LUKSKEY.BIN <device>   # asks for the new recovery passphrase
-systemctl restart tpm-auto-enroll
+cryptsetup luksAddKey --key-file /boot/LUKSKEY.BIN <device>   # asks for a NEW recovery passphrase, not the content of the file
+systemctl restart tpm-auto-enroll tpm-unlock-status phylactery-console-status
 ```
 
 ## States
 
 `tpm-unlock-status`, the banner above the login prompt and the status document
-report `secured` only when every volume is in the first state and the volumes of this
-boot were checked.
+report `secured` only when every volume is in the first state, the volumes of this
+boot were checked, and the record is there that the recovery passphrase was never on the
+ESP ([below](#an-install-made-before-the-two-keys-were-separated)). The page is read
+again every minute. The banner and `tpm-unlock-status` say when they were read; after a
+change that needs no reboot: `systemctl restart tpm-unlock-status phylactery-console-status`.
+
+The stick reads neither the firmware nor how the last boot went, so it never says
+`secured`: it says that the slots are right, or that the enrollment is not finished.
 
 | State | Slots | What to do |
 |-------|-------|------------|
 | `recovery_and_tpm` | one TPM slot, one other | nothing |
 | `no_tpm` | no TPM slot | boot 1 and 2: `tpm-auto-enroll` binds it. Later: `tpm-enroll` |
-| `extra_slot` | more than one of a kind | see below |
+| `extra_slot` | more than one of a kind, or a FIDO2 or PKCS#11 key's in the place of the recovery slot | see below |
 | `not_in_order` | one TPM slot, one other; the TPM's is not bound to PCR 15 | an install from before #12, see below |
 | `no_recovery` | TPM slots only | see below |
 
@@ -153,6 +163,7 @@ TPM's:
 ```bash
 cryptsetup open --test-passphrase -v <device>    # type the recovery passphrase: "Key slot 1 unlocked."
 cryptsetup luksKillSlot <device> <slot>          # asks for the recovery passphrase again
+systemctl restart tpm-unlock-status phylactery-console-status
 ```
 
 More than one TPM slot: `tpm-enroll --force` replaces all of them with one, on
@@ -188,11 +199,29 @@ their own still gets the key of the real root volume from the TPM (#17).
 
 Until #13 the installer used one secret for both: the recovery passphrase itself
 was in `LUKSKEY.BIN` on the ESP. Deleting that file did not erase it, so whoever
-holds the disk may read the passphrase from the ESP. The slots do not show this:
-such a volume has one TPM slot and one other, and reports `secured`.
+holds the disk may read the passphrase from the ESP. The slots do not show this: such a
+volume has one TPM slot and one other, like any. What tells is a file: the installer
+writes `/etc/phylactery/recovery-passphrase-never-on-esp` since #13, and step 3 below
+writes it too. Without it `tpm-unlock-status` fails, and it, the banner and the
+status page say `no record that the recovery passphrase was never on the ESP`.
 
-**Already enrolled** (`LUKSKEY.BIN` is gone): replace the passphrase on every
-volume. As root, with the current passphrase at hand:
+Such a machine is from before #12 too. Do the section above first: the header backups of
+step 4 then hold the slots that stay.
+
+**Finish the enrollment first** when `LUKSKEY.BIN` is still on the ESP, with the version
+that is installed: get Secure Boot enforcing
+([the usual cause](technical-challenges.md#key-enrollment-fails-on-real-firmware-efivars-are-immutable-first-bare-metal-install-2026-09-17)),
+reboot. Until a TPM slot is there the boot default is the entry the installer chose, so
+an update does not change which `tpm-auto-enroll` runs: the installed one binds the TPM
+and deletes the file. Then replace the passphrase as below.
+
+If the updated system runs instead, its `tpm-auto-enroll` recognises the file as the
+passphrase (32 characters 0-9a-f), removes nothing and fails with these steps: run
+`tpm-enroll` with the passphrase on paper, replace it as below, `systemctl restart
+tpm-auto-enroll` (it wipes the file). While Secure Boot is off the unit passes and does
+nothing.
+
+**Replace the passphrase** on every volume. As root, with the current one at hand:
 
 1. Make a new passphrase and write it down before using it:
 
@@ -203,28 +232,39 @@ volume. As root, with the current passphrase at hand:
 2. On every volume of `tpm-unlock.devices` (the mirror disk too):
 
    ```bash
-   cryptsetup luksChangeKey <device>                # the current passphrase, then the new one twice
-   cryptsetup open --test-passphrase -v <device>    # the new one: "Key slot N unlocked."
-   cryptsetup open --test-passphrase <device>       # the old one: "No key available with this passphrase."
+   cryptsetup luksChangeKey <device>    # the current passphrase, then the new one twice
    ```
 
    The TPM slot is not touched; the box keeps booting unattended. Stopped halfway,
    some volumes open with the old passphrase and some with the new: keep both until
-   the last check has passed on the last volume.
+   step 3 has passed.
 
-3. Take new LUKS header backups and destroy the old ones: an old backup still opens
-   with the old passphrase (#6).
+3. Try both on every volume:
 
-4. `fstrim -v /boot`. What is left of the old file on the ESP opens nothing now.
+   ```bash
+   phylactery-passphrase-replaced       # asks for the old one, then the new one
+   systemctl restart tpm-unlock-status phylactery-console-status
+   ```
 
-5. `systemctl restart tpm-unlock-status` passes: one TPM slot, one other, on every
-   volume.
+   It names every volume that the old passphrase still opens or the new one does not,
+   and exits 1. When there is none it writes the record.
+
+4. An old LUKS header still opens with the old passphrase (#6). Take a new backup of
+   each volume and keep it on another machine:
+
+   ```bash
+   cryptsetup luksHeaderBackup <device> --header-backup-file <file>
+   cryptsetup open --test-passphrase --header <old file> <device>    # does an old one open with the old passphrase?
+   ```
+
+   Destroy the old ones, also where a snapshot of the dataset they were on or a copy on
+   luna still holds them. A mirror disk taken out of service earlier has an old header
+   too: erase it (`cryptsetup erase <device>`) or destroy the disk.
+
+5. Optional: `fstrim -v /boot`. What is left of the old file on the ESP opens nothing
+   after step 3. `the discard operation is not supported` means that the disk has no
+   trim; the replacement is complete without it.
 
 This replaces the passphrase, not the key the data is encrypted with. Someone who
 already copied a header together with the old passphrase can still decrypt the disk;
 only `cryptsetup reencrypt` ends that.
-
-**Not enrolled yet** (`LUKSKEY.BIN` is still on the ESP): update to this version.
-`tpm-auto-enroll` then finds that the file's key is the only one and stops with the
-`luksAddKey` command above. Give it a new passphrase, on every volume, and restart
-the unit; it removes the old one together with the file.

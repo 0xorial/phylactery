@@ -27,9 +27,7 @@ FIXTURE_FILES = sorted((ROOT / "test/fixtures/status").glob("*.json"))
 NOT_IN_FIXTURES = {
     "age": {"not_read"},              # a section not read carries no items at all
     "run_result": {"not_read"},       # same
-    "tpm_bound": {"not_read"},        # same
-    "key_slots": {"not_read"},        # same
-    "esp_key": {"not_read"},          # only when the ESP is not mounted, and then unlock is not read at all
+    "passphrase_record": {"not_read"},  # one word on the line of no_record; the stage is the drawn not_read
     "secure_boot": {"off_user_mode"}, # firmware off+user mode: an install the guard refuses
     "vdev_kind": {"raidz", "other"},  # no raidz host exists yet (#1 is mirrors)
     "vdev_state": {"OFFLINE", "UNAVAIL", "REMOVED"},
@@ -106,7 +104,7 @@ def _collect_enum_values(node, path: str, found: dict[str, set[str]]):
 ENUM_KEYS = {
     "kind": "env_kind", "volumes": "volumes", "role": "role", "host_guess": "role", "stage": "stage",
     "enroll_failure": "enroll_failure", "bind_failure": "bind_failure", "secure_boot": "secure_boot",
-    "esp_key": "esp_key", "profile": "profile", "tpm_bound": "tpm_bound", "key_slots": "key_slots", "result": "unit_result",
+    "esp_key": "esp_key", "passphrase_record": "passphrase_record", "profile": "profile", "tpm_bound": "tpm_bound", "key_slots": "key_slots", "result": "unit_result",
     "state": None, "age": "age", "last_result": "run_result", "source": "result_source",
 }
 

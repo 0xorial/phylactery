@@ -1,10 +1,11 @@
 # Declarative TPM-based LUKS unlock with unattended first boot + auto-enrollment.
 #
 # Two boot profiles, because `keyFile=` in a crypttab entry breaks
-# systemd-cryptsetup's TPM2 unseal (it returns "Invalid argument" whenever a key
-# file is configured alongside tpm2-device=auto, even after the file is deleted -
-# verified by isolation in test/secure-boot.nix). So the key-file profile can
-# only ever be used BEFORE the TPM is bound; the steady state must be clean.
+# systemd-cryptsetup's TPM2 unseal: with a key file configured it takes that file for
+# the TPM's blob, fails with "Invalid argument", and uses the file as a plain key or asks
+# for the passphrase (read in systemd 258.3, attach_luks_or_plain_or_bitlk_by_tpm2). So
+# the key-file profile opens a volume through the file, bound or not, and never through
+# the TPM; the steady state must be clean.
 #
 #   * Default profile (steady state): a CLEAN crypttab - tpm2-device=auto, no key
 #     file. The TPM releases each key under PCR 7 (Secure Boot state) and PCR 15 (the
@@ -50,6 +51,13 @@ let
 
   luksSlots = import ./luks-slots.nix { inherit pkgs; };
   volumeCheck = import ./volume-check.nix { inherit pkgs; };
+
+  # The record that the present recovery passphrase was never on the ESP (#13). The slots
+  # do not show it. Written by whoever made the passphrase: bootstrap/installer.sh, and
+  # phylactery-passphrase-replaced on an install from before #13. Without it the banner,
+  # tpm-unlock-status and the status document (status/phylactery_status/unlock.py) name
+  # that state instead of `secured`.
+  recordFile = "/etc/phylactery/recovery-passphrase-never-on-esp";
 
   # The volumes in the order the initrd opens them, as NAME=DEVICE arguments.
   deviceArgs = lib.concatMapStringsSep " " (name: "${name}=${cfg.devices.${name}}") cfg.order;
@@ -165,12 +173,18 @@ let
   #     Before 3 this would be a boot whose key file no longer opens the volumes
   #     already done, i.e. a passphrase prompt: hence 3 before 4. The key file is
   #     still there, so the next run removes the remaining slots.
+  #   inside 4's cryptsetup luksRemoveKey: it wipes the slot's key first and drops the slot
+  #     from the header after that, so a slot can stay that nothing opens. The key file
+  #     opens nothing either then, and does not tell which slot it was: the run before 5
+  #     finds a slot too many, keeps the file and names the commands.
   #   during 5: the key opens nothing any more. The next run finds the file, whole
   #     or overwritten, no slot for it, and wipes it.
   # An interrupted systemd-cryptenroll can leave a slot without a token, whose key
-  # nobody has. It never passes for the recovery slot, because the recovery slot
-  # was checked before that enrollment began; it ends as an extra slot, which
-  # tpm-unlock-status, the banner and the status document report.
+  # nobody has. Where this tool began the enrollment it does not pass for the recovery
+  # slot, which was there before; it ends as the same slot too many.
+  # An install from before #13 has one secret for both: its key file is the recovery
+  # passphrase. Any other slot of such a volume may be one nobody has a key for, so with
+  # such a file nothing is bound and nothing removed; docs/key-slots.md has the way out.
   # Step 2 does not unseal: no TPM slot opens once the initrd has extended PCR 15 (#12).
   # It computes the slot's policy from the list and compares (phylactery-volume-list).
   tpmAutoEnroll = pkgs.writeShellApplication {
@@ -217,6 +231,12 @@ let
           if [ "$x" != - ] && [ "$x" != "$2" ]; then out="$out''${out:+,}$x"; fi
         done
         printf '%s' "$out"
+      }
+
+      # The passphrase that an installer from before #13 made: 32 characters 0-9a-f and
+      # nothing else. A first-boot key ends in a NUL and a newline.
+      holds_a_passphrase() {
+        [ "$(stat -c %s "$key_file")" = 32 ] && [ "$(tr -d 0-9a-f < "$key_file" | wc -c)" = 0 ]
       }
 
       if [ "$#" -eq 0 ]; then
@@ -273,6 +293,27 @@ let
           stop_on_problems "not every volume is bound to the TPM"
           exit 0
         fi
+      fi
+      if [ ! -f "$key_file" ]; then
+        exit 0
+      fi
+      if holds_a_passphrase; then
+        opened=()
+        for pair in "$@"; do
+          if ! key_slot "''${pair#*=}"; then
+            problem "''${pair%%=*}: $key_file could not be tried on ''${pair#*=}"
+          elif [ -n "$slot" ]; then
+            opened+=("''${pair%%=*}")
+          fi
+        done
+        if [ "''${#opened[@]}" -gt 0 ]; then
+          first=""
+          [ "''${#unbound[@]}" = 0 ] || first="''${reboot_first}run tpm-enroll with it, then "
+          problem "$key_file is the recovery passphrase itself, left there by an install from before #13, and opens ''${opened[*]}: ''${first}replace it on every volume and restart tpm-auto-enroll (docs/key-slots.md, \"An install made before the two keys were separated\")"
+        fi
+        stop_on_problems "nothing was bound to the TPM, no key slot was removed, $key_file is kept"
+      fi
+      if [ "''${#unbound[@]}" -gt 0 ]; then
         for pair in "$@"; do
           name="''${pair%%=*}"
           dev="''${pair#*=}"
@@ -281,15 +322,12 @@ let
           elif [ -z "$slot" ]; then
             problem "$name: $key_file opens no slot of $dev; run tpm-enroll with the recovery passphrase"
           elif [ -z "$(besides "$other" "$slot")" ]; then
-            problem "$name: the first-boot key's slot $slot is the only slot of $dev, there is no recovery slot; add one, then restart tpm-auto-enroll: cryptsetup luksAddKey --key-file $key_file $dev"
+            problem "$name: the first-boot key's slot $slot is the only slot of $dev, there is no recovery slot; add one with a NEW passphrase, not the content of that file, then restart tpm-auto-enroll: cryptsetup luksAddKey --key-file $key_file $dev"
           fi
         done
         stop_on_problems "nothing was bound to the TPM; no key slot was removed"
         bind_volumes "$key_file" "$@"
         stop_on_problems "not every volume is bound to the TPM; no first-boot slot was removed"
-      fi
-      if [ ! -f "$key_file" ]; then
-        exit 0
       fi
 
       # ---- 2. check ----
@@ -301,7 +339,7 @@ let
         elif [ "$tpm" = - ]; then
           problem "$name: no TPM slot on $dev after binding"
         elif [ -z "$(besides "$other" "$slot")" ]; then
-          problem "$name: no recovery slot on $dev (TPM slot $tpm, first-boot key slot ''${slot:-none}); add one, then restart tpm-auto-enroll: cryptsetup luksAddKey --key-file $key_file $dev"
+          problem "$name: no recovery slot on $dev (TPM slot $tpm, first-boot key slot ''${slot:-none}); add one with a NEW passphrase, not the content of $key_file, then restart tpm-auto-enroll: cryptsetup luksAddKey --key-file $key_file $dev"
         fi
       done
       slots_fit "$@"
@@ -310,28 +348,11 @@ let
       # ---- 3. switch ----
       # Leave the first-boot profile behind: clear the boot-entry override so the
       # next boot uses the clean default profile (a key file in the crypttab keeps
-      # the TPM from being used). Prefer removing the override entirely so later
-      # nixos-rebuilds aren't pinned to a stale generation; fall back to pinning
-      # the newest clean (non-specialisation) entry if that is rejected.
-      if ! err="$(bootctl set-default "" 2>&1)"; then
-        echo "bootctl set-default \"\" failed: $err" >&2
-        echo "Falling back to pinning the newest clean generation entry." >&2
-        # Glob (not ls|grep) the generation entries, drop specialisations, and
-        # version-sort to pick the newest clean profile.
-        base="$(printf '%s\n' /boot/loader/entries/nixos-generation-*.conf \
-          | grep -v -- '-specialisation-' | sort -V | tail -n1)"
-        base="''${base##*/}"
-        case "$base" in
-          nixos-generation-[0-9]*.conf)
-            bootctl set-default "$base" \
-              || problem "bootctl set-default $base failed (its error is above): the firstboot entry stays the boot default" ;;
-          *)
-            # lanzaboote installs UKIs under /boot/EFI/Linux, not .conf entries.
-            problem "bootctl set-default \"\" failed ($err) and there is no clean entry under /boot/loader/entries to pin (glob gave '$base'): the firstboot entry stays the boot default" ;;
-        esac
-        stop_on_problems "every volume is bound; the first-boot key and its slots stay, so the next boot is still unattended"
-        echo "Boot default pinned to $base."
-      fi
+      # the TPM from being used). Removed, not pinned to the clean entry of today: a
+      # pinned one outranks what later nixos-rebuilds make the default.
+      bootctl set-default "" \
+        || problem "bootctl set-default \"\" failed (its error is above): the firstboot entry stays the boot default"
+      stop_on_problems "every volume is bound; the first-boot key and its slots stay, so the next boot is still unattended"
 
       # ---- 4. remove ----
       for pair in "$@"; do
@@ -342,7 +363,7 @@ let
           continue
         fi
         if [ -z "$slot" ]; then
-          continue   # removed by a run that was interrupted
+          continue   # by a run before this one; checked below
         fi
         echo "==> Removing the first-boot key's slot $slot from $name ($dev)"
         if ! cryptsetup luksRemoveKey --batch-mode "$dev" "$key_file"; then
@@ -354,6 +375,20 @@ let
         fi
       done
       stop_on_problems "every volume is bound; $key_file is kept so that a restart of tpm-auto-enroll can finish"
+      # "The key opens nothing" is not "its slot is gone": the slot's key can be wiped and
+      # the slot still there, or the file damaged and the slot still open to a copy of it.
+      for pair in "$@"; do
+        name="''${pair%%=*}"
+        dev="''${pair#*=}"
+        if ! read_slots "$dev"; then
+          problem "$name: the LUKS header of $dev was not read after the removal"
+        elif [ "$tpm" != "''${tpm%,*}" ]; then
+          problem "$name: more than one TPM slot on $dev ($tpm): tpm-enroll --force leaves one; then restart tpm-auto-enroll"
+        elif [ "$class" != recovery_and_tpm ]; then
+          problem "$name: $key_file opens no slot of $dev, but there is one besides the recovery slot and the TPM's (TPM slot $tpm, other slots $other). Find the recovery slot: cryptsetup open --test-passphrase -v $dev; remove the other one that is not the TPM's: cryptsetup luksKillSlot $dev SLOT; then restart tpm-auto-enroll"
+        fi
+      done
+      stop_on_problems "every volume is bound; $key_file is kept"
 
       # ---- 5. wipe ----
       # FAT writes in place, so the zeros land on the key's own cluster; the trim
@@ -444,7 +479,65 @@ let
     '';
   };
 
-  consoleBanner = import ./console-banner.nix { inherit pkgs luksSlots volumeCheck; keyFile = cfg.firstBootKeyFile; };
+  # The end of docs/key-slots.md, "An install made before the two keys were separated": was
+  # the passphrase replaced on EVERY volume? The slots look the same before and after.
+  # Usage: phylactery-passphrase-replaced [NAME=DEVICE...]   (default: the configured volumes)
+  #   env: OLD_KEY_FILE, NEW_KEY_FILE (instead of the prompts)
+  # Asks for both. The old one mistyped would open nothing and look replaced; the new one
+  # opening every volume says the same thing where each has one slot besides the TPM's,
+  # and tpm-unlock-status names a volume that has more.
+  # Exit 0: replaced everywhere, and the record is written. Exit 1: names each volume that
+  # is not done; no record.
+  passphraseReplaced = pkgs.writeShellApplication {
+    name = "phylactery-passphrase-replaced";
+    runtimeInputs = with pkgs; [ cryptsetup systemd coreutils ];
+    text = ''
+      [ "$#" -gt 0 ] || set -- ${deviceArgs}
+      [ "$#" -gt 0 ] || { echo "tpm-unlock.devices names no volume; give NAME=DEVICE arguments" >&2; exit 2; }
+      tmp="$(mktemp -d /run/passphrase-replaced.XXXXXX)"   # memory, mode 0700
+      trap 'rm -r "$tmp"' EXIT
+      # ask FILE PROMPT GIVEN: the passphrase into $tmp/FILE, from the file GIVEN or the prompt.
+      ask() {
+        install -m600 /dev/null "$tmp/$1"
+        if [ -n "$3" ]; then cat "$3" > "$tmp/$1"
+        else systemd-ask-password --timeout=0 -n "$2" > "$tmp/$1"; fi
+        [ -s "$tmp/$1" ] || { echo "No passphrase was given; nothing was checked." >&2; exit 1; }
+      }
+      ask old "The OLD recovery passphrase:" "''${OLD_KEY_FILE:-}"
+      ask new "The NEW recovery passphrase:" "''${NEW_KEY_FILE:-}"
+      # opens FILE DEVICE: yes, no (cryptsetup's exit 2), or its error and exit 1.
+      opens() {
+        local rc=0 out
+        out="$(cryptsetup open --test-passphrase --key-file "$tmp/$1" "$2" 2>&1)" || rc=$?
+        case "$rc" in
+          0) echo yes ;;
+          2) echo no ;;
+          *) echo "cryptsetup open --test-passphrase $2: exit $rc: $out" >&2; return 1 ;;
+        esac
+      }
+      bad=0
+      for pair in "$@"; do
+        name="''${pair%%=*}" dev="''${pair#*=}"
+        if ! old="$(opens old "$dev")" || ! new="$(opens new "$dev")"; then
+          echo "NOT CHECKED: $name ($dev), error above"; bad=1
+          continue
+        fi
+        [ "$old" = no ] || { echo "STILL OPENS WITH THE OLD PASSPHRASE: $name; cryptsetup luksChangeKey $dev"; bad=1; }
+        [ "$new" = yes ] || { echo "DOES NOT OPEN WITH THE NEW PASSPHRASE: $name ($dev)"; bad=1; }
+      done
+      if [ "$bad" = 1 ]; then
+        echo "The recovery passphrase is not replaced on every volume; no record was written." >&2
+        exit 1
+      fi
+      mkdir -p "$(dirname ${recordFile})"
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) phylactery-passphrase-replaced: the old passphrase opens no volume, the new one opens $*" > ${recordFile}
+      echo "The old passphrase opens no volume, the new one opens every volume; recorded in ${recordFile}."
+      echo "Then: systemctl restart tpm-unlock-status phylactery-console-status"
+    '';
+  };
+
+  consoleBanner = import ./console-banner.nix { inherit pkgs luksSlots volumeCheck recordFile; keyFile = cfg.firstBootKeyFile; };
+  unlockStatus = import ./unlock-status.nix { inherit pkgs luksSlots volumeCheck recordFile; keyFile = cfg.firstBootKeyFile; };
 
   # In the initrd.
   espMount = "/phylactery-esp";
@@ -527,7 +620,7 @@ in
   config = lib.mkMerge [
     # Always expose the enrollment tool so it can be re-run manually (and tested),
     # independent of whether this host actually has TPM-unlocked devices.
-    { environment.systemPackages = [ tpmAutoEnroll tpmEnroll luksSlots volumeCheck.check volumeCheck.list ]; }
+    { environment.systemPackages = [ tpmAutoEnroll tpmEnroll passphraseReplaced luksSlots volumeCheck.check volumeCheck.list ]; }
 
     (lib.mkIf (cfg.devices != {}) {
       assertions = [{
@@ -703,7 +796,8 @@ in
       # in `systemctl status`/`--failed` and as a degraded system) and logs a
       # banner until Secure Boot is enforcing, every volume holds the recovery
       # slot and one TPM slot and no other, the TPM slots fit the signed volume list,
-      # the initrd checked the volumes of this boot, and the first-boot key is gone.
+      # the initrd checked the volumes of this boot, the first-boot key is gone, and there
+      # is a record that the recovery passphrase never lay on the ESP.
       # Mask it only if you deliberately accept that risk.
       systemd.services.tpm-unlock-status = {
         description = "Assert LUKS reached the TPM + Secure Boot secured end-state";
@@ -713,75 +807,9 @@ in
           Type = "oneshot";
           RemainAfterExit = true;
         };
-        path = [ pkgs.cryptsetup pkgs.gnused luksSlots volumeCheck.list ];
+        path = [ pkgs.cryptsetup volumeCheck.list ];
         environment.ESP = dirOf cfg.firstBootKeyFile;
-        script = ''
-          sb=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
-          missing=""
-          run="Run"
-          [ -e ${volumeCheck.stateFile} ] || run="Reboot once into this system, then run"
-          if ! { [ -e "$sb" ] && [ "$(${pkgs.coreutils}/bin/od -An -tu1 -j4 "$sb" | tr -d '[:space:]')" = 1 ]; }; then
-            missing="$missing\n  - Secure Boot is NOT enforcing (put the firmware in setup mode so keys can enroll, then reboot)."
-          fi
-          if [ -f "${cfg.firstBootKeyFile}" ]; then
-            missing="$missing\n  - the cleartext first-boot key ${cfg.firstBootKeyFile} is STILL on the ESP."
-          fi
-          for pair in ${deviceArgs}; do
-            name="''${pair%%=*}" dev="''${pair#*=}"
-            if ! line=$(phylactery-luks-slots "$dev"); then
-              missing="$missing\n  - $name ($dev): the LUKS header was not read (error above)."
-              continue
-            fi
-            read -r class tpm other <<<"$line"
-            case "$class" in
-              recovery_and_tpm) ;;
-              no_tpm) missing="$missing\n  - $name ($dev) is NOT bound to the TPM." ;;
-              no_recovery) missing="$missing\n  - $name ($dev) has NO RECOVERY SLOT: only the TPM opens it (slot $tpm), and only while the machine starts, so none can be added now. Copy its data off, then re-create it: docs/key-slots.md." ;;
-              not_in_order) missing="$missing\n  - $name ($dev): its TPM slot is bound to the Secure Boot state alone, so a swapped volume gets its key. $run tpm-enroll, then reboot." ;;
-              extra_slot) missing="$missing\n  - $name ($dev) has an EXTRA KEY SLOT besides recovery and TPM (TPM slots $tpm, other slots $other): docs/key-slots.md." ;;
-              *) missing="$missing\n  - $name ($dev): phylactery-luks-slots gave an unknown class '$class'." ;;
-            esac
-          done
-
-          # The slots are bound to places: to those of the list on the ESP? And did this
-          # boot check the volumes?
-          if [ -z "$missing" ]; then
-            if ! fits=$(phylactery-volume-list slots ${deviceArgs}); then
-              missing="$missing\n  - the TPM slots were not compared with the volume list (error above). Run tpm-enroll, then reboot."
-            else
-              while read -r name state; do
-                [ "$state" = fits ] || missing="$missing\n  - $name: its TPM slot does not open in the next boot ($state), which then asks for the passphrase. Run tpm-enroll, then reboot."
-              done <<<"$fits"
-            fi
-            state="no record" reason=""
-            if [ -e ${volumeCheck.stateFile} ]; then
-              state=$(sed -n 's/^state=//p' ${volumeCheck.stateFile})
-              reason=$(sed -n 's/^reason=//p' ${volumeCheck.stateFile})
-            fi
-            case "$state" in
-              checked) ;;
-              first_boot_profile) echo "This boot used the first-boot profile, which does not check the volumes; the next one does." ;;
-              enrolled_since) missing="$missing\n  - tpm-enroll ran after this boot: reboot once, that boot checks the volumes." ;;
-              *) missing="$missing\n  - the initrd did not check the volumes of this boot: $state''${reason:+ ($reason)}. docs/key-slots.md." ;;
-            esac
-          fi
-
-          if [ -z "$missing" ]; then
-            echo "LUKS secured: Secure Boot enforcing, every volume holds the recovery slot and the TPM slot and no other, the TPM slots fit the signed volume list, first-boot key gone."
-            exit 0
-          fi
-
-          echo "############################################################" >&2
-          echo "## INSECURE: the disk unlock is NOT in its secured state  ##" >&2
-          echo "############################################################" >&2
-          printf '%b\n' "$missing" >&2
-          if [ -f "${cfg.firstBootKeyFile}" ]; then
-            echo "The system still boots unattended via the cleartext ESP key. Reach the" >&2
-            echo "secure end-state so tpm-auto-enroll can bind the TPM and retire that key." >&2
-          fi
-          echo "See docs/install-enrollment-flow.md and docs/key-slots.md." >&2
-          exit 1
-        '';
+        script = "${unlockStatus}/bin/phylactery-unlock-status ${deviceArgs}";
       };
 
       # Put the enrollment state ON THE SCREEN. The three-boot dance otherwise
@@ -790,7 +818,8 @@ in
       # cannot even look. This writes /etc/issue.d/phylactery.issue, which
       # agetty prints above the prompt (it reads /etc/issue.d whenever
       # /etc/issue exists, which NixOS provides), and holds getty@tty1 until
-      # enrollment has run so the banner is the final state, not a snapshot.
+      # enrollment has run, so the banner is the state after it. Like tpm-unlock-status it
+      # is read once per boot and says when; the status document follows every minute.
       systemd.services.phylactery-console-status = {
         description = "Phylactery: enrollment state on the console login prompt";
         wantedBy = [ "multi-user.target" ];

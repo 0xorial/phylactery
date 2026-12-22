@@ -102,10 +102,10 @@ to get a factory-fresh machine.
   NixOS tests (see `test/secure-boot.nix`). Coverage now spans the whole chain:
   SB-enforcing OVMF (`OVMFFull`) signs and boots a UKI, rejects a tampered kernel,
   the real `tpm-auto-enroll` binds PCR7 (and refuses when SB is off), and
-  `disk-encryption-lifecycle` runs the full documented flow across three boots,
-  fully unattended — the initrd unlocks the encrypted root from the ESP key file
-  on first boot, PCR7 is bound and the cleartext key wiped, then the next boot
-  auto-unlocks via the TPM with no passphrase typed at any point.
+  `disk-encryption-lifecycle` runs the full documented flow across four boots after
+  the install, fully unattended: the initrd unlocks the encrypted root from the ESP
+  key file until the TPM is bound, then via the TPM; the cleartext key is wiped after
+  the first TPM-only boot, and the last boot has only the TPM.
 - **Real-hardware-only**: the *exact disko layout* (LUKS-on-ZFS, multi-disk, by-id
   devices) and the combined SB-enforced-initrd unlock in one boot still want UTM or
   real hardware; the pieces are each tested above in isolation.

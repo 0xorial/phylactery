@@ -107,7 +107,11 @@ in
   # installer's slot layout (slot 0 first-boot key, slot 1 recovery passphrase).
   # Wrong changes it catches (#13): the first-boot key's slot or its bytes left
   # behind; a slot removed from a volume that has no recovery slot; a run that was
-  # interrupted between two steps not being finished by the next one. (#12): a TPM slot
+  # interrupted between two steps not being finished by the next one; the first-boot slots
+  # removed before the boot default is switched; the key file wiped while a slot is left
+  # that the tool cannot tell; the passphrase of an install from before #13 removed as if
+  # it were a first-boot key, or taken for replaced while one volume still opens with it.
+  # (#12): a TPM slot
   # that opens out of its place; tpm-enroll changing something with a wrong passphrase,
   # or leaving a slot bound to PCR 7 alone, or binding on a machine that has not shown
   # that it measures; the firstboot entry stopping on a dead TPM. The rest of the
@@ -127,6 +131,7 @@ in
 
     testScript = { nodes, ... }: (imageHelper nodes) + ''
       import json
+      import re
 
       KDF = "--pbkdf pbkdf2 --pbkdf-force-iterations 1000"
       machine.start()
@@ -137,15 +142,17 @@ in
       esp = machine.succeed("losetup -f --show /esp.img").strip()
       machine.succeed(f"mount {esp} /esp")
       machine.succeed("head -c 32 /dev/urandom > /run/key; printf recovery-pass > /run/recovery; printf other-pass > /run/other")
+      machine.succeed("od -An -tx1 -N16 /dev/urandom | tr -d ' \\n' > /run/before-13")   # as installers from before #13 made it
+      RECORD = "/etc/phylactery/recovery-passphrase-never-on-esp"
       KEY = "/esp/LUKSKEY.BIN"
 
-      def volume(name, recovery=True):
+      def volume(name, recovery=True, key="/run/key"):
           """A volume as the installer leaves it; returns its loop device."""
           machine.succeed(f"truncate -s 48M /{name}.img")
           dev = machine.succeed(f"losetup -f --show /{name}.img").strip()
-          machine.succeed(f"cryptsetup luksFormat --type luks2 --batch-mode {KDF} {dev} /run/key")
+          machine.succeed(f"cryptsetup luksFormat --type luks2 --batch-mode {KDF} {dev} {key}")
           if recovery:
-              machine.succeed(f"cryptsetup luksAddKey --batch-mode {KDF} --key-file /run/key {dev} /run/recovery")
+              machine.succeed(f"cryptsetup luksAddKey --batch-mode {KDF} --key-file {key} {dev} /run/recovery")
           return dev
 
       def opens(dev, keyfile):
@@ -170,8 +177,18 @@ in
       def tpm_enroll(args, key="/run/recovery"):
           return f"ESP=/esp RECOVERY_KEY_FILE={key} tpm-enroll {args} 2>&1"
 
-      def stage_key():
-          machine.succeed(f"install -m600 /run/key {KEY} && sync -f /esp")
+      def stage_key(key="/run/key"):
+          machine.succeed(f"install -m600 {key} {KEY} && sync -f /esp")
+
+      def slot_of(dev, keyfile):
+          out = machine.succeed(f"cryptsetup open --test-passphrase -v --key-file {keyfile} {dev} 2>&1")
+          return re.search(r"Key slot (\d+) unlocked", out)[1]
+
+      def change_passphrase(dev, old, new):
+          machine.succeed(f"cryptsetup luksChangeKey --batch-mode {KDF} --key-file {old} {dev} {new}")
+
+      def replaced(pair, old, new):
+          return f"OLD_KEY_FILE={old} NEW_KEY_FILE={new} phylactery-passphrase-replaced {pair} 2>&1"
 
       def enroll(a, b):
           return f"KEY_FILE={KEY} tpm-auto-enroll a={a} b={b} 2>&1"
@@ -208,7 +225,9 @@ in
           t.assertEqual(slots(a), "no_tpm - 0,1")
           t.assertTrue(opens(a, "/run/key") and opens(b, "/run/key"))
           t.assertTrue(key_on_raw_esp(), "the search of the raw ESP does not find a key that is there")
-          print(machine.succeed(enroll(a, b)))
+          out = machine.succeed(enroll(a, b))
+          print(out)
+          t.assertIn(f"{KEY} overwritten and deleted, /esp trimmed.", out)
           assert_retired(a, b)
           t.assertFalse(key_on_raw_esp(), "the deleted key can be read back from the raw ESP")
           # '-' = no key file: the TPM must hand over the key on its own. PCR 15 is zero in
@@ -249,6 +268,32 @@ in
           t.assertEqual(slots(d), "extra_slot 2 0,1")
           t.assertTrue(opens(d, "/run/key") and opens(e, "/run/key"))
           machine.succeed(f"cmp /run/key {KEY}")
+
+      with subtest("another run holds the lock, or a header cannot be read: nothing is changed anywhere"):
+          o = volume("o")
+          machine.succeed("truncate -s 48M /blank.img")
+          blank = machine.succeed("losetup -f --show /blank.img").strip()
+          stage_key()
+          t.assertIn("this run did nothing", machine.fail(f"flock /run/lock/tpm-auto-enroll.lock sh -c '{enroll(o, o)}'"))
+          out = machine.fail(enroll(o, blank))
+          print(out)
+          t.assertIn(f"FAILED, no key slot was changed: b: the LUKS header of {blank} was not read", out)
+          t.assertEqual(slots(o), "no_tpm - 0,1")
+          machine.succeed(f"cmp /run/key {KEY}")
+
+      with subtest("the boot default is not switched: the first-boot key and its slots stay"):
+          p, q = volume("p"), volume("q")
+          machine.succeed("bootctl set-default nixos-generation-1-specialisation-firstboot.efi")
+          rc, out = machine.execute(f"unshare -m sh -c 'mount -o remount,bind,ro /sys/firmware/efi/efivars && {enroll(p, q)}'")
+          print(out)
+          t.assertEqual(rc, 1)
+          t.assertIn("so the next boot is still unattended", out.strip().splitlines()[-1])
+          t.assertEqual((slots(p), slots(q)), ("extra_slot 2 0,1", "extra_slot 2 0,1"))
+          t.assertTrue(opens(p, "/run/key") and opens(q, "/run/key"))
+          machine.succeed(f"cmp /run/key {KEY}")
+          machine.succeed(enroll(p, q))
+          assert_retired(p, q)
+          machine.fail("ls /sys/firmware/efi/efivars/LoaderEntryDefault-*")
 
       def cut_list(a, b):
           bind(a, b, only="")
@@ -295,16 +340,77 @@ in
               print(machine.succeed(enroll(f, g)))
               assert_retired(f, g)
 
-      with subtest("docs/key-slots.md, install made before #13: luksChangeKey replaces the passphrase that was on the ESP"):
-          h = volume("h", recovery=False)   # one secret for both; the old tool bound the TPM and deleted the file
-          bind_before_12(h)
-          t.assertEqual(slots(h), "not_in_order 1 0")
-          machine.succeed(f"cryptsetup luksChangeKey --batch-mode {KDF} --key-file /run/key {h} /run/recovery")
+      with subtest("the key opens nothing and a slot too many is there: the file is kept, the message names the way out"):
+          r, s = volume("r"), volume("s")
+          stage_key()
+          cut_wipe(r, s)
+          # power lost inside cryptsetup luksRemoveKey: the slot is in the header, its key is gone
+          machine.succeed(f"cryptsetup luksAddKey --batch-mode {KDF} --key-file /run/recovery {r} /run/other")
+          rc, out = machine.execute(enroll(r, s))
+          print(out)
+          t.assertEqual(rc, 1)
+          t.assertIn(f"cryptsetup luksKillSlot {r} SLOT", out.strip().splitlines()[-1])
+          machine.succeed(f"cmp /run/key {KEY}")
+          machine.succeed(f"cryptsetup luksKillSlot --batch-mode --key-file /run/recovery {r} {slot_of(r, '/run/other')}")
+          machine.succeed(enroll(r, s))
+          assert_retired(r, s)
+
+      with subtest("docs/key-slots.md, install made before #13, enrolled: luksChangeKey, and the check names the volume left out"):
+          h, n = volume("h", recovery=False), volume("n", recovery=False)   # one secret for both; the old tool bound the TPM and deleted the file
+          for dev in (h, n):
+              bind_before_12(dev)
+              t.assertEqual(slots(dev), "not_in_order 1 0")
+          change_passphrase(h, "/run/key", "/run/recovery")
+          rc, out = machine.execute(replaced(f"h={h} n={n}", "/run/key", "/run/recovery"))
+          print(out)
+          t.assertEqual(rc, 1)
+          t.assertIn("STILL OPENS WITH THE OLD PASSPHRASE: n;", out)
+          t.assertIn("DOES NOT OPEN WITH THE NEW PASSPHRASE: n ", out)
+          t.assertNotIn("PASSPHRASE: h", out)
+          # the old one mistyped: n is still named
+          t.assertIn("DOES NOT OPEN WITH THE NEW PASSPHRASE: n ", machine.fail(replaced(f"h={h} n={n}", "/run/other", "/run/recovery")))
+          t.assertIn(f"NOT CHECKED: n ({blank})", machine.fail(replaced(f"h={h} n={blank}", "/run/key", "/run/recovery")))
+          machine.fail(f"test -e {RECORD}")
+          change_passphrase(n, "/run/key", "/run/recovery")
+          print(machine.succeed(replaced(f"h={h} n={n}", "/run/key", "/run/recovery")))
+          t.assertIn("phylactery-passphrase-replaced", machine.succeed(f"cat {RECORD}"))
           t.assertEqual(slots(h).split()[0], "not_in_order")
           t.assertFalse(opens(h, "/run/key"))
           t.assertTrue(opens(h, "/run/recovery"))
           machine.succeed(f"systemd-cryptsetup attach migrated {h} - tpm2-device=auto,headless=1")
           machine.succeed("systemd-cryptsetup detach migrated")
+
+      with subtest("docs/key-slots.md, install made before #13, not enrolled: its key file is the passphrase on paper, nothing is removed"):
+          u, v = (volume(name, recovery=False, key="/run/before-13") for name in ("u", "v"))
+          # a slot nobody has the key of, as an interrupted systemd-cryptenroll leaves it
+          machine.succeed("head -c 32 /dev/urandom > /run/nobodys")
+          machine.succeed(f"cryptsetup luksAddKey --batch-mode {KDF} --key-file /run/before-13 {u} /run/nobodys")
+          stage_key("/run/before-13")
+          rc, out = machine.execute(enroll(u, v))
+          print(out)
+          t.assertEqual(rc, 1)
+          t.assertIn("is the recovery passphrase itself, left there by an install from before #13, and opens a b: run tpm-enroll with it, then replace it", out.strip().splitlines()[-1])
+          t.assertEqual((slots(u), slots(v)), ("no_tpm - 0,1", "no_tpm - 0"))
+          machine.succeed(tpm_enroll(f"a={u} b={v}", "/run/before-13"))
+          bound = slots(u), slots(v)
+          t.assertIn("and opens a b: replace it on every volume", machine.fail(enroll(u, v)))
+          t.assertEqual(bound, (slots(u), slots(v)))
+          machine.succeed(f"cmp /run/before-13 {KEY}")
+          for dev in (u, v):
+              change_passphrase(dev, "/run/before-13", "/run/recovery")
+          t.assertIn(f"cryptsetup luksKillSlot {u} SLOT", machine.fail(enroll(u, v)))
+          machine.succeed(f"cryptsetup luksKillSlot --batch-mode --key-file /run/recovery {u} {slot_of(u, '/run/nobodys')}")
+          machine.succeed(enroll(u, v))
+          assert_retired(u, v)
+          machine.succeed(replaced(f"a={u} b={v}", "/run/before-13", "/run/recovery"))
+
+      with subtest("the TPM slot killed, its token still in the header: tpm-enroll binds that volume again"):
+          tpm = slots(v).split()[1]
+          machine.succeed(f"cryptsetup luksKillSlot --batch-mode --key-file /run/recovery {v} {tpm}")
+          machine.succeed(f"cryptsetup luksDump {v} | grep -q systemd-tpm2")
+          t.assertEqual(slots(v).split()[0], "no_tpm")
+          machine.succeed(tpm_enroll(f"a={u} b={v}"))
+          t.assertEqual(slots(v).split()[0], "recovery_and_tpm")
 
       with subtest("docs/key-slots.md, install made before #12: tpm-enroll binds the volumes to their places"):
           i = volume("i")
@@ -484,11 +590,11 @@ in
   };
 
   # The full documented lifecycle (docs/install-enrollment-flow.md), fully
-  # automated and FULLY UNATTENDED across three boots of one machine - no human
+  # automated and FULLY UNATTENDED across four boots after the install - no human
   # ever types a passphrase. It uses the two boot profiles from
   # modules/tpm-unlock.nix, because a key file in the crypttab breaks the TPM2
-  # unseal (proven below), so the key-file profile can only be used until the TPM
-  # is bound:
+  # unseal (read in systemd 258.3; boot 3 below passes whichever key opened the
+  # volume). The key-file profile opens a volume through the file, bound or not:
   #   1. Install: encrypted root with two key slots (first-boot key, recovery
   #      passphrase), the first-boot key staged as a plain file on the ESP; the
   #      "firstboot" entry (key file + ESP mount) is made the boot default.
@@ -509,7 +615,7 @@ in
   # enrollment is covered by secureboot-enroll / tpm-enroll-guard.
   disk-encryption-lifecycle = pkgs.testers.runNixOSTest {
     name = "terra-luna-disk-encryption-lifecycle";
-    globalTimeout = 45 * 60;     # ceiling only; 3 cold boots can be slow under load
+    globalTimeout = 45 * 60;     # ceiling only; 4 cold boots can be slow under load
 
     nodes.machine = { lib, pkgs, ... }: {
       virtualisation = {

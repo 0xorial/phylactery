@@ -35,7 +35,7 @@ Gotchas: [docs/technical-challenges.md](docs/technical-challenges.md).
 
 Self-hosting has a gap between resilience and security that commercial platforms solved long ago. Doing it properly needs two things:
 
-- **Disk encryption by default.** Every serious manufacturer ships it out of the box (Apple FileVault, Microsoft BitLocker) — on Linux it's still DIY. This repo reproduces that "it just works" experience: all partitions LUKS-encrypted, Secure Boot with auto-enrolled keys, and TPM-based auto-unlock so the machines boot unattended, while still resistant to an evil-maid attack.
+- **Disk encryption by default.** Every serious manufacturer ships it out of the box (Apple FileVault, Microsoft BitLocker) — on Linux it's still DIY. This repo reproduces that "it just works" experience: every partition but the ESP LUKS-encrypted, Secure Boot with auto-enrolled keys, and TPM-based auto-unlock so the machines boot unattended. Against somebody who has the machine in hand: from boot 3 on the TPM releases the keys only to a boot under the enrolled Secure Boot keys, and each volume's only after the enrolled ones before it. Not covered: boots 0 to 2, when a key that opens every volume is on the ESP; a passphrase typed into a boot that did not check its volumes; a signed generation from before that check (#17) ([key slots](docs/key-slots.md)).
 - **Real backups: 3-2-1.** Two local copies and one remote — and "serious" backups also mean integrity verification and recovery tests, not just copying files. ZFS is the foundation: checksummed blocks, atomic snapshots, and scrubs, with terra's mirror plus replication to luna as the local copies and a remote leg to follow.
 
 ## Hosts
@@ -57,7 +57,7 @@ Self-hosting has a gap between resilience and security that commercial platforms
 ## Features
 
 - **Secure Boot**: Auto-generated keys, signed boot via lanzaboote
-- **TPM Unlock**: Unattended boot — a `firstboot` profile unlocks via an ESP key file until the TPM is bound, then that key's slot is removed from every volume, the file is wiped and boot switches to a clean TPM-only profile; recovery passphrase, never written to a disk, as fallback ([key slots](docs/key-slots.md)). The TPM releases a volume's key only under the enrolled Secure Boot keys and after the volumes before it; a boot with the signed volume list stops at a volume that is not the enrolled one, a boot without it needs the recovery passphrase and compares nothing
+- **TPM Unlock**: Unattended boot — a `firstboot` profile unlocks via an ESP key file until the TPM is bound; then the boot default is switched to a clean TPM-only profile, that key's slot is removed from every volume and the file is wiped. Recovery passphrase as fallback, never written to a disk since #13 ([key slots](docs/key-slots.md); [an install from before](docs/key-slots.md#an-install-made-before-the-two-keys-were-separated) has to replace it). The TPM releases a volume's key only under the enrolled Secure Boot keys and after the volumes before it; a boot with the signed volume list stops at a volume that is not the enrolled one, a boot without it needs the recovery passphrase and compares nothing
 - **ZFS**: Live snapshotting (point-in-time copies while the pool stays online), compression, sanoid schedules, checksummed replication (syncoid), auto-scrub
 
 ## Operator console and status page
@@ -170,7 +170,7 @@ refuses to evaluate: console login is disabled on these hosts.
 
 ## Post-install
 
-1. **Save the recovery passphrase** printed once at install time. An install made before December 2026: replace it ([why and how](docs/key-slots.md#an-install-made-before-the-two-keys-were-separated))
+1. **Save the recovery passphrase** printed once at install time. An install made with an ISO built before #13, whatever its date, left it readable on the ESP: replace it ([why and how](docs/key-slots.md#an-install-made-before-the-two-keys-were-separated)). After the update the machine says so itself: the banner and `tpm-unlock-status` report `no record that the recovery passphrase was never on the ESP`
 2. Replace placeholder `hosts/*/hardware-configuration.nix` via `nixos-generate-config`
 3. Do **not** change `networking.hostId` after install - the ZFS pool is bound to it and a change makes the next boot refuse the import. Pick it before installing if you care
 4. Wire up replication: terra prints a syncoid pubkey on first boot (`journalctl -u syncoid-keygen`) → add to `keys/syncoid.pub` → rebuild luna

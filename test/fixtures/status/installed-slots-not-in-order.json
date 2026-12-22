@@ -35,6 +35,7 @@
       "stage": "slots_not_in_order",
       "secure_boot": "enforcing",
       "esp_key": "absent",
+      "passphrase_record": "recorded",
       "volume_check": {
         "state": "not_recorded",
         "reason": null
@@ -72,11 +73,11 @@
       "units": {
         "secureboot-enroll": {
           "result": "skipped",
-          "last_line": "Secure Boot already enforcing, nothing to enroll"
+          "last_line": "Secure Boot already enabled, skipping enrollment"
         },
         "tpm-auto-enroll": {
-          "result": "skipped",
-          "last_line": "all devices carry a systemd-tpm2 token"
+          "result": "success",
+          "last_line": null
         }
       }
     },

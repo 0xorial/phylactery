@@ -898,6 +898,9 @@ def stick_phase(child: pexpect.spawn, qmp: Qmp, tpm: subprocess.Popen, iso: Path
         raise RuntimeError(f"stick: the opened install's role is {doc['host']['role']!r}, expected {HOST!r}")
     for err in doc["probe"]["errors"]:
         log(f"stick: probe error after Unlock: {err['section']}: {err['operation']}: {err['message']}")
+    # The stick reads the installed system's slots and record, not its Secure Boot state.
+    if doc["unlock"].get("stage") != "slots_secured":
+        raise RuntimeError(f"stick: the unlock stage is {doc['unlock'].get('stage')!r}, expected 'slots_secured'")
     log(f"stick: {doc['host']['name']} opened read-only; stage {doc['unlock'].get('stage')}, "
         f"pools {[p['name'] + ' ' + p['state'] for p in doc['pools'].get('items', [])]}")
     r = ssh_iso("curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/; echo; "

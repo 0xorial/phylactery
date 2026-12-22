@@ -1,0 +1,153 @@
+{
+  "fixture": {
+    "id": "installed-header-not-read",
+    "title": "installed terra: one LUKS header not read",
+    "origin": "synthetic",
+    "source_note": "synthetic: installed-secured with data1 gone",
+    "now": "2026-11-03T12:04:51Z"
+  },
+  "document": {
+    "schema_version": 1,
+    "generated_at": "2026-11-03T12:04:11Z",
+    "env": {
+      "kind": "installed"
+    },
+    "host": {
+      "name": "terra",
+      "role": "terra",
+      "ip": "10.0.0.100",
+      "uptime_s": 193420,
+      "generation": {
+        "label": "git-86c2b26",
+        "commit": "86c2b26f1a9e",
+        "profile": "default",
+        "built": "2026-10-19T14:56:00Z"
+      }
+    },
+    "probe": {
+      "state": "partial",
+      "errors": [
+        {
+          "section": "unlock",
+          "operation": "cryptsetup luksDump --dump-json-metadata /dev/disk/by-partlabel/data1",
+          "message": "key slots not read: cryptsetup luksDump --dump-json-metadata /dev/disk/by-partlabel/data1: exit 4: Device /dev/disk/by-partlabel/data1 does not exist or access denied."
+        }
+      ]
+    },
+    "unlock": {
+      "read": {
+        "ok": true
+      },
+      "stage": "not_read",
+      "secure_boot": "enforcing",
+      "esp_key": "absent",
+      "passphrase_record": "recorded",
+      "volume_check": {
+        "state": "checked",
+        "reason": null
+      },
+      "devices": [
+        {
+          "name": "sys-crypt",
+          "device": "/dev/disk/by-partlabel/sys",
+          "tpm_bound": "bound",
+          "key_slots": "recovery_and_tpm",
+          "slots": {
+            "tpm": [
+              2
+            ],
+            "other": [
+              1
+            ]
+          }
+        },
+        {
+          "name": "data1-crypt",
+          "device": "/dev/disk/by-partlabel/data1",
+          "tpm_bound": "not_read",
+          "key_slots": "not_read",
+          "slots": null
+        }
+      ],
+      "units": {
+        "secureboot-enroll": {
+          "result": "skipped",
+          "last_line": "Secure Boot already enabled, skipping enrollment"
+        },
+        "tpm-auto-enroll": {
+          "result": "success",
+          "last_line": null
+        }
+      }
+    },
+    "pools": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "name": "tank",
+          "state": "ONLINE",
+          "used_b": 412000000000,
+          "size_b": 1770000000000,
+          "vdevs": [
+            {
+              "name": "data1-crypt",
+              "kind": "disk",
+              "state": "ONLINE",
+              "read_err": 0,
+              "write_err": 0,
+              "cksum_err": 0
+            }
+          ],
+          "scrub": {
+            "state": "completed",
+            "completed_at": "2026-11-01T02:41:00Z",
+            "errors": 0,
+            "progress_pct": null
+          }
+        }
+      ]
+    },
+    "snapshots": {
+      "read": {
+        "ok": true
+      },
+      "items": [
+        {
+          "dataset": "tank/docker",
+          "expected_every": "hourly",
+          "latest_at": "2026-11-03T12:00:03Z",
+          "age": "within",
+          "count": 58
+        }
+      ]
+    },
+    "replication": {
+      "read": {
+        "ok": true
+      },
+      "role": "sender",
+      "jobs": [
+        {
+          "dataset": "tank/docker",
+          "target": "root@luna:store/backup/terra",
+          "expected_every": "daily",
+          "last_run_at": "2026-11-03T00:00:41Z",
+          "last_result": "success",
+          "age": "within",
+          "error_tail": null
+        }
+      ],
+      "received": []
+    },
+    "system": {
+      "read": {
+        "ok": true
+      },
+      "failed_units": [],
+      "root_used_pct": 31,
+      "boot_used_pct": 12
+    }
+  }
+}

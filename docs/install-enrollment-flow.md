@@ -15,8 +15,11 @@
   failed). `Secure Boot is enabled` → boot 2+.
 - **Boot menu:** if TPM is not bound yet, pick **`…-firstboot`**. After bind, let
   it default to plain **`Generation N`** (no `-firstboot` suffix).
-- **`tpm-unlock-status`:** FAILED on boot 1 is normal. FAILED on boot 2 means
-  enrollment did not complete — check `journalctl -u secureboot-enroll -u tpm-auto-enroll`.
+- **`tpm-unlock-status`:** FAILED on boot 1 is normal. FAILED later:
+  `journalctl -u tpm-unlock-status` names the cause: a volume without a TPM slot, an
+  extra key slot, no recovery slot, volumes that this boot did not check, or no record
+  that the recovery passphrase was never on the ESP ([key-slots.md](key-slots.md)). When
+  the enrollment did not complete: `journalctl -u secureboot-enroll -u tpm-auto-enroll`.
 
 ### User actions required
 

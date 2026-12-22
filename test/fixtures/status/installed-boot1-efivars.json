@@ -36,6 +36,7 @@
       "enroll_failure": "efivars_immutable",
       "secure_boot": "off_setup_mode",
       "esp_key": "present",
+      "passphrase_record": "recorded",
       "volume_check": {
         "state": "first_boot_profile",
         "reason": null
@@ -74,8 +75,8 @@
           "last_line": "\u203c File is immutable: /sys/firmware/efi/efivars/KEK-8be4df61-93ca-11d2-aa0d-00e098032b8c \u2014 Key enrollment failed"
         },
         "tpm-auto-enroll": {
-          "result": "skipped",
-          "last_line": "Secure Boot not enforcing; not binding"
+          "result": "success",
+          "last_line": "Enable Secure Boot in the firmware, then reboot to finish enrollment."
         }
       }
     },

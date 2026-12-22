@@ -38,7 +38,7 @@ def installed_document(cfg: ProbeConfig, runner: Runner = run_mod.run, root: Pat
     journal = LiveJournal(runner)
     errors: list[dict] = []
     unlock, e = read_unlock(cfg, runner, journal, efivars=root / "sys/firmware/efi/efivars",
-                            key_file=root / cfg.first_boot_key_file.lstrip("/"), profile_root=root)
+                            key_file=root / cfg.first_boot_key_file.lstrip("/"), profile_root=root, record_root=root)
     errors += e
     pools, e = read_pools(cfg, runner); errors += e
     snapshots, e = read_snapshots(cfg, runner, now); errors += e
@@ -109,7 +109,7 @@ def stick_document(state: StickState, runner: Runner = run_mod.run) -> dict:
     journal = OfflineJournal(runner, str(root / "var/log/journal"))
     # The key lives on the ESP; without that mount its absence under <root>/boot says nothing.
     key_file = root / cfg.first_boot_key_file.lstrip("/") if state.esp_mounted else None
-    unlock, e = read_unlock(cfg, runner, journal, efivars=None, key_file=key_file, profile_root=None); errors += e
+    unlock, e = read_unlock(cfg, runner, journal, efivars=None, key_file=key_file, profile_root=None, record_root=root); errors += e
     pools, e = read_pools(cfg, runner); errors += e
     snapshots, e = read_snapshots(cfg, runner, now); errors += e
     replication, e = read_replication(cfg, runner, journal, now, source="installed_journal"); errors += e

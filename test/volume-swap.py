@@ -239,6 +239,8 @@ def install():
     machine.succeed(f"ln -s {TOPLEVEL} {profiles}/system-1-link && ln -s system-1-link {profiles}/system")
     print(machine.succeed(f"{LZBT} --public-key {FIXTURES}/keys/db/db.pem --private-key {FIXTURES}/keys/db/db.key /mnt/boot {profiles}/system-1-link 2>&1"))
     machine.succeed("install -m600 /run/key /mnt/boot/LUKSKEY.BIN")
+    # the installer's record, without which tpm-unlock-status fails (#13)
+    machine.succeed("mkdir -p /mnt/etc/phylactery && echo volume-swap.py > /mnt/etc/phylactery/recovery-passphrase-never-on-esp")
     entry = machine.succeed("basename $(ls /mnt/boot/EFI/Linux/*-specialisation-firstboot-*.efi)").strip()
     machine.succeed(f"bootctl set-default '{entry}'")
     machine.succeed("umount /mnt/boot")

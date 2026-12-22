@@ -8,11 +8,16 @@
 - The installer makes two secrets: a binary 32-byte first-boot key, the only one that
   goes to the ESP, and the recovery passphrase, generated and printed once.
 - `tpm-auto-enroll` removes the first-boot key's slot from every volume, after every
-  volume is proven to hold a TPM slot and a recovery slot and after the boot default is
+  volume is seen to hold a TPM slot and one that the key does not open, and after the boot default is
   switched to the TPM-only profile. Wiping the file is the last step and not what
   protects the volumes.
 - `secured` means exactly two slots on every volume. A third slot and a missing recovery
   slot are states of their own, on the banner, in `tpm-unlock-status` and in the document.
+- An install from before #13 has a recovery passphrase that lay on the ESP, and its slots
+  look like any other's. So the installer leaves a record on the encrypted root
+  (`/etc/phylactery/recovery-passphrase-never-on-esp`), the replacement of the passphrase
+  writes the same one, and without it nothing says `secured`. A key file of 32 characters
+  0-9a-f is such a passphrase: `tpm-auto-enroll` removes nothing while it opens a volume.
 - Slots are told apart by elimination (the systemd-tpm2 token names the TPM's, the rest
   is recovery), with no marker of our own in the header.
 

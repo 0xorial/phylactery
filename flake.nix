@@ -182,11 +182,14 @@
     checks = forAllSystems (system: let
       pkgs = nixpkgs.legacyPackages.${system};
     in {
-      # The console banner's stage and fields for read gaps and the regular stages.
+      # The console banner and tpm-unlock-status on the same cases: read gaps, the
+      # regular stages, every state of the slots and of the volume check.
       console-banner = let
-        banner = import ./modules/console-banner.nix { inherit pkgs; keyFile = "/boot/LUKSKEY.BIN"; };
+        args = { inherit pkgs; keyFile = "/boot/LUKSKEY.BIN"; recordFile = "/etc/phylactery/record"; };
+        banner = import ./modules/console-banner.nix args;
+        status = import ./modules/unlock-status.nix args;
       in pkgs.runCommand "phylactery-console-banner-test" {} ''
-        bash ${./test/console-banner-test.sh} ${banner}/bin/phylactery-console-banner
+        bash ${./test/console-banner-test.sh} ${banner}/bin/phylactery-console-banner ${status}/bin/phylactery-unlock-status
         touch $out
       '';
 

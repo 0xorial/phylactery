@@ -4,9 +4,10 @@ and the lifecycle decision table.
 Wrong changes these catch: a parser that misreads OpenZFS's `zpool status -j`
 tree (vdev kinds, error counts, scrub times) or `zpool list -Hp`; a systemctl
 timestamp parse that drifts; a stage table that calls a box secured while a
-key is on the ESP, a volume is unbound, this boot did not check its volumes, or a volume holds any slot besides
-recovery and TPM (the banner's own bug class); a config error that does not name
-its key.
+key is on the ESP, a volume is unbound, this boot did not check its volumes, a volume holds any slot besides
+recovery and TPM (the banner's own bug class), or nothing records that the recovery
+passphrase was never on the ESP; the stick claiming a firmware state it does not read;
+a config error that does not name its key.
 """
 import json
 from datetime import datetime, timezone
@@ -17,7 +18,7 @@ import pytest
 from phylactery_status import config as config_mod
 from phylactery_status.run import fake_runner
 from phylactery_status.systemd import LiveJournal, OfflineJournal
-from phylactery_status.unlock import classify_enroll_failure, classify_slots, read_unlock, stage_of
+from phylactery_status.unlock import PASSPHRASE_RECORD, classify_enroll_failure, classify_slots, read_unlock, stage_of
 from phylactery_status.zfs import age_of, read_pools, read_snapshots
 
 HERE = Path(__file__).resolve().parent
@@ -152,10 +153,13 @@ def units(enroll="skipped", bind="skipped", enroll_line=None, bind_line=None):
     # a token or the key file not read: the stage is not read, whatever else says
     ("enforcing", "absent", "not_read", "default", units(), ("not_read", None, None)),
     ("enforcing", "not_read", "bound", "default", units(), ("not_read", None, None)),
-    # the stick: firmware state not read; judged by tokens, key and the installed units
-    ("not_read", "absent", "bound", None, units(), ("secured", None, None)),
-    ("not_read", "present", "unbound", None, units(enroll="failed", enroll_line="Key enrollment failed"), ("boot1_enroll_failed", "unknown", None)),
-    ("not_read", "present", "unbound", None, units(bind="failed"), ("boot2_bind_incomplete", None, "unit_failed")),
+    # the stick: firmware state not read; judged by tokens, key and the installed units,
+    # and never by a stage whose text says what Secure Boot does
+    ("not_read", "absent", "bound", None, units(), ("slots_secured", None, None)),
+    ("not_read", "present", "unbound", None, units(enroll="failed", enroll_line="Key enrollment failed"), ("enrollment_not_finished", "unknown", None)),
+    ("not_read", "present", "unbound", None, units(bind="failed"), ("enrollment_not_finished", None, "unit_failed")),
+    ("not_read", "present", "unbound", None, units(enroll="not_run", bind="not_run"), ("enrollment_not_finished", None, None)),
+    ("not_read", "present", "bound", None, units(bind="success"), ("enrollment_not_finished", None, None)),
 ])
 def test_stage_decision_table(sb, key, bound, profile, u, expected):
     on_stick = profile is None   # the stick rows have no booted profile
@@ -167,9 +171,70 @@ def test_key_state_is_not_read_without_the_esp():
     """Wrong change: the stick concluding "wiped" from an empty <root>/boot while
     the ESP was never mounted (the key lives on the ESP)."""
     runner = fake_runner({"journalctl": "", "cryptsetup luksDump": json.dumps(luks2([0, 1]))})
-    section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=None, key_file=None, profile_root=None)
+    section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=None, key_file=None, profile_root=None, record_root=HERE)
     assert section["esp_key"] == "not_read" and section["stage"] == "not_read"
     assert any(e["section"] == "unlock" and "ESP is not mounted" in e["message"] for e in errors)
+
+
+def record(root: Path):
+    (root / PASSPHRASE_RECORD).parent.mkdir(parents=True)
+    (root / PASSPHRASE_RECORD).write_text("installer\n")
+
+
+def efivars(root: Path, **values) -> Path:
+    """A directory of boolean firmware variables; None = a directory in its place, a read error."""
+    efi = root / "efivars"
+    efi.mkdir()
+    for name, value in values.items():
+        p = efi / f"{name}-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+        p.mkdir() if value is None else p.write_bytes(b"\x06\0\0\0" + bytes([value]))
+    return efi
+
+
+@pytest.mark.parametrize("on_stick", [False, True])
+def test_without_the_record_an_install_is_not_secured(tmp_path, on_stick):
+    """Wrong change: an install from before #13, whose passphrase lay on the ESP and
+    whose slots look like any other's, shown as secured."""
+    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]]))})
+    (tmp_path / "run/phylactery").mkdir(parents=True)
+    (tmp_path / "run/phylactery/volume-check").write_text("state=checked\nreason=\n")
+    efi = None if on_stick else efivars(tmp_path, SecureBoot=1)
+
+    def read():
+        return read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=efi, key_file=HERE / "absent",
+                           profile_root=None if on_stick else tmp_path, record_root=tmp_path)[0]
+    assert (read()["stage"], read()["passphrase_record"]) == ("passphrase_not_recorded", "no_record")
+    record(tmp_path)
+    assert (read()["stage"], read()["passphrase_record"]) == ("slots_secured" if on_stick else "secured", "recorded")
+
+
+def test_the_other_slot_is_not_called_recovery_while_the_key_file_is_there(tmp_path):
+    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([0, 1], [[1]]))})
+    key = tmp_path / "LUKSKEY.BIN"
+    for key_file, expected in ((key, "recovery_and_tpm"), (None, "tpm_and_other")):
+        section, _ = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=None, key_file=key_file, profile_root=None, record_root=tmp_path)
+        assert section["devices"][0]["key_slots"] == expected
+    key.write_bytes(b"k")
+    section, _ = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=None, key_file=key, profile_root=None, record_root=tmp_path)
+    assert section["devices"][0]["key_slots"] == "tpm_and_other"
+
+
+@pytest.mark.parametrize("values,state,stage,variable", [
+    ({"SecureBoot": 1, "SetupMode": 0}, "enforcing", "volumes_not_checked", None),
+    ({"SecureBoot": 1, "SetupMode": None}, "enforcing", "volumes_not_checked", None),   # not asked: the stage does not rest on it
+    ({"SecureBoot": 0, "SetupMode": 1}, "off_setup_mode", "boot1_enroll_failed", None),
+    ({"SecureBoot": 0, "SetupMode": 0}, "off_user_mode", "boot1_keys_enrolled", None),
+    ({"SecureBoot": 0, "SetupMode": None}, "not_read", "not_read", "SetupMode"),        # there, and reading it fails
+    ({"SecureBoot": 0}, "not_read", "not_read", "SetupMode"),
+    ({"SecureBoot": None, "SetupMode": 0}, "not_read", "not_read", "SecureBoot"),
+    ({}, "not_read", "not_read", "SecureBoot"),
+])
+def test_a_firmware_variable_not_read_is_no_conclusion(tmp_path, values, state, stage, variable):
+    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]]))})
+    section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=efivars(tmp_path, **values), key_file=HERE / "absent",
+                                  profile_root=tmp_path, record_root=tmp_path)
+    assert (section["secure_boot"], section["stage"]) == (state, stage)
+    assert [e["operation"].split("/")[-1].split("-")[0] for e in errors if "efivars" in e["operation"]] == ([variable] if variable else [])
 
 
 def luks2(slots, tpm_tokens=(), pcrs=(7, 12, 13, 15), **more):
@@ -191,6 +256,11 @@ def luks2(slots, tpm_tokens=(), pcrs=(7, 12, 13, 15), **more):
     (luks2([1, 2], [[2]], pcrs=[7]), ("not_in_order", {"tpm": [2], "other": [1]})),
     (luks2([0, 1, 2], [[2]], pcrs=[7]), ("extra_slot", {"tpm": [2], "other": [0, 1]})),
     (luks2([2], [[2]], pcrs=[7]), ("no_recovery", {"tpm": [2], "other": []})),
+    # the slot besides the TPM's is a FIDO2 key's: nobody showed a recovery slot
+    ({**luks2([1, 2], [[2]]), "tokens": {**luks2([1, 2], [[2]])["tokens"], "1": {"type": "systemd-fido2", "keyslots": ["1"]}}},
+     ("extra_slot", {"tpm": [2], "other": [1]})),
+    ({**luks2([1, 2], [[2]]), "tokens": {**luks2([1, 2], [[2]])["tokens"], "1": {"type": "systemd-recovery", "keyslots": ["1"]}}},
+     ("recovery_and_tpm", {"tpm": [2], "other": [1]})),
 ])
 def test_key_slots_by_role(metadata, expected):
     assert classify_slots(metadata) == expected
@@ -208,7 +278,11 @@ def test_key_slots_by_role(metadata, expected):
 def test_secured_needs_exactly_recovery_and_tpm_on_every_volume(slots, expected, on_stick):
     devices = [dev(f"v{i}", "bound", s) for i, s in enumerate(slots)]
     sb, check = ("not_read", "not_read") if on_stick else ("enforcing", "checked")
-    assert stage_of(sb, "absent", devices, units(), check, on_stick=on_stick) == (expected, None, None)
+    stage = "slots_secured" if on_stick and expected == "secured" else expected   # what the stick can say of it
+    assert stage_of(sb, "absent", devices, units(), check, on_stick=on_stick) == (stage, None, None)
+    for record, want in (("no_record", "passphrase_not_recorded"), ("not_read", "not_read")):
+        got = stage_of(sb, "absent", devices, units(), check, record, on_stick=on_stick)[0]
+        assert got == (want if expected == "secured" else expected)   # what a slot says comes first
     if not on_stick:   # a reboot does not repair a slot, so it is not what the box asks for
         firstboot = stage_of(sb, "absent", devices, units(bind="success"), "first_boot_profile")[0]
         assert firstboot == ("boot2_bound_reboot_pending" if expected == "secured" else expected)
@@ -238,8 +312,9 @@ def test_only_a_boot_that_checked_its_volumes_is_secured(tmp_path, text, check, 
     if text is not None:
         (tmp_path / "run/phylactery").mkdir(parents=True)
         (tmp_path / "run/phylactery/volume-check").write_text(text)
+    record(tmp_path)
     runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]]))})
-    section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=efi, key_file=HERE / "absent", profile_root=tmp_path)
+    section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=efi, key_file=HERE / "absent", profile_root=tmp_path, record_root=tmp_path)
     assert (section["volume_check"], section["stage"]) == (check, stage)
     assert (check["state"] == "not_read") == any("volume-check" in e["operation"] for e in errors)
 
@@ -247,7 +322,7 @@ def test_only_a_boot_that_checked_its_volumes_is_secured(tmp_path, text, check, 
 @pytest.mark.parametrize("answer", [(1, "", "Device /dev/disk/by-partlabel/sys is not a valid LUKS device."), "not json", '{"tokens": {}}'])
 def test_a_header_not_read_is_never_a_slot_state(answer):
     runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump --dump-json-metadata": answer})
-    section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=None, key_file=HERE / "absent", profile_root=None)
+    section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=None, key_file=HERE / "absent", profile_root=None, record_root=HERE)
     assert section["devices"] == [{"name": "sys-crypt", "device": "/dev/disk/by-partlabel/sys",
                                    "tpm_bound": "not_read", "key_slots": "not_read", "slots": None}]
     assert section["stage"] == "not_read"
@@ -257,7 +332,7 @@ def test_a_header_not_read_is_never_a_slot_state(answer):
 def test_a_key_on_the_esp_is_never_secured():
     for sb, on_stick in (("enforcing", False), ("not_read", True)):
         stage, *_ = stage_of(sb, "present", [dev("sys-crypt", "bound")], units(), on_stick=on_stick)
-        assert stage != "secured"
+        assert stage not in ("secured", "slots_secured")
 
 
 def test_classify_enroll_failure():

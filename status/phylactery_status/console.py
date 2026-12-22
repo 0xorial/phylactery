@@ -99,13 +99,14 @@ def render_sections(doc: dict, texts: dict, now: datetime) -> list[str]:
         if t["next"]:
             L.append(f"  Next: {t['next']}")
         L.append(f"  Secure Boot {e['secure_boot'][u['secure_boot']]['text']}; first-boot key {e['esp_key'][u['esp_key']]['text']}")
+        L.append(f"  Recovery passphrase {e['passphrase_record'][u['passphrase_record']]['text']}")
         c = u["volume_check"]
         ct = _t(texts, "volume_check", c["state"])
         L.append(f"  Volume check {_g(texts, ct['glyph'])} {ct['text']}{': ' + c['reason'] if c['reason'] else ''}")
         for d in u["devices"]:
             bt = _t(texts, "tpm_bound", d["tpm_bound"])
             kt = _t(texts, "key_slots", d["key_slots"])
-            L.append(f"  {_pad(d['name'], 12)} TPM {_g(texts, bt['glyph'])} {_pad(bt['text'], 9)} key slots {_g(texts, kt['glyph'])} {kt['text']}{slot_numbers(d['slots'])}")
+            L.append(f"  {_pad(d['name'], 12)} {_pad(d['device'], 28)} TPM {_g(texts, bt['glyph'])} {_pad(bt['text'], 9)} key slots {_g(texts, kt['glyph'])} {kt['text']}{slot_numbers(d['slots'])}")
         for name, r in u["units"].items():
             L.append(f"  {_pad(name, 18)} {_pad(e['unit_result'][r['result']]['text'], 12)} {r['last_line'] or ''}".rstrip())
     else:

@@ -2,33 +2,20 @@
 # in tpm-unlock.nix). A standalone tool so test/console-banner-test.sh can drive
 # it with fake firmware variables and a stub cryptsetup (checks.console-banner).
 # Usage: phylactery-console-banner NAME=DEVICE...
-#   env: EFIVARS_DIR, ISSUE_FILE, KEY_FILE, CHECK_FILE (defaults: the real paths)
+#   env: EFIVARS_DIR, ISSUE_FILE, KEY_FILE, CHECK_FILE, RECORD_FILE (defaults: the real paths)
 # cryptsetup comes from the caller's PATH (the unit's `path`), not runtimeInputs,
 # so the test's stub is the one found (phylactery-luks-slots does the same).
-{ pkgs, keyFile, luksSlots ? import ./luks-slots.nix { inherit pkgs; }
+{ pkgs, keyFile, recordFile, luksSlots ? import ./luks-slots.nix { inherit pkgs; }
 , volumeCheck ? import ./volume-check.nix { inherit pkgs; } }:
 
 pkgs.writeShellApplication {
   name = "phylactery-console-banner";
   runtimeInputs = with pkgs; [ coreutils gawk gnugrep iproute2 luksSlots ];
-  text = ''
-    efi="''${EFIVARS_DIR:-/sys/firmware/efi/efivars}"
+  text = builtins.readFile ./efivar.sh + ''
     issue="''${ISSUE_FILE:-/etc/issue.d/phylactery.issue}"
     keyfile="''${KEY_FILE:-${keyFile}}"
     checkfile="''${CHECK_FILE:-${volumeCheck.stateFile}}"
-
-    # efivar NAME: the value byte; empty when the variable is absent; "not_read"
-    # when it exists and od fails (od's error and ours go to the journal).
-    efivar() {
-      local f="$efi/$1-8be4df61-93ca-11d2-aa0d-00e098032b8c" v
-      [ -e "$f" ] || return 0
-      if v=$(od -An -tu1 -j4 "$f"); then
-        printf '%s' "''${v//[[:space:]]/}"
-      else
-        echo "efivar $f: read failed" >&2
-        printf not_read
-      fi
-    }
+    recordfile="''${RECORD_FILE:-${recordFile}}"
 
     # join_and a b c -> "a, b and c"
     join_and() {
@@ -115,8 +102,8 @@ pkgs.writeShellApplication {
       else gaps+=("the LUKS headers of $(join_and "''${unread[@]}")"); fi
     fi
     [ "$sb" = 1 ] && [ "$check" = not_read ] && gaps+=("the volume check's record $checkfile")
-    [ "$sb" = not_read ] && gaps+=("the firmware variable SecureBoot")
-    [ "$sb" != 1 ] && [ "$setup" = not_read ] && gaps+=("the firmware variable SetupMode")
+    case "$sb" in not_read|absent) gaps+=("the firmware variable SecureBoot") ;; esac
+    [ "$sb" != 1 ] && case "$setup" in not_read|absent) gaps+=("the firmware variable SetupMode") ;; esac
 
     if [ "''${#gaps[@]}" -gt 0 ]; then
       stage="NOT READ: $(join_and "''${gaps[@]}") could not be read; the enrollment state is not known."
@@ -157,14 +144,18 @@ pkgs.writeShellApplication {
     elif [ "$check" != checked ]; then
       stage="VOLUMES NOT CHECKED in this boot: $checktext."
       next="$checknext"
+    elif [ ! -e "$recordfile" ]; then
+      # An install from before #13 left it there; its slots look like any other's.
+      stage="NOT SECURED: no record that the recovery passphrase was never on the ESP, where whoever holds the disk can read it."
+      next="NEXT: replace the passphrase: docs/key-slots.md, \"An install made before the two keys were separated\"."
     else
-      stage="SECURED: Secure Boot enforcing, TPM-only unlock, no key on disk."
+      stage="SECURED: Secure Boot enforcing, only the TPM or the recovery passphrase opens a volume, no first-boot key file on the ESP."
       next="Nothing to do."
     fi
 
     case "$sb" in
       1) sbtext=enforcing ;;
-      not_read) sbtext="not read" ;;
+      not_read|absent) sbtext="not read" ;;
       *) sbtext=OFF ;;
     esac
     if [ "''${#unbound[@]}" = 0 ] && [ "''${#unread[@]}" = 0 ]; then
@@ -181,6 +172,7 @@ pkgs.writeShellApplication {
       echo "$stage"
       echo "$next"
       echo "Secure Boot: $sbtext   profile: $profile   TPM-bound: $tpmtext"
+      echo "Read at $(date -u '+%Y-%m-%d %H:%M UTC'). After a change: systemctl restart tpm-unlock-status phylactery-console-status"
       echo "Console login is disabled. SSH: ssh root@''${ip:-<ip>}   (key-only)"
       echo
     } > "$issue"

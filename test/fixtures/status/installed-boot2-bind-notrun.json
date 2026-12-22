@@ -35,6 +35,7 @@
       "stage": "boot2_bind_incomplete",
       "secure_boot": "enforcing",
       "esp_key": "present",
+      "passphrase_record": "recorded",
       "volume_check": {
         "state": "first_boot_profile",
         "reason": null
@@ -72,7 +73,7 @@
       "units": {
         "secureboot-enroll": {
           "result": "skipped",
-          "last_line": "Secure Boot already enforcing, nothing to enroll"
+          "last_line": "Secure Boot already enabled, skipping enrollment"
         },
         "tpm-auto-enroll": {
           "result": "not_run",
