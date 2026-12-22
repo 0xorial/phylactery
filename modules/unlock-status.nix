@@ -46,10 +46,6 @@ pkgs.writeShellApplication {
       esac
     done
 
-    # An install from before #13 had its recovery passphrase in the key file. The slots
-    # do not show that, so what counts is the record of whoever made the passphrase.
-    [ -e "$recordfile" ] || missing+=("no record that the recovery passphrase was never on the ESP ($recordfile): an install from before #13 left it there, readable by whoever holds the disk. Replace it: docs/key-slots.md, \"An install made before the two keys were separated\".")
-
     # The slots are bound to places: to those of the list on the ESP? And did this
     # boot check the volumes?
     if [ "''${#missing[@]}" = 0 ]; then
@@ -72,6 +68,11 @@ pkgs.writeShellApplication {
         *) missing+=("the initrd did not check the volumes of this boot: $state''${reason:+ ($reason)}. docs/key-slots.md.") ;;
       esac
     fi
+
+    # An install from before #13 had its recovery passphrase in the key file. The slots
+    # do not show that, so what counts is the record of whoever made the passphrase. After
+    # the comparison above, which runs only while nothing else is missing.
+    [ -e "$recordfile" ] || missing+=("no record that the recovery passphrase was never on the ESP ($recordfile): an install from before #13 left it there, readable by whoever holds the disk. Replace it: docs/key-slots.md, \"An install made before the two keys were separated\".")
 
     if [ "''${#missing[@]}" = 0 ]; then
       echo "LUKS secured, read at $read_at: Secure Boot enforcing, every volume holds the recovery slot and the TPM slot and no other, the TPM slots fit the signed volume list, no first-boot key file on the ESP."

@@ -221,11 +221,13 @@ DISKS`. With the recovery passphrase at hand, as root:
 systemctl reboot                       # into the updated system; unattended as before
 tpm-enroll                             # asks for the recovery passphrase
 systemctl reboot
-systemctl status tpm-unlock-status     # after the reboot: passed
+systemctl status tpm-unlock-status     # after the reboot: one line is left, `no record that the recovery passphrase was never on the ESP`
 ```
 
 The first reboot shows that this machine measures its volumes; `tpm-enroll` refuses
-without it. Then take new LUKS header backups and destroy the old ones: an old header
+without it. The line that is left is what the [next section](#an-install-made-before-the-two-keys-were-separated)
+is about: every install from before #12 is from before #13 too. Any other line: look it up
+under [States](#states) first. Then take new LUKS header backups and destroy the old ones: an old header
 still has the slot under PCR 7 alone.
 
 The generations signed before the update ask for the passphrase at the second volume from

@@ -149,6 +149,16 @@ run "installed before #13: no record about the recovery passphrase" 1 -- sys1=/d
 expect "NOT SECURED: no record that the recovery passphrase was never on the ESP"
 expect "NEXT: replace the passphrase: docs/key-slots.md, \"An install made before the two keys were separated\"."
 fails_with "no record that the recovery passphrase was never on the ESP ($record)"
+run "no record about the recovery passphrase, and a slot that does not open at the next start" 1 -- sys1=/dev/x-bound data2=/dev/x-misfit-bound
+expect "THE NEXT START WAITS FOR THE PASSPHRASE: the TPM does not open data2."
+fails_with "no record that the recovery passphrase was never on the ESP ($record)"
+fails_with "data2: its TPM slot does not open in the next boot (other)"
+printf 'state=disk_missing\nreason=data2-crypt\n' > "$check"
+run "no record about the recovery passphrase, and a boot that did not check its volumes" 1 -- sys1=/dev/x-bound
+expect "VOLUMES NOT CHECKED in this boot: no disk for data2-crypt."
+fails_with "no record that the recovery passphrase was never on the ESP ($record)"
+fails_with "the initrd did not check the volumes of this boot: disk_missing (data2-crypt)"
+printf 'state=checked\nreason=\n' > "$check"
 mv "$record.away" "$record"
 
 run "a new TPM: no slot opens at the next start" 1 -- sys1=/dev/x-misfit-bound data2=/dev/x-misfit-bound
