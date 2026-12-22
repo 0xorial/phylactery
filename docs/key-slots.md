@@ -287,7 +287,11 @@ nothing.
    ```
 
    It names every volume that the old passphrase still opens or the new one does not,
-   and exits 1. When there is none it writes the record.
+   removes a record from before, and exits 1. When there is none it searches the raw ESP
+   for the new passphrase. Found there, it is the one the installer left, and no record is
+   written: the two answers were swapped, or step 2 was not done. Not found proves
+   nothing, since the bytes can be gone after a trim. Else it writes the record. With
+   volumes as arguments (`NAME=<device>`) it tries only these, and writes no record.
 
 4. An old LUKS header still opens with the old passphrase (#6). Take a new backup of
    each volume and keep it on another machine:
@@ -305,9 +309,6 @@ nothing.
    after step 3. `the discard operation is not supported` means that the disk has no
    trim; the replacement is complete without it.
 
-This replaces the passphrase, not the key the data is encrypted with. Someone who
-already copied a header together with the old passphrase can still decrypt the disk;
-only `cryptsetup reencrypt` ends that.
 **When the record is not true any more.** It is one file for the machine, and does not say
 which volumes or key slots it was written for. Nothing notices when it comes to stand
 beside others:
@@ -322,3 +323,6 @@ passphrase is the one from before step 2, or that of the other install. When ste
 volume, go through all steps. After a rollback of the root to before the record
 (`no record` again, the volumes unchanged) step 3 alone writes it again.
 
+This replaces the passphrase, not the key the data is encrypted with. Someone who
+already copied a header together with the old passphrase can still decrypt the disk;
+only `cryptsetup reencrypt` ends that.

@@ -110,7 +110,8 @@ in
   # interrupted between two steps not being finished by the next one; the first-boot slots
   # removed before the boot default is switched; the key file wiped while a slot is left
   # that the tool cannot tell; the passphrase of an install from before #13 removed as if
-  # it were a first-boot key, or taken for replaced while one volume still opens with it.
+  # it were a first-boot key, or taken for replaced while one volume still opens with it, or
+  # because the one that lies on the ESP was typed as the new one.
   # (#12): a TPM slot
   # that opens out of its place; tpm-enroll changing something with a wrong passphrase,
   # or leaving a slot bound to PCR 7 alone, or binding on a machine that has not shown
@@ -188,7 +189,7 @@ in
           machine.succeed(f"cryptsetup luksChangeKey --batch-mode {KDF} --key-file {old} {dev} {new}")
 
       def replaced(pair, old, new):
-          return f"OLD_KEY_FILE={old} NEW_KEY_FILE={new} phylactery-passphrase-replaced {pair} 2>&1"
+          return f"ESP=/esp OLD_KEY_FILE={old} NEW_KEY_FILE={new} phylactery-passphrase-replaced {pair} 2>&1"
 
       def enroll(a, b):
           return f"KEY_FILE={KEY} tpm-auto-enroll a={a} b={b} 2>&1"
@@ -200,9 +201,9 @@ in
               t.assertTrue(opens(dev, "/run/recovery"), f"the recovery passphrase does not open {dev}")
           machine.fail(f"test -e {KEY}")
 
-      def key_on_raw_esp():
+      def key_on_raw_esp(key="/run/key"):
           machine.succeed("sync; echo 3 > /proc/sys/vm/drop_caches")
-          hexkey = machine.succeed("od -An -tx1 -v /run/key | tr -d ' \\n'")
+          hexkey = machine.succeed(f"od -An -tx1 -v {key} | tr -d ' \\n'")
           return hexkey in machine.succeed(f"od -An -tx1 -v {esp} | tr -d ' \\n'")
 
       with subtest("nothing is bound before one boot has checked and measured, or without the ESP"):
@@ -356,12 +357,18 @@ in
           assert_retired(r, s)
 
       with subtest("docs/key-slots.md, install made before #13, enrolled: luksChangeKey, and the check names the volume left out"):
-          h, n = volume("h", recovery=False), volume("n", recovery=False)   # one secret for both; the old tool bound the TPM and deleted the file
+          h, n = (volume(name, recovery=False, key="/run/before-13") for name in ("h", "n"))   # one secret for both; the old tool bound the TPM and deleted the file
           for dev in (h, n):
-              bind_before_12(dev)
+              bind_before_12(dev, "/run/before-13")
               t.assertEqual(slots(dev), "not_in_order 1 0")
-          change_passphrase(h, "/run/key", "/run/recovery")
-          rc, out = machine.execute(replaced(f"h={h} n={n}", "/run/key", "/run/recovery"))
+          stage_key("/run/before-13")
+          machine.succeed(f"rm {KEY} && sync -f /esp")
+          t.assertTrue(key_on_raw_esp("/run/before-13"))
+          # nothing replaced yet, the answers swapped: no volume opens with "the old one", all with "the new one"
+          t.assertIn(f"The passphrase given as the new one is on the raw ESP ({esp})", machine.fail(replaced(f"h={h} n={n}", "/run/recovery", "/run/before-13")))
+          machine.fail(f"test -e {RECORD}")
+          change_passphrase(h, "/run/before-13", "/run/recovery")
+          rc, out = machine.execute(replaced(f"h={h} n={n}", "/run/before-13", "/run/recovery"))
           print(out)
           t.assertEqual(rc, 1)
           t.assertIn("STILL OPENS WITH THE OLD PASSPHRASE: n;", out)
@@ -369,13 +376,13 @@ in
           t.assertNotIn("PASSPHRASE: h", out)
           # the old one mistyped: n is still named
           t.assertIn("DOES NOT OPEN WITH THE NEW PASSPHRASE: n ", machine.fail(replaced(f"h={h} n={n}", "/run/other", "/run/recovery")))
-          t.assertIn(f"NOT CHECKED: n ({blank})", machine.fail(replaced(f"h={h} n={blank}", "/run/key", "/run/recovery")))
+          t.assertIn(f"NOT CHECKED: n ({blank})", machine.fail(replaced(f"h={h} n={blank}", "/run/before-13", "/run/recovery")))
           machine.fail(f"test -e {RECORD}")
-          change_passphrase(n, "/run/key", "/run/recovery")
-          print(machine.succeed(replaced(f"h={h} n={n}", "/run/key", "/run/recovery")))
+          change_passphrase(n, "/run/before-13", "/run/recovery")
+          print(machine.succeed(replaced(f"h={h} n={n}", "/run/before-13", "/run/recovery")))
           t.assertIn("phylactery-passphrase-replaced", machine.succeed(f"cat {RECORD}"))
           t.assertEqual(slots(h).split()[0], "not_in_order")
-          t.assertFalse(opens(h, "/run/key"))
+          t.assertFalse(opens(h, "/run/before-13"))
           t.assertTrue(opens(h, "/run/recovery"))
           machine.succeed(f"systemd-cryptsetup attach migrated {h} - tpm2-device=auto,headless=1")
           machine.succeed("systemd-cryptsetup detach migrated")

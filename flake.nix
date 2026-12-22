@@ -181,7 +181,7 @@
     # Integration tests (generated for all systems)
     checks = forAllSystems (system: let
       pkgs = nixpkgs.legacyPackages.${system};
-      # What modules/tpm-unlock.nix gives a system with two volumes, in unlockDir.
+      # What modules/tpm-unlock.nix gives a system with two volumes, images in unlockDir.
       unlockDir = "/tmp/phylactery-volume-tools";
       unlock = (lib.nixosSystem {
         inherit system;
@@ -203,11 +203,11 @@
         touch $out
       '';
 
-      # The tools that take volumes as arguments: a part of them.
+      # The tools that take volumes as arguments: a part of them, swapped answers.
       volume-tools = let
         tool = name: lib.getExe (lib.findFirst (p: lib.getName p == name) (throw "tpm-unlock.nix has no ${name}") unlock.environment.systemPackages);
-      in pkgs.runCommand "phylactery-volume-tools" { } ''
-        bash ${./test/volume-tools-test.sh} ${unlockDir} ${tool "tpm-auto-enroll"} ${tool "tpm-enroll"}
+      in pkgs.runCommand "phylactery-volume-tools" { nativeBuildInputs = [ pkgs.cryptsetup ]; } ''
+        bash ${./test/volume-tools-test.sh} ${unlockDir} ${tool "phylactery-passphrase-replaced"} ${tool "tpm-auto-enroll"} ${tool "tpm-enroll"}
         touch $out
       '';
 

@@ -489,19 +489,26 @@ let
 
   # The end of docs/key-slots.md, "An install made before the two keys were separated": was
   # the passphrase replaced on EVERY volume? The slots look the same before and after.
-  # Usage: phylactery-passphrase-replaced [NAME=DEVICE...]   (default: the configured volumes)
-  #   env: OLD_KEY_FILE, NEW_KEY_FILE (instead of the prompts)
+  # Usage: phylactery-passphrase-replaced [NAME=DEVICE...]   (default: the configured volumes;
+  #   with some of them it says what it found and writes no record)
+  #   env: OLD_KEY_FILE, NEW_KEY_FILE (instead of the prompts), ESP, RECORD_FILE
   # Asks for both. The old one mistyped would open nothing and look replaced; the new one
   # opening every volume says the same thing where each has one slot besides the TPM's,
-  # and tpm-unlock-status names a volume that has more.
+  # and tpm-unlock-status names a volume that has more. Not where nothing was replaced and
+  # the answers are swapped: the new one is then the one that lay on the ESP, so its bytes
+  # are searched there.
   # Exit 0: replaced everywhere, and the record is written. Exit 1: names each volume that
-  # is not done; no record.
+  # is not done or was not tried; no record, and one from before is removed when a volume is
+  # not done.
   passphraseReplaced = pkgs.writeShellApplication {
     name = "phylactery-passphrase-replaced";
-    runtimeInputs = with pkgs; [ cryptsetup systemd coreutils ];
-    text = ''
-      [ "$#" -gt 0 ] || set -- ${deviceArgs}
-      [ "$#" -gt 0 ] || { echo "tpm-unlock.devices names no volume; give NAME=DEVICE arguments" >&2; exit 2; }
+    runtimeInputs = with pkgs; [ cryptsetup systemd coreutils util-linux gnugrep ];
+    text = volumeArgs + ''
+      esp="''${ESP:-${dirOf cfg.firstBootKeyFile}}" record="''${RECORD_FILE:-${recordFile}}"
+      untried=""
+      for name in $configured; do
+        case " $given " in *" $name "*) ;; *) untried+="''${untried:+ }$name" ;; esac
+      done
       tmp="$(mktemp -d /run/passphrase-replaced.XXXXXX)"   # memory, mode 0700
       trap 'rm -r "$tmp"' EXIT
       # ask FILE PROMPT GIVEN: the passphrase into $tmp/FILE, from the file GIVEN or the prompt.
@@ -523,23 +530,53 @@ let
           *) echo "cryptsetup open --test-passphrase $2: exit $rc: $out" >&2; return 1 ;;
         esac
       }
-      bad=0
+      # drop_record WHY: a record from before is not true either.
+      drop_record() {
+        [ -e "$record" ] || return 0
+        rm "$record"
+        echo "Removed $record, written before: $1. Then: systemctl restart tpm-unlock-status phylactery-console-status" >&2
+      }
+
+      not_done=0 unread=0
       for pair in "$@"; do
         name="''${pair%%=*}" dev="''${pair#*=}"
         if ! old="$(opens old "$dev")" || ! new="$(opens new "$dev")"; then
-          echo "NOT CHECKED: $name ($dev), error above"; bad=1
+          echo "NOT CHECKED: $name ($dev), error above"; unread=1
           continue
         fi
-        [ "$old" = no ] || { echo "STILL OPENS WITH THE OLD PASSPHRASE: $name; cryptsetup luksChangeKey $dev"; bad=1; }
-        [ "$new" = yes ] || { echo "DOES NOT OPEN WITH THE NEW PASSPHRASE: $name ($dev)"; bad=1; }
+        [ "$old" = no ] || { echo "STILL OPENS WITH THE OLD PASSPHRASE: $name; cryptsetup luksChangeKey $dev"; not_done=1; }
+        [ "$new" = yes ] || { echo "DOES NOT OPEN WITH THE NEW PASSPHRASE: $name ($dev)"; not_done=1; }
       done
-      if [ "$bad" = 1 ]; then
+      [ -z "$untried" ] || echo "Not tried: $untried. The record stands for every volume: run phylactery-passphrase-replaced without names." >&2
+      if [ "$not_done" = 1 ]; then
         echo "The recovery passphrase is not replaced on every volume; no record was written." >&2
+        drop_record "a volume is not done"
+        exit 1
+      elif [ "$unread" = 1 ]; then
+        echo "A volume was not checked; no record was written." >&2
+        exit 1
+      elif [ -n "$untried" ]; then
+        echo "The volumes that were tried are done; no record was written." >&2
         exit 1
       fi
-      mkdir -p "$(dirname ${recordFile})"
-      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) phylactery-passphrase-replaced: the old passphrase opens no volume, the new one opens $*" > ${recordFile}
-      echo "The old passphrase opens no volume, the new one opens every volume; recorded in ${recordFile}."
+
+      # FAT leaves the bytes of a deleted file where they were, so a passphrase that is found
+      # lay on the ESP. One that is not found proves nothing: a trim, or a file written to
+      # the same place, has removed it. -z: zeros end a line; without it free space is one
+      # line of its length in grep's memory.
+      dev="$(findmnt -n -v -o SOURCE -t vfat --mountpoint "$esp")" \
+        || { echo "The ESP is not mounted at $esp, so it was not searched for the new passphrase; no record was written. Mount it, then run this again." >&2; exit 1; }
+      found="$(LC_ALL=C grep -z -a -c -F -f "$tmp/new" "$dev" || [ "$?" = 1 ])" \
+        || { echo "$dev was not searched for the new passphrase (error above); no record was written." >&2; exit 1; }
+      if [ "$found" != 0 ]; then
+        echo "The passphrase given as the new one is on the raw ESP ($dev), left there by the installer: whoever holds the disk can read it. No record was written. If the two answers were swapped, no volume is replaced yet: docs/key-slots.md, \"An install made before the two keys were separated\"." >&2
+        drop_record "the passphrase that opens the volumes is on the ESP"
+        exit 1
+      fi
+
+      mkdir -p "$(dirname "$record")"
+      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) phylactery-passphrase-replaced: the old passphrase opens no volume, the new one opens $*" > "$record"
+      echo "The old passphrase opens no volume, the new one opens every volume; recorded in $record."
       echo "Then: systemctl restart tpm-unlock-status phylactery-console-status"
     '';
   };
