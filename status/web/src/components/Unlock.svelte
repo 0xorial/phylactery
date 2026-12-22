@@ -5,7 +5,7 @@
   import NotRead from './NotRead.svelte';
   import StateLine from './StateLine.svelte';
 
-  let { unlock, profile }: { unlock: Doc['unlock']; profile: 'default' | 'firstboot' | null } = $props();
+  let { unlock, profile, onStick }: { unlock: Doc['unlock']; profile: 'default' | 'firstboot' | null; onStick: boolean } = $props();
 
   const stage = $derived(unlock.read.ok && unlock.stage ? text('stage', unlock.stage) : null);
   const failure = $derived(
@@ -25,12 +25,14 @@
 {:else if stage && unlock.stage && unlock.secure_boot && unlock.esp_key && unlock.passphrase_record && unlock.volume_check && check && unlock.next_start && nextStart && unlock.devices && unlock.units}
   <section class="card {stage.glyph ?? 'none'}">
     <h2>Disk unlock</h2>
-    <StateLine glyph={stage.glyph ?? 'none'} text={stage.text} />
-    {#if failure}
-      <Next text={failure.text} commands={failure.next}
-        note={`Last journal line of ${failedUnit}: ${unlock.units[failedUnit === 'secureboot-enroll' ? 'secureboot-enroll' : 'tpm-auto-enroll'].last_line ?? '(none)'}${unbound ? `. Not bound: ${unbound}` : ''}${unlock.esp_key !== 'present' ? '' : unbound ? '. The box still boots through the key on the ESP until this is fixed.' : '. Every volume is bound; the first-boot key is still on the ESP.'}`} />
-    {:else if stage.next}
+    <StateLine glyph={stage.glyph ?? 'none'} word={stage.word ?? ''} text={stage.text} />
+    {#if stage.next}
       <Next text={stage.next} />
+    {/if}
+    {#if failure}
+      <!-- On the stick the failed unit is the installed system's: the commands are for there. -->
+      <Next label={onStick ? 'Then, in the installed system' : 'Next'} text={failure.text} commands={failure.next}
+        note={`Last journal line of ${failedUnit}: ${unlock.units[failedUnit === 'secureboot-enroll' ? 'secureboot-enroll' : 'tpm-auto-enroll'].last_line ?? '(none)'}${unbound ? `. Not bound: ${unbound}` : ''}${unlock.esp_key !== 'present' ? '' : unbound ? '. The box still boots through the key on the ESP until this is fixed.' : '. Every volume is bound; the first-boot key is still on the ESP.'}`} />
     {/if}
     <table>
       <thead><tr><th>Secure Boot</th><th>First-boot key</th><th>Recovery passphrase</th><th>Boot profile</th><th>Volume check</th><th>Next start</th></tr></thead>

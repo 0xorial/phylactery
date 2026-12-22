@@ -52,7 +52,7 @@
 
   {#if !locked}
     {#if doc.verify_backups}<Verify verify={doc.verify_backups} />{/if}
-    <Unlock unlock={doc.unlock} profile={!isStick && g ? g.profile : null} />
+    <Unlock unlock={doc.unlock} profile={!isStick && g ? g.profile : null} onStick={isStick} />
     <Pools pools={doc.pools} />
     <Snapshots snapshots={doc.snapshots} {now} />
     <Replication replication={doc.replication} {now} />

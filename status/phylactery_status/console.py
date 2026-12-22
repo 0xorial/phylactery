@@ -90,14 +90,16 @@ def render_sections(doc: dict, texts: dict, now: datetime) -> list[str]:
     if u["read"]["ok"]:
         t = _t(texts, "stage", u["stage"])
         L.append(f"Disk unlock     {_g(texts, t['glyph'])} {t['text']}")
+        if t["next"]:
+            L.append(f"  Next: {t['next']}")
         for key in ("enroll_failure", "bind_failure"):
             if key in u:
+                if doc["env"]["kind"] == "stick":
+                    L.append("  Then, in the installed system:")
                 ft = _t(texts, key, u[key])
                 L.append(f"  {ft['text']}")
                 for line in (ft["next"] or "").splitlines():
                     L.append(f"    {line}")
-        if t["next"]:
-            L.append(f"  Next: {t['next']}")
         L.append(f"  Secure Boot {e['secure_boot'][u['secure_boot']]['text']}; first-boot key {e['esp_key'][u['esp_key']]['text']}")
         L.append(f"  Recovery passphrase {e['passphrase_record'][u['passphrase_record']]['text']}")
         c = u["volume_check"]

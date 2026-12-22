@@ -12,7 +12,7 @@ import type {
 } from './schema';
 
 export type Glyph = 'ok' | 'warn' | 'bad' | 'none';
-export interface Text { glyph: Glyph | null; text: string; next: string | null }
+export interface Text { glyph: Glyph | null; word: string | null; text: string; next: string | null }
 type Keyed = { text: string };
 
 const e = textsJson.enums;
@@ -51,14 +51,14 @@ const GLYPHS: readonly string[] = ['ok', 'warn', 'bad', 'none'];
 
 /** The one text function per enum every component uses. */
 export function text<E extends EnumName>(name: E, value: ValueOf<E>): Text {
-  const t = (e[name] as Record<string, { glyph: string | null; text: string; next: string | null }>)[value];
+  const t = (e[name] as Record<string, { glyph: string | null; word?: string; text: string; next: string | null }>)[value];
   if (!t) {
     // The schema forbids this value; a document that got here skipped validation.
     throw new Error(`texts.json has no text for ${name}=${JSON.stringify(value)}`);
   }
   const glyph = t.glyph === null ? null : GLYPHS.includes(t.glyph) ? (t.glyph as Glyph) : null;
   if (t.glyph !== null && glyph === null) throw new Error(`texts.json: ${name}.${value}: glyph ${JSON.stringify(t.glyph)} is not ok|warn|bad|none`);
-  return { glyph, text: t.text, next: t.next };
+  return { glyph, word: t.word ?? (glyph && words[glyph]), text: t.text, next: t.next };
 }
 
 export const glyphs: Record<Glyph, string> = textsJson.glyphs;

@@ -62,9 +62,18 @@ def test_every_enum_has_texts_and_no_text_is_dead():
         texts = TEXTS["enums"][name]
         assert set(texts) == set(values), f"{name}: texts {sorted(set(texts) ^ set(values))} do not match the schema"
         for value, t in texts.items():
-            assert set(t) == {"glyph", "text", "next"}, f"{name}.{value}: keys {sorted(t)}"
+            assert set(t) - {"word"} == {"glyph", "text", "next"}, f"{name}.{value}: keys {sorted(t)}"
             assert t["glyph"] in (None, "ok", "warn", "bad", "none"), f"{name}.{value}: glyph {t['glyph']!r}"
             assert isinstance(t["text"], str) and t["text"], f"{name}.{value}: empty text"
+
+
+def test_not_read_is_said_of_nothing_that_was_read():
+    """The page puts the glyph's word in front of these three, and that of `none` is
+    "Not read": a value with this glyph that was read needs a word of its own."""
+    for name in ("stage", "age", "run_result"):
+        for value, t in TEXTS["enums"][name].items():
+            if t["glyph"] == "none" and value != "not_read":
+                assert t.get("word"), f"{name}.{value}: the page would say {TEXTS['words']['none']!r}"
 
 
 def test_menus_name_known_operations_for_every_volume_state():

@@ -1,8 +1,9 @@
 // The state gallery: every fixture under test/fixtures/status/, light and dark,
 // plus the page's own whole-page states, on one static HTML page. Fails when a
 // fixture does not validate, when the page shows a state no fixture covers
-// cannot be told here (that is tests/test_schema_and_texts.py), and when a
-// rendering is empty or contains an unrendered placeholder.
+// cannot be told here (that is tests/test_schema_and_texts.py), when a
+// rendering is empty or contains an unrendered placeholder, when the stage's next
+// step is left out, and when "Not read" stands on a page where all was read.
 import { readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,7 @@ const css = readdirSync(resolve(web, 'dist/assets')).filter((f) => f.endsWith('.
   .map((f) => readFileSync(resolve(web, 'dist/assets', f), 'utf8')).join('\n');
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const texts = JSON.parse(readFileSync(resolve(web, '../texts.json'), 'utf8'));
 const entries = [];
 const problems = [];
 
@@ -27,8 +29,16 @@ for (const file of readdirSync(fixturesDir).filter((f) => f.endsWith('.json')).s
     continue;
   }
   const now = new Date(fx.fixture.now);
+  const html = renderView({ kind: 'document', doc: r.doc, fetchedAt: now }, now);
+  // Before a disk is opened the stick's page has no card for the disk unlock.
+  const { stage } = fx.document.unlock;
+  const shown = stage && html.includes('>Disk unlock<');
+  const next = shown && texts.enums.stage[stage].next;
+  if (next && !html.includes(next.replace(/&/g, '&amp;').replace(/</g, '&lt;'))) problems.push(`${file}: the next step of ${stage} is not on the page: ${next}`);
+  const unread = Object.values(fx.document).some((s) => s?.read?.ok === false) || stage === 'not_read';
+  if (!unread && /class="word[^"]*">Not read</.test(html)) problems.push(`${file}: the page says "Not read", and every section was read`);
   entries.push({ id: fx.fixture.id, title: fx.fixture.title, note: `${fx.fixture.origin}: ${fx.fixture.source_note}; now = ${fx.fixture.now}`,
-    html: renderView({ kind: 'document', doc: r.doc, fetchedAt: now }, now) });
+    html });
 }
 
 // Whole-page states and the stale banner, which no fixture document can carry.

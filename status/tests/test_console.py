@@ -45,6 +45,13 @@ def test_stage_texts_appear_in_rendering():
     assert "chattr -i" in text  # the remedy for efivars_immutable is on the screen
 
 
+def test_stick_names_the_next_step_and_whose_commands_it_shows():
+    fx = json.loads((ROOT / "test/fixtures/status/stick-not-enrolled.json").read_text())
+    text = "\n".join(render(fx["document"], TEXTS, from_iso(fx["fixture"]["now"])))
+    after = text[text.index(TEXTS["enums"]["stage"]["enrollment_not_finished"]["next"]):]
+    assert "journalctl -b -u tpm-auto-enroll" in after[after.index("Then, in the installed system:"):]
+
+
 def test_probe_failed_document_renders():
     doc = probe_failed_document({"kind": "installed"}, {"name": "x", "role": "terra", "ip": None, "uptime_s": None, "generation": None},
                                 [{"section": "document", "operation": "validate", "message": "/pools: boom"}])
