@@ -174,4 +174,5 @@ refuses to evaluate: console login is disabled on these hosts.
 2. Replace placeholder `hosts/*/hardware-configuration.nix` via `nixos-generate-config`
 3. Do **not** change `networking.hostId` after install - the ZFS pool is bound to it and a change makes the next boot refuse the import. Pick it before installing if you care
 4. Wire up replication: terra prints a syncoid pubkey on first boot (`journalctl -u syncoid-keygen`) → add to `keys/syncoid.pub` → rebuild luna
-5. For bare metal: set `secure-boot.enrollMicrosoftKeys = true` if firmware needs MS-signed option ROMs
+5. An install from before #12, or one whose keys signed an image that must not start any more: replace the Secure Boot keys, `phylactery-sb-rekey` ([when and how](docs/sb-rekey.md))
+6. For bare metal: set `secure-boot.enrollMicrosoftKeys = true` if firmware needs MS-signed option ROMs

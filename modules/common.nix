@@ -13,6 +13,7 @@
   imports = [
     ./phylactery.nix
     ./secure-boot.nix
+    ./sb-rekey.nix
     ./tpm-unlock.nix
     ./status.nix
   ];

@@ -1,0 +1,502 @@
+"""phylactery-sb-rekey: new Secure Boot keys, so that the images signed with the old ones do not
+start any more (modules/sb-rekey.nix; docs/sb-rekey.md is the operator's side; #17).
+
+Two runs with the step at the firmware screen between them. Where a run stands is read
+from the disk and the firmware, never from memory:
+
+  <pki>/keys        what lanzaboote signs with and secureboot-enroll enrolls
+  <pki>/rekey/keys  the other set: the new keys before the exchange, the old ones after it
+  <pki>/rekey/new   SHA-256 of the new db certificate; it tells which set is which
+
+First run, each step finished and synced before the next one starts:
+  1. ask     refuses, or shows the plan, asks, tries the recovery passphrase on every volume
+  2. keys    makes the new set in rekey/
+  3. delete  the other generations from the system profile: lanzaboote signs whatever is there
+  4. images  the current generation's, signed with the new key AND the old one, onto the ESP;
+             then every other image off it
+  5. swap    exchanges the two sets, in one rename: `keys` is never missing (the activation
+             script would make a third set)
+The owner clears the firmware's keys; secureboot-enroll enrolls `keys`; a reboot.
+Second run, when the firmware holds the new keys and none of the old ones:
+  6. bind    tpm-enroll --force: the volume list and the TPM slots under the new PCR 7
+  7. forget  deletes the old set
+
+Interrupted, or power lost:
+  in 2 or 3  the machine starts as before, less the generations that are gone. Run it again.
+  in 4       an image on the ESP carries the old signature, alone or beside the new one: as before.
+             Files are replaced by a rename, and nothing is removed before all are there.
+  after 5    the same: the firmware holds the old keys and the images their signature, PCR 7 has not
+             changed, so the TPM still opens the volumes. No image may be signed in this state,
+             it would carry the new signature alone: `--check-switch` refuses.
+  after the firmware screen  every start asks for the recovery passphrase until 6 is done.
+  in 6       as tpm-enroll says: the passphrase opens everything. Run it again.
+  in 7       the leftover rekey.done is deleted by the next run.
+Usage: phylactery-sb-rekey [--undo]
+         --undo: back to the old keys, while the firmware still holds them
+       phylactery-sb-rekey --check-switch SYSTEM ACTION   (NixOS's pre-switch check)
+  env: RECOVERY_KEY_FILE (instead of the prompts)
+Exit 0: this run did its part and says what comes next. 1: it did not, and says why.
+"""
+import base64
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HIERARCHY = {"PK": "8be4df61-93ca-11d2-aa0d-00e098032b8c",
+             "KEK": "8be4df61-93ca-11d2-aa0d-00e098032b8c",
+             "db": "d719b2cb-3d3a-4596-a3bc-dad00e67656f"}
+X509 = bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072")   # EFI_CERT_X509_GUID
+IMAGES = ("EFI/Linux", "EFI/nixos")    # what lanzaboote puts there it also removes
+
+FIRMWARE_STEP = """\
+     systemctl reboot --firmware-setup
+     In the firmware setup, under Secure Boot: delete the keys. The entry is called "Reset to
+     Setup Mode", "Clear Secure Boot keys", "Delete all Secure Boot variables" or "Delete PK".
+     Not "Restore factory keys". Leave Secure Boot itself on. Save and exit."""
+
+
+class Failure(Exception):
+    """A message for the operator; ends the run with exit 1."""
+
+
+# ---- what changes something goes through these ----
+
+def run(args, **kw):
+    args = [str(a) for a in args]
+    r = subprocess.run(args, capture_output=True, text=True, timeout=900, **kw)
+    if r.returncode:
+        raise Failure(f"{' '.join(args)}: exit {r.returncode}: {(r.stderr or r.stdout).strip()}")
+    return r.stdout
+
+
+def put(source, target):
+    """Replaces a file on the ESP: written beside it, synced, renamed."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    new = target.with_name(target.name + ".new")
+    with open(new, "wb") as f:
+        f.write(source.read_bytes())
+        f.flush()
+        os.fsync(f.fileno())
+    os.rename(new, target)
+
+
+def remove(path):
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
+
+
+def rename(source, target):
+    os.rename(source, target)
+
+
+# ---- what is read ----
+
+def der(pem):
+    m = re.search(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", pem.read_text(), re.S)
+    if not m:
+        raise Failure(f"{pem} holds no certificate")
+    return base64.b64decode(m[1])
+
+
+def fingerprint(keys):
+    return hashlib.sha256(der(keys / "db/db.pem")).hexdigest()
+
+
+def certificates(data):
+    """The X.509 certificates of a chain of EFI_SIGNATURE_LISTs."""
+    found, off = set(), 0
+    while off < len(data):
+        size, header, entry = (int.from_bytes(data[off + n:off + n + 4], "little") for n in (16, 20, 24))
+        if size < 28 or entry < 17 or off + size > len(data):
+            raise Failure(f"a Secure Boot variable was not understood at byte {off}")
+        if data[off:off + 16] == X509:
+            for pos in range(off + 28 + header, off + size - entry + 1, entry):
+                found.add(data[pos + 16:pos + entry])
+        off += size
+    return found
+
+
+class Machine:
+    def __init__(self, cfg):
+        self.pki, self.profile = Path(cfg["pki"]), Path(cfg["profile"])
+        self.esps = [Path(e) for e in cfg["esps"]]
+        self.install, self.volumes, self.db_key = cfg["install"], cfg["volumes"], cfg["db_key"]
+        self.efivars, self.run_dir = Path(cfg.get("efivars", "/sys/firmware/efi/efivars")), Path(cfg.get("run", "/run"))
+        self.keys, self.rekey = self.pki / "keys", self.pki / "rekey"
+        self.other = self.rekey / "keys"
+
+    def swapped(self):
+        """None: no re-key is under way. False: `keys` is still the old set. True: the new one."""
+        if not self.rekey.exists():
+            return None
+        return fingerprint(self.keys) == (self.rekey / "new").read_text().strip()
+
+    def boolean(self, name):
+        path = self.efivars / f"{name}-{HIERARCHY['PK']}"
+        try:
+            return path.read_bytes()[4] == 1
+        except (OSError, IndexError) as e:
+            raise Failure(f"the firmware variable {path} was not read: {e!r}") from e
+
+    def enrolled(self, keys):
+        """Which of PK, KEK and db hold the certificate of this set."""
+        held = []
+        for name, guid in HIERARCHY.items():
+            try:
+                data = (self.efivars / f"{name}-{guid}").read_bytes()[4:]
+            except FileNotFoundError:
+                continue   # cleared
+            except OSError as e:
+                raise Failure(f"the firmware variable {name} was not read: {e}") from e
+            if der(keys / name / f"{name}.pem") in certificates(data):
+                held.append(name)
+        return held
+
+    def links(self):
+        """{number: link} of the system profile."""
+        links = {}
+        for link in self.profile.parent.glob(f"{self.profile.name}-*-link"):
+            if m := re.fullmatch(re.escape(self.profile.name) + r"-(\d+)-link", link.name):
+                links[int(m[1])] = link
+        return links
+
+    def generations(self):
+        """These, and the number the profile points to."""
+        links = self.links()
+        at = re.fullmatch(re.escape(self.profile.name) + r"-(\d+)-link", os.path.basename(os.readlink(self.profile)))
+        if not at or int(at[1]) not in links:
+            raise Failure(f"{self.profile} points to {os.readlink(self.profile)}, which is no generation of it")
+        return links, int(at[1])
+
+    def slots(self):
+        """Volumes whose TPM slot does not open at the next start, and why it is not known."""
+        r = subprocess.run(["phylactery-volume-list", "slots", *(f"{n}={d}" for n, d in self.volumes)],
+                           capture_output=True, text=True, timeout=300)
+        if r.returncode:
+            return [n for n, _ in self.volumes], r.stderr.strip()
+        fits = {line.split()[0] for line in r.stdout.splitlines() if line.split()[1:] == ["fits"]}
+        return [n for n, _ in self.volumes if n not in fits], ""
+
+
+def facts(system):
+    """What modules/sb-rekey.nix wrote into a system about itself; {} for one from before."""
+    try:
+        text = (Path(system) / "phylactery-build").read_text()
+    except FileNotFoundError:
+        return {}
+    return dict(line.split("=", 1) for line in text.splitlines())
+
+
+# ---- the checks before anything is changed ----
+
+def require_esps(m):
+    for esp in m.esps:
+        os.listdir(esp)   # an automount mounts here
+        try:
+            run(["findmnt", "-n", "-t", "vfat", "--mountpoint", esp])
+        except Failure as e:
+            raise Failure(f"the ESP is not mounted at {esp} ({e}). Mount it, then run this again. Nothing was changed.") from e
+
+
+def current_generation(m):
+    """(number, link, the numbers of the others) of the generation that is signed again."""
+    links, number = m.generations()
+    system, booted = (Path(os.path.realpath(p)) for p in (links[number], m.run_dir / "booted-system"))
+    if system != booted:
+        raise Failure(f"generation {number} is the current one, and this boot runs {booted}. Reboot into generation "
+                      f"{number}, its entry without -firstboot, then run this again: only a system that has started here is "
+                      "kept. Nothing was changed.")
+    if facts(system).get("volume-check") != "1":
+        raise Failure(f"generation {number} does not check its volumes (#12): signed again it would open the disks for "
+                      "whoever swaps one. Update the system first. Nothing was changed.")
+    return number, links[number], sorted(set(links) - {number})
+
+
+def require_start(m):
+    if m.db_key != str(m.keys / "db/db.key"):
+        raise Failure(f"lanzaboote signs with {m.db_key}, not with {m.keys}/db/db.key: this tool does not replace such a key")
+    if not m.boolean("SecureBoot"):
+        raise Failure("Secure Boot is not enforcing. Finish the enrollment first (docs/install-enrollment-flow.md). Nothing was changed.")
+    old = m.keys
+    if "db" not in m.enrolled(old):
+        raise Failure(f"the firmware's db does not hold the certificate of {old}/db/db.pem, so these are not the keys "
+                      "that start this machine. Nothing was changed.")
+    shut, why = m.slots()
+    if shut:
+        raise Failure(f"the TPM does not open {', '.join(shut)} at the next start{': ' + why if why else ''}. Bring that in order "
+                      "first: tpm-enroll, reboot (docs/key-slots.md). Nothing was changed.")
+
+
+def passphrase_opens_all(m):
+    """The recovery passphrase is needed twice before this is over: tried now, on every volume."""
+    with tempfile.TemporaryDirectory(dir=m.run_dir, prefix="sb-rekey.") as tmp:   # memory, mode 0700
+        key = Path(tmp) / "key"
+        given = os.environ.get("RECOVERY_KEY_FILE")
+        with open(os.open(key, os.O_WRONLY | os.O_CREAT, 0o600), "wb") as f:
+            if given:
+                f.write(Path(given).read_bytes())
+            else:
+                asked = subprocess.run(["systemd-ask-password", "--timeout=0", "-n", "Recovery passphrase:"], stdout=f)
+                if asked.returncode:
+                    raise Failure(f"systemd-ask-password: exit {asked.returncode}. Nothing was changed.")
+        bad = []
+        for name, device in m.volumes:
+            r = subprocess.run(["cryptsetup", "open", "--test-passphrase", "--key-file", key, device], capture_output=True, text=True, timeout=300)
+            if r.returncode:
+                bad.append(f"{name} ({device}): {r.stderr.strip() or f'exit {r.returncode}'}")
+        if bad:
+            raise Failure("the passphrase does not open every volume: " + "; ".join(bad) + ". Nothing was changed.")
+
+
+# ---- the images ----
+
+def signed(tree):
+    """The files of a staged ESP that the firmware checks: all but the kernels and initrds,
+    whose hashes are in the image that loads them."""
+    return [f for f in sorted(tree.rglob("*")) if f.is_file() and f.suffix.lower() == ".efi" and f.parent.name != "nixos"]
+
+
+def stage(m, link, keys, also=None):
+    """The ESP of this one generation, made apart from the real one: every entry of it,
+    signed with `keys` first, then with `also`."""
+    tree = m.rekey / "esp"
+    if tree.exists():
+        remove(tree)
+    tree.mkdir()
+    run([m.install, "--public-key", keys / "db/db.pem", "--private-key", keys / "db/db.key", tree, link])
+    images = signed(tree)
+    if not any(f.parent.name == "Linux" for f in images):
+        raise Failure(f"lanzaboote made no image of {link}")
+    for image in images:
+        if also:
+            both = image.with_name(image.name + ".both")
+            run(["sbsign", "--key", also / "db/db.key", "--cert", also / "db/db.pem", "--output", both, image])
+            rename(both, image)
+        for one in filter(None, (keys, also)):
+            run(["sbverify", "--cert", one / "db/db.pem", image])
+    return tree
+
+
+def leftovers(esp, keep):
+    return [f for d in IMAGES if (esp / d).is_dir() for f in sorted((esp / d).iterdir()) if f"{d}/{f.name}" not in keep]
+
+
+def write_esps(m, tree):
+    """Onto every ESP: first all that the images load, then the images, then the boot loader; when
+    everything is there, the rest of the images goes."""
+    first = ["EFI/nixos", "EFI/Linux"]
+    files = sorted((f.relative_to(tree) for f in tree.rglob("*") if f.is_file()),
+                   key=lambda f: (first.index(str(f.parent)) if str(f.parent) in first else len(first), str(f)))
+    for esp in m.esps:
+        new = [f for f in files if not ((esp / f).is_file() and (esp / f).read_bytes() == (tree / f).read_bytes())]
+        need = sum((tree / f).stat().st_size for f in new)
+        free = os.statvfs(esp).f_bavail * os.statvfs(esp).f_frsize
+        if need > free:
+            raise Failure(f"{esp} has {free >> 20} MiB free, the images need {(need >> 20) + 1}. No image was changed. "
+                          "Make room (sbctl and other systems' files are not touched by this tool), then run it again.")
+    for esp in m.esps:
+        for f in files:
+            if not ((esp / f).is_file() and (esp / f).read_bytes() == (tree / f).read_bytes()):
+                put(tree / f, esp / f)
+        run(["sync", "-f", esp])
+        for f in leftovers(esp, {str(f) for f in files}):
+            remove(f)
+        run(["sync", "-f", esp])
+
+
+# ---- the runs ----
+
+def plan(m, number, others):
+    gone = [str(f.relative_to(esp)) for esp in m.esps for f in leftovers(esp, set())
+            if f.parent.name == "Linux" and not f.name.startswith(f"nixos-generation-{number}-")]
+    return f"""\
+New Secure Boot keys for this machine: what was signed until now does not start here any more.
+
+This run, without a reboot:
+  - makes new keys and signs generation {number}, the running one, with them;
+  - deletes the other generations, there is no way back to them: {', '.join(map(str, others)) or 'none'};
+  - deletes every other image from the ESP: {', '.join(gone) or 'none'}.
+
+Then somebody has to be at this machine, with the recovery passphrase:
+  1. The firmware's keys have to be deleted by hand:
+{FIRMWARE_STEP}
+  2. The start after it asks for the recovery passphrase. The new keys go into the firmware
+     by themselves. Then: systemctl reboot
+  3. This start asks for the recovery passphrase too. Then: phylactery-sb-rekey
+     It binds the volumes to the TPM again and deletes the old keys.
+  4. systemctl reboot. From here on the machine starts unattended.
+
+Until step 1 it starts unattended as before: the images carry both signatures. A firmware that
+looks at the first signature only refuses them ("Security Violation"); step 1 is the way on
+then too. From step 1 to step 4 every start waits for the passphrase.
+Docs: docs/sb-rekey.md."""
+
+
+def start(m):
+    require_start(m)
+    number, link, others = current_generation(m)
+    print(plan(m, number, others))
+    print("\nType yes to go on: ", end="", flush=True)
+    if sys.stdin.readline().strip() != "yes":
+        raise Failure("no yes: nothing was changed.")
+    passphrase_opens_all(m)
+
+    if not m.rekey.exists():
+        fresh = m.pki / "rekey.fresh"
+        if fresh.exists():   # a run that ended before the rename below
+            remove(fresh)
+        fresh.mkdir(mode=0o700)
+        run(["sbctl", "create-keys", "--export", fresh / "keys", "--database-path", m.pki / "GUID"])
+        (fresh / "new").write_text(fingerprint(fresh / "keys") + "\n")
+        run(["sync", "-f", m.pki])
+        rename(fresh, m.rekey)
+        run(["sync", "-f", m.pki])
+    if others:
+        run(["nix-env", "--profile", m.profile, "--delete-generations", *others])
+        left = [n for n in m.links() if n != number]
+        if left:
+            raise Failure(f"nix-env left the generations {left} in {m.profile}: the next switch would sign them again. Run this again.")
+        run(["sync", "-f", m.profile.parent])
+    tree = stage(m, link, m.other, also=m.keys)
+    names = [f.name for f in sorted((tree / "EFI/Linux").iterdir())]
+    write_esps(m, tree)
+    remove(tree)
+    # One step for the file system (renameat2, RENAME_EXCHANGE).
+    run(["mv", "--exchange", "--no-target-directory", m.other, m.keys])
+    run(["sync", "-f", m.pki])
+    print(f"\nOn the ESP now: {', '.join(names)}, signed with the new key and the old one.\nNext:\n{FIRMWARE_STEP}\n"
+          "     The start after it asks for the recovery passphrase.")
+
+
+def go_on(m):
+    """After the exchange: what the firmware holds decides."""
+    old, new = m.enrolled(m.other), m.enrolled(m.keys)
+    if old and new:
+        raise Failure(f"THE OLD KEYS ARE NOT GONE: the firmware holds them in {', '.join(old)}, beside the new ones in {', '.join(new)}. "
+                      "While db has the old key, every image signed with it still starts here. "
+                      f"Nothing was bound to the TPM, the old keys are kept. Next:\n{FIRMWARE_STEP}")
+    if not m.boolean("SecureBoot"):
+        if m.boolean("SetupMode"):
+            raise Failure("the firmware is in setup mode and has not taken the new keys. Its cause: journalctl -b -u secureboot-enroll. "
+                          "Then: systemctl restart secureboot-enroll, and reboot.")
+        if new == list(HIERARCHY):
+            raise Failure("the new keys are in the firmware, and this boot started before that. Reboot: that start asks for the recovery "
+                          "passphrase. Then run this again. If Secure Boot stays off, switch it on in the firmware setup.")
+        raise Failure("Secure Boot is off, and the firmware is not in setup mode, so the new keys cannot go in "
+                      f"(they are in {', '.join(new) or 'none of PK, KEK and db'}). Next:\n{FIRMWARE_STEP}")
+    if old:
+        raise Failure(f"the firmware still holds the old keys. The images are ready. Next:\n{FIRMWARE_STEP}\n"
+                      "     The start after it asks for the recovery passphrase. Or back to the old keys: phylactery-sb-rekey --undo")
+    if new != list(HIERARCHY):
+        raise Failure(f"the firmware holds the new keys in {', '.join(new) or 'none of PK, KEK and db'}, and they belong into all three. "
+                      f"Nothing was bound to the TPM, the old keys are kept. Next:\n{FIRMWARE_STEP}")
+    require_esps(m)
+    shut, why = m.slots()
+    if shut:
+        print(f"Binding to the TPM: {', '.join(shut)}{' (' + why + ')' if why else ''}", flush=True)
+        rc = subprocess.run(["tpm-enroll", "--force"]).returncode
+        if rc:
+            raise Failure(f"tpm-enroll --force: exit {rc}, its error is above. The recovery passphrase opens every volume; the old keys are "
+                          "kept. Run phylactery-sb-rekey again.")
+        shut, why = m.slots()
+        if shut:
+            raise Failure(f"after tpm-enroll the TPM still does not open {', '.join(shut)} at the next start{': ' + why if why else ''}. "
+                          "The old keys are kept. Run phylactery-sb-rekey again.")
+    forget(m)
+    print("""
+The firmware holds the new keys only, every volume is bound to the TPM under them, and the
+old private keys are deleted. Next:
+  systemctl reboot                          unattended; that boot checks the volumes
+  systemctl status tpm-unlock-status        after it
+  new LUKS header backups; destroy the old ones (docs/sb-rekey.md, "After it")""")
+
+
+def forget(m):
+    """The rename first: a rekey/ that lost some of its files would be read as a state."""
+    rename(m.rekey, m.pki / "rekey.done")
+    run(["sync", "-f", m.pki])
+    remove(m.pki / "rekey.done")
+    run(["sync", "-f", m.pki])
+
+
+def undo(m):
+    swapped = m.swapped()
+    if swapped is None:
+        raise Failure("no re-key is under way; nothing to undo.")
+    old = m.other if swapped else m.keys
+    if not m.boolean("SecureBoot") or "db" not in m.enrolled(old):
+        raise Failure("the firmware does not hold the old keys any more, so an image signed with them alone would not start. "
+                      "Go on instead: phylactery-sb-rekey says what is next. Nothing was changed.")
+    require_esps(m)
+    _, link, _ = current_generation(m)
+    if swapped:
+        run(["mv", "--exchange", "--no-target-directory", m.other, m.keys])
+        run(["sync", "-f", m.pki])
+    tree = stage(m, link, m.keys)
+    write_esps(m, tree)
+    forget(m)
+    print("Back to the old keys; the new ones are deleted. The images signed until now start here as before. "
+          "The generations that were deleted do not come back.")
+
+
+def check_switch(m, system, action):
+    """NixOS runs this before a switch signs or activates anything; exit 1 stops it."""
+    if action in ("switch", "boot") and m.swapped():
+        raise Failure(f"new Secure Boot keys are on their way into this machine ({m.rekey}). An image signed now would carry the new "
+                      "signature alone, and not start while the firmware holds the old keys. Nothing was signed or activated. "
+                      "Run phylactery-sb-rekey: it says what is left to do. Then switch again.")
+
+
+def lock(path, why):
+    """Held until the process ends."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise Failure(f"{why} ({path} is locked). Nothing was changed.") from None
+    return f
+
+
+def main(cfg, argv):
+    m = Machine(cfg)
+    if len(argv) == 3 and argv[0] == "--check-switch":
+        check_switch(m, argv[1], argv[2])
+        return 0
+    if argv not in ([], ["--undo"]):
+        print("usage: phylactery-sb-rekey [--undo]", file=sys.stderr)
+        return 2
+    if os.geteuid():
+        raise Failure("run this as root")
+    # The second is switch-to-configuration's: it signs with the same keys onto the same ESP.
+    held = [lock(m.run_dir / "lock/phylactery-sb-rekey.lock", "another phylactery-sb-rekey is at work"),
+            lock(m.run_dir / "nixos/switch-to-configuration.lock", "a switch of the system is at work")]
+    done = m.pki / "rekey.done"
+    if done.exists():
+        remove(done)
+    if argv:
+        undo(m)
+    elif m.swapped():
+        go_on(m)
+    else:
+        require_esps(m)
+        start(m)
+    del held
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2:]))
+    except (Failure, OSError, subprocess.TimeoutExpired) as e:
+        print(f"phylactery-sb-rekey: {e}", file=sys.stderr)
+        sys.exit(1)

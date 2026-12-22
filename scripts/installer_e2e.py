@@ -17,6 +17,8 @@ unattended lifecycle:
          recovery passphrase is on it) (#13)
       -> reboot
       -> steady profile unlocks via the TPM only (no key file, no prompt)
+      -> new Secure Boot keys, docs/sb-rekey.md from its start to `secured` (#17); then the
+         firmware is told to start the image saved before it, and has to refuse it
     -> power off; the stick boots again on the installed disks (status/, #11):
        its console shows the install locked, Unlock with the recovery passphrase
        opens everything read-only and shows the installed system's status, the
@@ -444,6 +446,90 @@ def reboot_and_expect_unattended(child: pexpect.spawn, phase: str) -> None:
         raise RuntimeError(f"{phase}: prompted for a passphrase -> unattended unlock failed")
     log(f"{phase}: reached login with no passphrase prompt")
     wait_installed_ssh()
+
+
+def ssh_checked(cmd: str, what: str, timeout: int = 120) -> str:
+    r = ssh_installed(cmd, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError(f"{what}: exit {r.returncode}:\n{r.stdout[-3000:]}\n{r.stderr[-1000:]}")
+    return r.stdout
+
+
+def reboot_and_type_passphrase(child: pexpect.spawn, phase: str, passphrase: str) -> None:
+    """The next boot has to ask for the recovery passphrase: for the first volume, and for each
+    later one that did not take it from there."""
+    log(f"{phase}: rebooting the installed system")
+    reboot_installed()
+    child.expect(r"BdsDxe:", timeout=180)
+    prompt = r"(?i)(?:enter passphrase|passphrase for)"
+    if child.expect([prompt, r"login:"], timeout=180) != 0:
+        raise RuntimeError(f"{phase}: reached login without asking for the recovery passphrase")
+    for _ in VOLUMES:
+        child.sendline(passphrase)
+        if child.expect([r"login:", prompt], timeout=180) == 0:
+            log(f"{phase}: asked for the recovery passphrase, then reached login")
+            wait_installed_ssh()
+            return
+    raise RuntimeError(f"{phase}: asks for more than the {len(VOLUMES)} volumes, or refuses the passphrase")
+
+
+def reboot_installed() -> None:
+    try:
+        ssh_installed("systemctl reboot", timeout=10)
+    except subprocess.TimeoutExpired:
+        pass    # the connection hangs when sshd is gone before it answers; the caller waits for the firmware
+
+
+# A boot entry for \EFI\saved\one.efi on the ESP, and BootNext on it (UEFI 2.10, 3.1.3 and 10.3.5).
+BOOT_THE_SAVED_IMAGE = r"""
+import os, subprocess, uuid
+from struct import pack
+out = lambda *a: subprocess.run(a, check=True, capture_output=True, text=True).stdout.strip()
+esp = os.path.realpath(out("findmnt", "-t", "vfat", "-no", "SOURCE", "/boot"))
+fact = lambda name: int(open(f"/sys/class/block/{os.path.basename(esp)}/{name}").read())
+disk = pack("<IQQ", fact("partition"), fact("start"), fact("size")) + uuid.UUID(out("lsblk", "-ndo", "PARTUUID", esp)).bytes_le + b"\2\2"
+file = "\\EFI\\saved\\one.efi\0".encode("utf-16-le")
+path = pack("<BBH", 4, 1, 4 + len(disk)) + disk + pack("<BBH", 4, 4, 4 + len(file)) + file + b"\x7f\xff\4\0"
+for name, value in (("Boot0099", pack("<IH", 1, len(path)) + "saved\0".encode("utf-16-le") + path), ("BootNext", pack("<H", 0x99))):
+    with open(f"/sys/firmware/efi/efivars/{name}-8be4df61-93ca-11d2-aa0d-00e098032b8c", "wb", buffering=0) as f:
+        f.write(pack("<I", 7) + value)
+"""
+
+
+def rekey_phase(child: pexpect.spawn, passphrase: str) -> None:
+    """docs/sb-rekey.md, with one step in another way: the owner deletes the platform key at the firmware
+    screen, here sbctl does it with the old private key, and KEK and db keep the old certificates.
+    Catches: the image saved before still starts; the box does not come back to `secured`."""
+    began = time.time()
+    ssh_checked(f"cp -r /boot/EFI /root/saved && printf %s {passphrase} > /run/recovery", "re-key: saving the images")
+    tool = "echo yes | RECOVERY_KEY_FILE=/run/recovery phylactery-sb-rekey 2>&1"
+    print(ssh_checked(tool, "re-key, first run", timeout=300))
+    ssh_checked("printf 'keydir: /var/lib/sbctl/rekey/keys\\nguid: /var/lib/sbctl/GUID\\n' > /run/sbctl.conf"
+                " && chattr -i /sys/firmware/efi/efivars/PK-* && sbctl --config /run/sbctl.conf reset", "re-key: deleting the platform key")
+    reboot_and_type_passphrase(child, "re-key, start in setup mode", passphrase)
+    ssh_checked("systemctl start secureboot-enroll", "re-key: secureboot-enroll")
+    reboot_and_type_passphrase(child, "re-key, first start with the new keys", passphrase)
+    print(ssh_checked(f"printf %s {passphrase} > /run/recovery; {tool}", "re-key, second run", timeout=300))
+    # Whoever kept an image puts it back and lets the firmware start it.
+    ssh_checked("set -e; mkdir /boot/EFI/saved; cp /root/saved/Linux/nixos-generation-1-[!s]*.efi /boot/EFI/saved/one.efi; "
+                "cp -n /root/saved/nixos/* /boot/EFI/nixos/; sync -f /boot; "
+                # The installed system has no efibootmgr and no python3 on its PATH; the tool brings one.
+                "py=$(grep -o '/nix/store/[^:\"]*-python3-3[^:\"]*/bin' \"$(command -v phylactery-sb-rekey)\" | head -n 1)\n"
+                f"\"$py/python3\" - <<'E'\n{BOOT_THE_SAVED_IMAGE}E", "re-key: putting the saved image back")
+    reboot_installed()
+    refused = r'failed to load Boot[0-9A-F]{4} "saved"[^\r\n]*(?:Access Denied|Security Violation)'
+    if child.expect([refused, r"(?i)passphrase for", r"login:"], timeout=240) != 0:
+        raise RuntimeError("re-key: the firmware did not refuse the image that was saved before")
+    log("re-key: " + child.after)
+    if child.expect([r"login:", r"(?i)passphrase for"], timeout=240) != 0:
+        raise RuntimeError("re-key: asks for the passphrase after the volumes were bound again")
+    wait_installed_ssh()
+    doc = capture_status("rekeyed")
+    ssh_checked("systemctl start tpm-unlock-status", "re-key: tpm-unlock-status")
+    if not doc or doc["unlock"].get("stage") != "secured":
+        raise RuntimeError(f"re-key: the status document says {doc and doc['unlock'].get('stage')!r}, expected 'secured'")
+    ssh_checked("rm -r /boot/EFI/saved /root/saved", "re-key: removing the saved image")
+    log(f"RE-KEY OK in {time.time() - began:.0f} s: the saved image is refused, the box is secured, unattended")
 
 
 # --------------------------------------------------------------------------- #
@@ -1250,6 +1336,9 @@ def main() -> int:
             "-> TPM bind + first-boot slot removed + key wipe -> TPM-only unlock")
         if STOP_AFTER == "lifecycle":
             return 0
+
+        # ---- New Secure Boot keys ---- #
+        rekey_phase(child, passphrase)
 
         # ---- Phase 5: the stick on the installed box ---- #
         child, qmp, tpm = stick_phase(child, qmp, tpm, iso, passphrase)

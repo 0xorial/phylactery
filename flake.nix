@@ -233,6 +233,16 @@
         touch $out
       '';
 
+      # phylactery-sb-rekey (#17): its order, cut at every step, with stubs around it.
+      sb-rekey = pkgs.runCommand "phylactery-sb-rekey-test" {
+        nativeBuildInputs = with pkgs; [ (python3.withPackages (p: [ p.pytest ])) openssl sbsigntool util-linux ];
+      } ''
+        export SB_REKEY=${./modules/sb-rekey.py} EFI_BINARY="$(echo ${pkgs.systemd}/lib/systemd/boot/efi/systemd-boot*.efi)"
+        cp ${./test/test_sb_rekey.py} test_sb_rekey.py
+        PYTHONDONTWRITEBYTECODE=1 pytest -q -p no:cacheprovider --durations=3 test_sb_rekey.py
+        touch $out
+      '';
+
       # What the installer does between disko and the reboot, with stubs.
       installer-functions = pkgs.runCommand "phylactery-installer-functions" {
         nativeBuildInputs = [ pkgs.util-linux pkgs.procps ];
@@ -396,7 +406,9 @@
     } // import ./test/secure-boot.nix { inherit pkgs lanzaboote; }
       # Volumes swapped on the disk of a signed system (#12), per disk layout.
       // lib.listToAttrs (map (layout: lib.nameValuePair "volume-swap-${layout}"
-        (import ./test/volume-swap.nix { inherit pkgs lanzaboote layout; })) [ "luna" "terra" "mirror" ]));
+        (import ./test/volume-swap.nix { inherit pkgs lanzaboote layout; })) [ "luna" "terra" "mirror" ])
+      # The Secure Boot keys replaced (#17).
+      // { secureboot-rekey = import ./test/secureboot-rekey.nix { inherit pkgs lanzaboote; }; });
 
   };
 }

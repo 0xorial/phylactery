@@ -69,7 +69,7 @@ machine then asks, and the passphrase goes to them. Type it when you know the ca
 | the disk with the ESP is dead (a root on two disks) | yes |
 | a new TPM or board | the TPM yes, a board no |
 | the TPM is switched off in the firmware setup | yes, a VM without one |
-| new Secure Boot keys: the first boot with them always asks; run `tpm-enroll` in that boot | no |
+| new Secure Boot keys ([sb-rekey.md](sb-rekey.md)): the start in setup mode and the first one with them ask; run `phylactery-sb-rekey` in the second | yes |
 | `tpm-unlock.order` or the set of volumes changed, and `tpm-enroll` did not run before the reboot | no |
 | the `-firstboot` entry was chosen | yes |
 | a generation whose volumes are not those of the list | no |
@@ -269,7 +269,8 @@ still has the slot under PCR 7 alone.
 
 The generations signed before the update ask for the passphrase at the second volume from
 then on. They do not check the volumes: somebody who starts one of them with a root of
-their own still gets the key of the real root volume from the TPM (#17).
+their own still gets the key of the real root volume from the TPM. New Secure Boot keys end
+that: `phylactery-sb-rekey` ([sb-rekey.md](sb-rekey.md)), once on every such install.
 
 ## An install made before the two keys were separated
 
