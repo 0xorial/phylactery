@@ -22,7 +22,7 @@ First time? Run through the install in a VM before touching real hardware ([Test
 | ---- | ------------ |
 | 0 | Installer partitions, installs, reboots |
 | 1 | SB keys enrolled (`systemctl status tpm-unlock-status` FAILED is normal) → reboot |
-| 2 | TPM bound, ESP key wiped → reboot |
+| 2 | TPM bound, ESP key removed from every volume and wiped → reboot |
 | 3+ | TPM-only unlock |
 
 3. **Install luna** after terra is up: repeat with a 1-disk machine, then wire replication ([post-install](#post-install)).
@@ -57,7 +57,7 @@ Self-hosting has a gap between resilience and security that commercial platforms
 ## Features
 
 - **Secure Boot**: Auto-generated keys, signed boot via lanzaboote
-- **TPM Unlock**: Unattended boot — a `firstboot` profile unlocks via an ESP key file until the TPM is bound (PCR7), then the cleartext key is wiped and boot switches to a clean TPM-only profile; recovery passphrase as fallback
+- **TPM Unlock**: Unattended boot — a `firstboot` profile unlocks via an ESP key file until the TPM is bound (PCR7), then that key's slot is removed from every volume, the file is wiped and boot switches to a clean TPM-only profile; recovery passphrase, never written to a disk, as fallback ([key slots](docs/key-slots.md))
 - **ZFS**: Live snapshotting (point-in-time copies while the pool stays online), compression, sanoid schedules, checksummed replication (syncoid), auto-scrub
 
 ## Operator console and status page
@@ -170,7 +170,7 @@ refuses to evaluate: console login is disabled on these hosts.
 
 ## Post-install
 
-1. **Save the recovery passphrase** printed once at install time
+1. **Save the recovery passphrase** printed once at install time. An install made before December 2026: replace it ([why and how](docs/key-slots.md#an-install-made-before-the-two-keys-were-separated))
 2. Replace placeholder `hosts/*/hardware-configuration.nix` via `nixos-generate-config`
 3. Do **not** change `networking.hostId` after install - the ZFS pool is bound to it and a change makes the next boot refuse the import. Pick it before installing if you care
 4. Wire up replication: terra prints a syncoid pubkey on first boot (`journalctl -u syncoid-keygen`) → add to `keys/syncoid.pub` → rebuild luna

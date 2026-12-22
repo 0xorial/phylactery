@@ -26,11 +26,13 @@
       "luna": { "glyph": null, "text": "luna (backup)", "next": null }
     },
     "stage": {
-      "secured": { "glyph": "ok", "text": "Secure Boot enforcing, every volume TPM-bound, no key on the ESP.", "next": null },
+      "secured": { "glyph": "ok", "text": "Secure Boot enforcing, every volume opens with the TPM or the recovery passphrase and no other key, no key on the ESP.", "next": null },
       "boot1_keys_enrolled": { "glyph": "warn", "text": "Boot 1 done: Secure Boot keys written to firmware, not enforcing yet.", "next": "Reboot once. If this line comes back after the reboot, enable Secure Boot in the firmware." },
       "boot1_enroll_failed": { "glyph": "bad", "text": "Boot 1: Secure Boot keys did not enroll; the firmware is still in setup mode.", "next": null },
-      "boot2_bind_incomplete": { "glyph": "bad", "text": "Boot 2: Secure Boot enforcing, TPM binding did not finish.", "next": null },
-      "boot2_bound_reboot_pending": { "glyph": "warn", "text": "Boot 2 done: TPM bound, first-boot key wiped, still on the first-boot profile.", "next": "Reboot once more. The clean TPM-only profile boots." },
+      "boot2_bind_incomplete": { "glyph": "bad", "text": "Boot 2: Secure Boot enforcing, enrollment did not finish.", "next": null },
+      "boot2_bound_reboot_pending": { "glyph": "warn", "text": "Boot 2 done: TPM bound, first-boot key removed, still on the first-boot profile.", "next": "Reboot once more. The clean TPM-only profile boots." },
+      "extra_key_slot": { "glyph": "bad", "text": "A volume has a key slot besides recovery and TPM: another key may open it.", "next": "cryptsetup open --test-passphrase -v <device> with the recovery passphrase names the recovery slot; cryptsetup luksKillSlot <device> <slot> removes another one. More than one TPM slot: tpm-enroll --force. Details: docs/key-slots.md." },
+      "no_recovery_slot": { "glyph": "bad", "text": "A volume has no recovery slot: only the TPM opens it, a TPM or board failure loses its data.", "next": "systemd-cryptenroll --unlock-tpm2-device=auto --password <device> adds one. Details: docs/key-slots.md." },
       "not_read": { "glyph": "none", "text": "Unlock state not read.", "next": "See the probe errors at the top." }
     },
     "enroll_failure": {
@@ -51,7 +53,7 @@
     },
     "esp_key": {
       "present": { "glyph": null, "text": "present on the ESP", "next": null },
-      "absent": { "glyph": null, "text": "wiped", "next": null },
+      "absent": { "glyph": null, "text": "not on the ESP", "next": null },
       "not_read": { "glyph": null, "text": "not read", "next": null }
     },
     "profile": {
@@ -61,6 +63,13 @@
     "tpm_bound": {
       "bound": { "glyph": "ok", "text": "bound", "next": null },
       "unbound": { "glyph": "bad", "text": "not bound", "next": null },
+      "not_read": { "glyph": "none", "text": "not read", "next": null }
+    },
+    "key_slots": {
+      "recovery_and_tpm": { "glyph": "ok", "text": "recovery and TPM", "next": null },
+      "extra_slot": { "glyph": "bad", "text": "a slot besides recovery and TPM", "next": null },
+      "no_recovery": { "glyph": "bad", "text": "no recovery slot", "next": null },
+      "no_tpm": { "glyph": "bad", "text": "no TPM slot", "next": null },
       "not_read": { "glyph": "none", "text": "not read", "next": null }
     },
     "unit_result": {

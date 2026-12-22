@@ -54,9 +54,9 @@ mapper, not the raw partition.
 ## 5. Enroll the TPM, before rebooting
 
 `tpm-auto-enroll` cannot do this for you. It enrolls using the first-boot key
-staged on the ESP, and that file was deleted once the original volumes were
-bound ([tpm-unlock.nix](../modules/tpm-unlock.nix)). So enroll by hand; it will
-prompt for the recovery passphrase:
+staged on the ESP, and that key was removed once the original volumes were
+bound ([key-slots.md](key-slots.md)). So enroll by hand; it will prompt for the
+recovery passphrase:
 
 ```bash
 systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7 \
@@ -68,10 +68,10 @@ systemd-cryptenroll --tpm2-device=auto --tpm2-pcrlock= --tpm2-pcrs=7 \
 in the initrd, and the volume then fails to unseal at boot with `Invalid
 argument` even though PCR7 matches.
 
-Verify a token exists before going further:
+Verify that it holds the recovery slot and the TPM slot before going further:
 
 ```bash
-cryptsetup luksDump /dev/disk/by-partlabel/data2 | grep -i tpm2
+phylactery-luks-slots /dev/disk/by-partlabel/data2    # recovery_and_tpm 1 0
 ```
 
 ## 6. Declare it, then rebuild

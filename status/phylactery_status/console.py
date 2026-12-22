@@ -52,6 +52,13 @@ def _dur(s: int | None) -> str:
     return f"{round(s / 60)} min" if s < 3600 else f"{s / 3600:.1f} h" if s < 86400 else f"{s / 86400:.1f} d"
 
 
+def slot_numbers(slots: dict | None) -> str:
+    """The numbers behind the key_slots text; "" when they were not read."""
+    if slots is None:
+        return ""
+    return " (" + "; ".join(f"{label} {', '.join(map(str, slots[key])) or 'none'}" for key, label in (("tpm", "TPM"), ("other", "other"))) + ")"
+
+
 def _pad(s, n: int) -> str:
     return str(s).ljust(n)
 
@@ -94,7 +101,8 @@ def render_sections(doc: dict, texts: dict, now: datetime) -> list[str]:
         L.append(f"  Secure Boot {e['secure_boot'][u['secure_boot']]['text']}; first-boot key {e['esp_key'][u['esp_key']]['text']}")
         for d in u["devices"]:
             bt = _t(texts, "tpm_bound", d["tpm_bound"])
-            L.append(f"  {_pad(d['name'], 12)} TPM {_g(texts, bt['glyph'])} {bt['text']}")
+            kt = _t(texts, "key_slots", d["key_slots"])
+            L.append(f"  {_pad(d['name'], 12)} TPM {_g(texts, bt['glyph'])} {_pad(bt['text'], 9)} key slots {_g(texts, kt['glyph'])} {kt['text']}{slot_numbers(d['slots'])}")
         for name, r in u["units"].items():
             L.append(f"  {_pad(name, 18)} {_pad(e['unit_result'][r['result']]['text'], 12)} {r['last_line'] or ''}".rstrip())
     else:

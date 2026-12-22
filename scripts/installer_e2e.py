@@ -10,8 +10,11 @@ unattended lifecycle:
       -> firstboot profile unlocks via the ESP key (SB still in setup mode)
          + activation creates SB keys, secureboot-enroll enrolls them
       -> reboot (SB now enforcing)
-      -> firstboot unlocks via the key; tpm-auto-enroll binds PCR7, wipes the
-         key, clears the firstboot boot-entry override
+      -> firstboot unlocks via the key; tpm-auto-enroll binds PCR7, clears the
+         firstboot boot-entry override, removes the key's slot from every volume
+         and wipes the file. Checked with a copy of LUKSKEY.BIN saved on boot 1
+         (it opens nothing any more) and on the raw ESP (neither the key nor the
+         recovery passphrase is on it) (#13)
       -> reboot
       -> steady profile unlocks via the TPM only (no key file, no prompt)
     -> power off; the stick boots again on the installed disks (status/, #11):
@@ -55,6 +58,7 @@ dev VM); the ISO and firmware are copied into it. scripts/vmhost-e2e.sh is the w
 """
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import re
@@ -363,6 +367,59 @@ def wait_installed_ssh(timeout: int = 360) -> None:
     raise TimeoutError(f"installed system SSH never came up; last: {last}")
 
 
+# The LUKS volumes of each layout by partition label (hosts/<host>/disko.nix).
+VOLUMES = {"luna": ["sys", "store"], "terra": ["sys", "data1", "data2"]}[HOST]
+
+
+def opens_volumes(secret: bytes, what: str) -> dict[str, bool]:
+    """Which volumes of the installed box `secret` opens. It goes over stdin, never
+    into an argument list, a file on the box or the log. cryptsetup's exit 2 is "no key
+    available with this passphrase"; any other failure is an error, not a "no"."""
+    result = {}
+    for label in VOLUMES:
+        r = subprocess.run(
+            ["ssh", "-i", str(SSH_KEY), *SSH_BASE,
+             f"cryptsetup open --test-passphrase --key-file - /dev/disk/by-partlabel/{label}"],
+            input=secret, capture_output=True, timeout=180)
+        if r.returncode not in (0, 2):
+            raise RuntimeError(f"{what} on {label}: cryptsetup exited {r.returncode}: {r.stderr.decode(errors='replace')[-300:]}")
+        result[label] = r.returncode == 0
+    log(f"{what} opens: " + ", ".join(f"{k} {'yes' if v else 'no'}" for k, v in result.items()))
+    return result
+
+
+def on_raw_esp(needles: dict[str, bytes]) -> dict[str, bool]:
+    """Which of `needles` the ESP partition holds anywhere, as it is on the disk: written
+    back first, read past the page cache. 512 MiB, mostly zeros, so compressed on the
+    way, and searched in pieces: whole, it does not fit next to the VM in terra's
+    compartment (8 GiB)."""
+    size, step, keep = 0, 8 * 1024 * 1024, max(len(n) for n in needles.values()) - 1
+    found = {name: False for name in needles}
+    with open(STATE / "raw-esp.stderr", "w+") as err:
+        p = subprocess.Popen(
+            ["ssh", "-i", str(SSH_KEY), *SSH_BASE,
+             "set -o pipefail; dev=$(findmnt -no SOURCE /boot) && sync && "
+             "timeout 240 dd if=$dev bs=4M iflag=direct status=none | gzip -1"],
+            stdout=subprocess.PIPE, stderr=err)
+        try:
+            tail = b""
+            with gzip.GzipFile(fileobj=p.stdout) as z:
+                while piece := z.read(step):
+                    size += len(piece)
+                    piece = tail + piece      # a needle across two pieces
+                    for name, needle in needles.items():
+                        found[name] = found[name] or needle in piece
+                    tail = piece[-keep:]
+        finally:
+            p.stdout.close()
+            rc = p.wait(timeout=30)
+        err.seek(0)
+        if rc != 0 or size != 512 * 1024 * 1024:
+            raise RuntimeError(f"reading the raw ESP: exit {rc}, {size} bytes of 512 MiB: {err.read()[-300:]}")
+    log("raw ESP: " + ", ".join(f"{name} {'FOUND' if f else 'not found'}" for name, f in found.items()))
+    return found
+
+
 def reboot_and_expect_unattended(child: pexpect.spawn, phase: str) -> None:
     """Cleanly reboot the installed system and assert the next boot unlocks the
     encrypted root WITHOUT a passphrase prompt.
@@ -623,7 +680,8 @@ def disko_cryptsetup_path() -> str | None:
 
 
 def inject_fast_kdf(cs_bin: str) -> None:
-    """Test-only: shim disko's cryptsetup so luksFormat uses a cheap, FIXED KDF.
+    """Test-only: shim disko's cryptsetup so luksFormat uses a cheap, FIXED KDF, and
+    luksAddKey (the installer's recovery slot; the ISO's cryptsetup is the same store path).
 
     argon2id mis-benchmarks and thrashes under nested KVM (the vCPU gets
     descheduled mid-measurement), hanging luksFormat for many minutes; on real
@@ -640,7 +698,7 @@ cp {real} /tmp/cryptsetup.real
 cat > /tmp/cs-wrap <<'EOF'
 #!/bin/sh
 for a in "$@"; do
-  if [ "$a" = luksFormat ]; then
+  if [ "$a" = luksFormat ] || [ "$a" = luksAddKey ]; then
     exec /tmp/cryptsetup.real --pbkdf argon2id --pbkdf-memory 131072 \
       --pbkdf-force-iterations 4 "$@"
   fi
@@ -736,23 +794,26 @@ def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
     return passphrase
 
 
-def capture_status(phase: str) -> None:
+def capture_status(phase: str) -> dict | None:
     """Save the installed system's status document (status/, #11) for this boot
     phase under STATE as status-<phase>.json: the captured fixtures of the state
     gallery (copy into test/fixtures/status/ with a `fixture` header). Runs the
-    probe first so the document is of this moment, not the timer's last one."""
+    probe first so the document is of this moment, not the timer's last one.
+    Returns the document, None when there is none to understand (logged)."""
     r = ssh_installed("systemctl start phylactery-status.service; cat /run/phylactery/status.json", timeout=120)
     if r.returncode != 0 or not r.stdout.strip():
         log(f"{phase}: status document NOT captured (exit {r.returncode}): {r.stderr.strip()[-300:]}")
-        return
+        return None
     out = STATE / f"status-{phase}.json"
     out.write_text(r.stdout)
     try:
         doc = json.loads(r.stdout)
         log(f"{phase}: status document saved to {out}: probe {doc['probe']['state']}, "
             f"stage {doc['unlock'].get('stage')}, {len(doc['probe']['errors'])} probe error(s)")
+        return doc
     except (json.JSONDecodeError, KeyError) as e:
         log(f"{phase}: status document saved to {out} but not understood: {e}")
+        return None
 
 
 def spawn_vm(iso: Path, with_cd: bool, cd_first: bool = False, append_log: bool = False) -> tuple[pexpect.spawn, Qmp]:
@@ -1041,6 +1102,23 @@ def main() -> int:
             raise RuntimeError("phase2: a ZFS dataset imported but did not MOUNT "
                                "-> disko/zfs-mount vs systemd .mount race (use "
                                "mountpoint=legacy)")
+        # #13: the key on the ESP is a real first-boot key now (it opens every volume, and
+        # the raw read below finds it), and the recovery passphrase is not on the ESP.
+        k = subprocess.run(["ssh", "-i", str(SSH_KEY), *SSH_BASE, "cat /boot/LUKSKEY.BIN"],
+                           capture_output=True, timeout=30)
+        saved_key = k.stdout
+        if k.returncode != 0 or len(saved_key) != 32:
+            raise RuntimeError(f"phase2: LUKSKEY.BIN not read as 32 bytes: exit {k.returncode}, {len(saved_key)} bytes")
+        if not all(opens_volumes(saved_key, "phase2: LUKSKEY.BIN").values()):
+            raise RuntimeError("phase2: the first-boot key does not open every volume")
+        if not all(opens_volumes(passphrase.encode(), "phase2: the recovery passphrase").values()):
+            raise RuntimeError("phase2: the recovery passphrase does not open every volume")
+        esp = on_raw_esp({"first-boot key": saved_key, "recovery passphrase": passphrase.encode()})
+        if not esp["first-boot key"]:
+            raise RuntimeError("phase2: LUKSKEY.BIN was not found on the raw ESP, so the search proves nothing")
+        if esp["recovery passphrase"]:
+            raise RuntimeError("phase2: the recovery passphrase is on the raw ESP")
+
         record_pcr7("phase2")  # SB still in setup mode; unlock is via the key file
         capture_status("phase2")
 
@@ -1059,9 +1137,9 @@ def main() -> int:
         # sys does get bound, just after the premature check.
         log("waiting for tpm-auto-enroll to finish (avoids racing the bind)")
         ssh_installed(
-            "for i in $(seq 1 120); do "
+            "for i in $(seq 1 300); do "
             "  [ \"$(systemctl show -p SubState --value tpm-auto-enroll 2>/dev/null)\" = exited ] "
-            "  && break; sleep 1; done", timeout=140)
+            "  && break; sleep 1; done", timeout=320)
         capture_diag("phase3")  # full logs BEFORE any assertion can abort the run
         r = ssh_installed(
             "sb=$(od -An -tu1 -j4 "
@@ -1079,6 +1157,25 @@ def main() -> int:
             raise RuntimeError("phase3: LUKS device was not bound to the TPM")
         if "KEY_WIPED" not in r:
             raise RuntimeError("phase3: first-boot key was not wiped after TPM bind")
+        # #13, item 5: what was on the ESP opens nothing, and the passphrase never was there.
+        # Catches: one secret for both again, or the slot removal dropped.
+        if any(opens_volumes(saved_key, "phase3: the saved copy of LUKSKEY.BIN").values()):
+            raise RuntimeError("phase3: the saved copy of LUKSKEY.BIN still opens a volume")
+        if not all(opens_volumes(passphrase.encode(), "phase3: the recovery passphrase").values()):
+            raise RuntimeError("phase3: the recovery passphrase no longer opens every volume")
+        esp = on_raw_esp({"first-boot key": saved_key, "recovery passphrase": passphrase.encode()})
+        if esp["recovery passphrase"]:
+            raise RuntimeError("phase3: the recovery passphrase is on the raw ESP")
+        if esp["first-boot key"]:
+            raise RuntimeError("phase3: the deleted LUKSKEY.BIN can be read back from the raw ESP")
+        r = ssh_installed("; ".join(f"echo {v}: $(phylactery-luks-slots /dev/disk/by-partlabel/{v})" for v in VOLUMES)
+                          # start waits for the unit's own run and tells how it ended
+                          + "; systemctl start tpm-unlock-status && echo STATUS_SECURED || echo STATUS_FAILED",
+                          timeout=120).stdout
+        print(r)
+        if r.count("recovery_and_tpm") != len(VOLUMES) or "STATUS_SECURED" not in r:
+            raise RuntimeError(f"phase3: not every volume holds exactly recovery + TPM, or tpm-unlock-status failed:\n{r}")
+
         record_pcr7("phase3")  # SB enforcing, TPM just bound to THIS PCR7
         capture_status("phase3")
 
@@ -1103,7 +1200,9 @@ def main() -> int:
         if "KEY_WIPED" not in r or "TPM2_BOUND" not in r:
             raise RuntimeError("phase4: unexpected state (key present or TPM token missing)")
         record_pcr7("phase4")  # SB enforcing, unsealed via the TPM only
-        capture_status("phase4")
+        doc = capture_status("phase4")
+        if not doc or doc["unlock"].get("stage") != "secured":
+            raise RuntimeError(f"phase4: the status document says {doc and doc['unlock'].get('stage')!r}, expected 'secured'")
 
         # Hard evidence: did PCR7 actually move? The bind boot (phase3) and the
         # TPM-unlock boot (phase4) must report the SAME PCR7 or the unseal in
@@ -1118,7 +1217,7 @@ def main() -> int:
                   f"{'YES - PCR7 stable across boots' if bind == unlock else 'NO - PCR7 CHURNED (firmware)'}")
 
         log("FULL LIFECYCLE OK: install -> unattended key unlock -> SB enroll "
-            "-> TPM bind + key wipe -> TPM-only unlock")
+            "-> TPM bind + first-boot slot removed + key wipe -> TPM-only unlock")
         if STOP_AFTER == "lifecycle":
             return 0
 

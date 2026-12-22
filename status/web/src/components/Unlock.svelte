@@ -14,6 +14,7 @@
     : null,
   );
   const failedUnit = $derived(unlock.enroll_failure ? 'secureboot-enroll' : unlock.bind_failure ? 'tpm-auto-enroll' : null);
+  const list = (n: number[]) => (n.length ? n.join(', ') : 'none');
   const unbound = $derived((unlock.devices ?? []).filter((d) => d.tpm_bound !== 'bound').map((d) => d.name).join(', '));
 </script>
 
@@ -25,7 +26,7 @@
     <StateLine glyph={stage.glyph ?? 'none'} text={stage.text} />
     {#if failure}
       <Next text={failure.text} commands={failure.next}
-        note={`Last journal line of ${failedUnit}: ${unlock.units[failedUnit === 'secureboot-enroll' ? 'secureboot-enroll' : 'tpm-auto-enroll'].last_line ?? '(none)'}${unbound ? `. Not bound: ${unbound}` : ''}${unlock.esp_key === 'present' ? '. The box still boots through the key on the ESP until this is fixed.' : ''}`} />
+        note={`Last journal line of ${failedUnit}: ${unlock.units[failedUnit === 'secureboot-enroll' ? 'secureboot-enroll' : 'tpm-auto-enroll'].last_line ?? '(none)'}${unbound ? `. Not bound: ${unbound}` : ''}${unlock.esp_key !== 'present' ? '' : unbound ? '. The box still boots through the key on the ESP until this is fixed.' : '. Every volume is bound; the first-boot key is still on the ESP.'}`} />
     {:else if stage.next}
       <Next text={stage.next} />
     {/if}
@@ -38,12 +39,14 @@
       </tr></tbody>
     </table>
     <table>
-      <thead><tr><th>Volume</th><th>Device</th><th>TPM</th></tr></thead>
+      <thead><tr><th>Volume</th><th>Device</th><th>TPM</th><th>Key slots</th></tr></thead>
       <tbody>
         {#each unlock.devices as d (d.name)}
           {@const t = text('tpm_bound', d.tpm_bound)}
+          {@const k = text('key_slots', d.key_slots)}
           <tr><td><code>{d.name}</code></td><td class="sub"><code>{d.device}</code></td>
-            <td><StateLine glyph={t.glyph ?? 'none'} word={t.text} text="" /></td></tr>
+            <td><StateLine glyph={t.glyph ?? 'none'} word={t.text} text="" /></td>
+            <td><StateLine glyph={k.glyph ?? 'none'} word={k.text} text={d.slots ? `TPM ${list(d.slots.tpm)}; other ${list(d.slots.other)}` : ''} /></td></tr>
         {/each}
       </tbody>
     </table>

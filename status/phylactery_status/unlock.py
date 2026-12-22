@@ -1,12 +1,14 @@
 """The `unlock` section: where the box is in the install-enrollment lifecycle.
 
 Same facts the console banner in modules/tpm-unlock.nix reads (Secure Boot and
-setup-mode efivars, TPM tokens on each LUKS volume, the first-boot key on the
+setup-mode efivars, the key slots of each LUKS volume, the first-boot key on the
 ESP, the booted profile) plus the two enrollment units' results, classified
-into one `stage` so every surface says the same thing.
+into one `stage` so every surface says the same thing. `secured` needs exactly
+the recovery slot and one TPM slot on every volume (docs/key-slots.md).
 """
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
@@ -43,12 +45,40 @@ def secure_boot_state(efivars: Path = EFIVARS) -> str:
     return "off_setup_mode" if setup == 1 else "off_user_mode"
 
 
-def tpm_bound(device: str, runner: Runner) -> str:
-    c = runner(["cryptsetup", "luksDump", device], timeout=60)
-    if not c.ok:
-        log.warning("TPM token of %s not read: %s", device, c.describe())
-        return "not_read"
-    return "bound" if "systemd-tpm2" in c.stdout else "unbound"
+def classify_slots(metadata: dict) -> tuple[str, dict]:
+    """(key_slots enum value, {"tpm": [...], "other": [...]}) from the LUKS2 header's
+    JSON metadata. The header does not say what a slot's key is: a TPM slot is one a
+    systemd-tpm2 token points to, the recovery slot is the one that is left. A token
+    whose slot was killed keeps an empty or stale list; only existing slots count.
+    modules/luks-slots.nix classifies the same way for the units and the banner."""
+    existing = {int(n) for n in metadata["keyslots"]}
+    tokens = (metadata.get("tokens") or {}).values()
+    tpm = {int(n) for t in tokens if t["type"] == "systemd-tpm2" for n in t["keyslots"]} & existing
+    other = existing - tpm
+    if not tpm:
+        state = "no_tpm"
+    elif not other:
+        state = "no_recovery"
+    elif len(tpm) == 1 and len(other) == 1:
+        state = "recovery_and_tpm"
+    else:
+        state = "extra_slot"
+    return state, {"tpm": sorted(tpm), "other": sorted(other)}
+
+
+def read_device(name: str, device: str, runner: Runner) -> tuple[dict, str | None]:
+    """One volume's row of the section, and why it was not read (or None)."""
+    c = runner(["cryptsetup", "luksDump", "--dump-json-metadata", device], timeout=60)
+    why = None if c.ok else c.describe()
+    if c.ok:
+        try:
+            state, slots = classify_slots(json.loads(c.stdout))
+            bound = "unbound" if state == "no_tpm" else "bound"
+            return {"name": name, "device": device, "tpm_bound": bound, "key_slots": state, "slots": slots}, None
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            why = f"LUKS2 metadata not understood: {e!r}"
+    log.warning("key slots of %s (%s) not read: %s", name, device, why)
+    return {"name": name, "device": device, "tpm_bound": "not_read", "key_slots": "not_read", "slots": None}, why
 
 
 def booted_profile(root: Path = Path("/")) -> str | None:
@@ -74,12 +104,24 @@ def classify_enroll_failure(last_line: str | None) -> str:
     return "unknown"
 
 
+def slots_stage(devices: list[dict]) -> str:
+    """The stage of a box whose volumes are all bound and whose ESP key is gone: only
+    recovery + TPM on every volume is `secured`. No recovery slot comes first: it can
+    lose the data, an extra slot can only open it."""
+    states = {d["key_slots"] for d in devices}
+    if "no_recovery" in states:
+        return "no_recovery_slot"
+    if "extra_slot" in states:
+        return "extra_key_slot"
+    return "secured"
+
+
 def stage_of(secure_boot: str, esp_key: str, devices: list[dict], profile: str | None, units: dict,
              on_stick: bool = False) -> tuple[str, str | None, str | None]:
     """Returns (stage, enroll_failure, bind_failure). `on_stick`: the firmware
     state was skipped on purpose (the stick's own boot is not the installed
     system's), so the stage is judged by tokens, key and the installed units."""
-    if esp_key == "not_read" or any(d["tpm_bound"] == "not_read" for d in devices):
+    if esp_key == "not_read" or any(d["key_slots"] == "not_read" for d in devices):
         # A fact the stage rests on was not read: say so, never conclude from a gap.
         return "not_read", None, None
     if secure_boot == "not_read" and not on_stick:
@@ -88,7 +130,7 @@ def stage_of(secure_boot: str, esp_key: str, devices: list[dict], profile: str |
     enroll, bind = units["secureboot-enroll"], units["tpm-auto-enroll"]
     if secure_boot == "not_read":
         if not unbound and esp_key == "absent":
-            return "secured", None, None
+            return slots_stage(devices), None, None
         if enroll["result"] == "failed":
             return "boot1_enroll_failed", classify_enroll_failure(enroll["last_line"]), None
         if bind["result"] == "failed":
@@ -104,9 +146,10 @@ def stage_of(secure_boot: str, esp_key: str, devices: list[dict], profile: str |
         if bind["result"] == "not_run":
             return "boot2_bind_incomplete", None, "unit_not_run"
         return "boot2_bind_incomplete", None, "unknown"
-    if profile == "firstboot":
+    stage = slots_stage(devices)
+    if stage == "secured" and profile == "firstboot":
         return "boot2_bound_reboot_pending", None, None
-    return "secured", None, None
+    return stage, None, None
 
 
 def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | OfflineJournal, *,
@@ -129,10 +172,13 @@ def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | Offline
         except OSError as e:
             esp_key = "not_read"
             errors.append({"section": "unlock", "operation": f"stat {key_file}", "message": str(e)})
-    devices = [{"name": name, "device": dev, "tpm_bound": tpm_bound(dev, runner)} for name, dev in cfg.devices.items()]
-    for d in devices:
-        if d["tpm_bound"] == "not_read":
-            errors.append({"section": "unlock", "operation": f"cryptsetup luksDump {d['device']}", "message": "token not read"})
+    devices = []
+    for name, dev in cfg.devices.items():
+        d, why = read_device(name, dev, runner)
+        devices.append(d)
+        if why:
+            errors.append({"section": "unlock", "operation": f"cryptsetup luksDump --dump-json-metadata {dev}",
+                           "message": f"key slots not read: {why}"})
     units = {}
     for u in UNITS:
         r = journal.unit(f"{u}.service")

@@ -31,13 +31,18 @@
     "enum_env_kind": { "enum": ["installed", "stick"] },
     "enum_volumes": { "enum": ["none_found", "locked", "passphrase_refused", "opened_readonly", "open_failed"] },
     "enum_role": { "enum": ["terra", "luna"] },
-    "enum_stage": { "enum": ["secured", "boot1_keys_enrolled", "boot1_enroll_failed", "boot2_bind_incomplete", "boot2_bound_reboot_pending", "not_read"] },
+    "enum_stage": { "enum": ["secured", "boot1_keys_enrolled", "boot1_enroll_failed", "boot2_bind_incomplete", "boot2_bound_reboot_pending", "extra_key_slot", "no_recovery_slot", "not_read"] },
     "enum_enroll_failure": { "enum": ["efivars_immutable", "not_setup_mode", "unknown"] },
     "enum_bind_failure": { "enum": ["unit_failed", "unit_not_run", "unknown"] },
     "enum_secure_boot": { "enum": ["enforcing", "off_setup_mode", "off_user_mode", "not_read"] },
     "enum_esp_key": { "enum": ["present", "absent", "not_read"] },
     "enum_profile": { "enum": ["default", "firstboot"] },
     "enum_tpm_bound": { "enum": ["bound", "unbound", "not_read"] },
+    "enum_key_slots": {
+      "description": "What the LUKS header of a volume holds. recovery_and_tpm: one TPM slot and one other, the finished state. extra_slot: more. no_recovery: TPM slots only. no_tpm: none the TPM opens.",
+      "enum": ["recovery_and_tpm", "extra_slot", "no_recovery", "no_tpm", "not_read"]
+    },
+    "slot_numbers": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 31 } },
     "enum_unit_result": { "enum": ["success", "failed", "skipped", "not_run"] },
     "enum_pool_state": { "enum": ["ONLINE", "DEGRADED", "FAULTED", "SUSPENDED", "UNAVAIL", "not_imported"] },
     "enum_vdev_kind": { "enum": ["disk", "mirror", "raidz", "other"] },
@@ -126,8 +131,13 @@
         "secure_boot": { "$ref": "#/$defs/enum_secure_boot" },
         "esp_key": { "$ref": "#/$defs/enum_esp_key" },
         "devices": { "type": "array", "items": {
-          "type": "object", "additionalProperties": false, "required": ["name", "device", "tpm_bound"],
-          "properties": { "name": { "type": "string" }, "device": { "type": "string" }, "tpm_bound": { "$ref": "#/$defs/enum_tpm_bound" } } } },
+          "type": "object", "additionalProperties": false, "required": ["name", "device", "tpm_bound", "key_slots", "slots"],
+          "properties": { "name": { "type": "string" }, "device": { "type": "string" }, "tpm_bound": { "$ref": "#/$defs/enum_tpm_bound" },
+            "key_slots": { "$ref": "#/$defs/enum_key_slots" },
+            "slots": {
+              "description": "The slot numbers behind key_slots: those a systemd-tpm2 token points to, and the others. null: not read.",
+              "type": ["object", "null"], "additionalProperties": false, "required": ["tpm", "other"],
+              "properties": { "tpm": { "$ref": "#/$defs/slot_numbers" }, "other": { "$ref": "#/$defs/slot_numbers" } } } } } },
         "units": { "type": "object", "additionalProperties": false, "required": ["secureboot-enroll", "tpm-auto-enroll"],
           "properties": { "secureboot-enroll": { "$ref": "#/$defs/unit" }, "tpm-auto-enroll": { "$ref": "#/$defs/unit" } } }
       },

@@ -14,8 +14,12 @@ what each "profile" means.
 ### `keyFile=` and `tpm2-device=auto` are mutually exclusive
 - **Symptom:** TPM unseal fails with `Invalid argument` at boot — even after the key
   file was deleted.
-- **Cause:** systemd-cryptsetup rejects a crypttab line that has both a key file and
-  `tpm2-device=auto`. The presence of the option, not the file, is what breaks it.
+- **Cause:** with both configured, systemd-cryptsetup takes the key file for a
+  TPM-sealed blob and never looks at the TPM slots in the header (read in 258.3,
+  `attach_luks_or_plain_or_bitlk_by_tpm2`). That attempt fails with `Invalid
+  argument`; it then uses the file as a plain key, and without a file asks for the
+  passphrase. So this profile opens a volume through the file, bound or not, and
+  never through the TPM (`disk-encryption-lifecycle` boots it on a bound volume).
 - **Fix:** two boot profiles (`modules/tpm-unlock.nix`). The steady-state default is a
   *clean* crypttab (TPM only); a `firstboot` specialisation adds the key file and is
   used only until the TPM is bound, then abandoned.
@@ -28,7 +32,24 @@ what each "profile" means.
   never be truly wiped) — and lanzaboote is dropping that mechanism anyway.
 - **Fix:** stage the key as a plain file on the **unencrypted ESP** (`/boot/LUKSKEY.BIN`).
   The `firstboot` initrd mounts the ESP read-only and unlocks with it; `tpm-auto-enroll`
-  wipes the file once the TPM is bound.
+  removes the key's slot from every volume and wipes the file once the TPM is bound.
+
+### Deleting the ESP key did not retire it (#13)
+- **Symptom:** none; found in the security review of 2026-11-14.
+- **Cause:** the file on the ESP was the recovery passphrase itself, and deleting a FAT
+  file leaves its bytes on the disk. Whoever held the disk could read the permanent
+  passphrase from the unencrypted ESP.
+- **Fix:** two secrets. The ESP gets a first-boot key of its own, whose slot is removed
+  on boot 2, so a recovered copy opens nothing; the recovery passphrase is never written
+  to a disk. `docs/key-slots.md`, with the steps for an install made before.
+
+### disko's `passwordFile` cannot carry a binary key
+- **Symptom:** none yet; read in disko 71a3fc9 while making the first-boot key binary.
+- **Cause:** disko passes it as `--key-file <(echo -n "$(cat file)")`, and the shell drops
+  NUL bytes and trailing newlines. About 1 of 8 random 32-byte keys is changed by that,
+  and the volume would then not open with the file on the ESP.
+- **Fix:** `settings.keyFile` with `initrdUnlock = false` in `hosts/*/disko.nix`; the
+  initrd entries come from `tpm-unlock.devices` alone.
 
 ### FAT 8.3 filename for the ESP key
 - **Symptom:** initrd couldn't find the key file even though it was on the ESP.
@@ -126,7 +147,8 @@ what each "profile" means.
 
 ### Silent failure if not in setup mode (historical)
 - **Symptom:** `secureboot-enroll` skipped with no obvious error; system stayed on ESP key.
-- **Fix:** `tpm-unlock-status` fails loudly until SB enforcing + TPM bound + key wiped.
+- **Fix:** `tpm-unlock-status` fails loudly until SB enforcing + TPM bound + key wiped
+  + no key slot besides recovery and TPM.
 
 ### TPM bind must be gated on Secure Boot
 - **Symptom (avoided):** binding while SB off would release the key on untrusted boots.

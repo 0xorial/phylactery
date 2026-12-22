@@ -5,7 +5,7 @@
 // (npm run types -> src/lib/schema.d.ts, not committed).
 import textsJson from '../../../texts.json';
 import type {
-  EnumAge, EnumBindFailure, EnumEnrollFailure, EnumEnvKind, EnumEspKey, EnumOp, EnumPoolState,
+  EnumAge, EnumBindFailure, EnumEnrollFailure, EnumEnvKind, EnumEspKey, EnumKeySlots, EnumOp, EnumPoolState,
   EnumProbeState, EnumProfile, EnumReplicationRole, EnumResultSource, EnumRole, EnumRunResult,
   EnumScrubState, EnumSecureBoot, EnumStage, EnumTpmBound, EnumUnitResult, EnumVdevKind,
   EnumVdevState, EnumVerifyResult, EnumVolumes,
@@ -26,6 +26,7 @@ e.secure_boot satisfies Record<EnumSecureBoot, Keyed>;
 e.esp_key satisfies Record<EnumEspKey, Keyed>;
 e.profile satisfies Record<EnumProfile, Keyed>;
 e.tpm_bound satisfies Record<EnumTpmBound, Keyed>;
+e.key_slots satisfies Record<EnumKeySlots, Keyed>;
 e.unit_result satisfies Record<EnumUnitResult, Keyed>;
 e.pool_state satisfies Record<EnumPoolState, Keyed>;
 e.vdev_kind satisfies Record<EnumVdevKind, Keyed>;

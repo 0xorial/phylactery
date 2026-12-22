@@ -4,8 +4,9 @@ and the lifecycle decision table.
 Wrong changes these catch: a parser that misreads OpenZFS's `zpool status -j`
 tree (vdev kinds, error counts, scrub times) or `zpool list -Hp`; a systemctl
 timestamp parse that drifts; a stage table that calls a box secured while a
-key is on the ESP or a volume is unbound (the banner's own bug class); a config
-error that does not name its key.
+key is on the ESP, a volume is unbound, or a volume holds any slot besides
+recovery and TPM (the banner's own bug class); a config error that does not name
+its key.
 """
 import json
 from datetime import datetime, timezone
@@ -16,7 +17,7 @@ import pytest
 from phylactery_status import config as config_mod
 from phylactery_status.run import fake_runner
 from phylactery_status.systemd import LiveJournal, OfflineJournal
-from phylactery_status.unlock import classify_enroll_failure, read_unlock, stage_of
+from phylactery_status.unlock import classify_enroll_failure, classify_slots, read_unlock, stage_of
 from phylactery_status.zfs import age_of, read_pools, read_snapshots
 
 HERE = Path(__file__).resolve().parent
@@ -129,8 +130,9 @@ def test_offline_journal_uses_the_last_boot_and_job_result():
     assert r.finished_at == datetime.fromtimestamp(1793705400, tz=timezone.utc)
 
 
-def dev(name, bound):
-    return {"name": name, "device": f"/dev/{name}", "tpm_bound": bound}
+def dev(name, bound, key_slots=None):
+    key_slots = key_slots or {"bound": "recovery_and_tpm", "unbound": "no_tpm", "not_read": "not_read"}[bound]
+    return {"name": name, "device": f"/dev/{name}", "tpm_bound": bound, "key_slots": key_slots}
 
 
 def units(enroll="skipped", bind="skipped", enroll_line=None, bind_line=None):
@@ -163,10 +165,56 @@ def test_stage_decision_table(sb, key, bound, profile, u, expected):
 def test_key_state_is_not_read_without_the_esp():
     """Wrong change: the stick concluding "wiped" from an empty <root>/boot while
     the ESP was never mounted (the key lives on the ESP)."""
-    runner = fake_runner({"journalctl": "", "cryptsetup luksDump": "Tokens:\n"})
+    runner = fake_runner({"journalctl": "", "cryptsetup luksDump": json.dumps(luks2([0, 1]))})
     section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=None, key_file=None, profile_root=None)
     assert section["esp_key"] == "not_read" and section["stage"] == "not_read"
     assert any(e["section"] == "unlock" and "ESP is not mounted" in e["message"] for e in errors)
+
+
+def luks2(slots, tpm_tokens=(), **more):
+    """LUKS2 metadata as `cryptsetup luksDump --dump-json-metadata` prints it, cut to what is read."""
+    return {"keyslots": {str(n): {"type": "luks2"} for n in slots},
+            "tokens": {str(i): {"type": "systemd-tpm2", "keyslots": [str(n) for n in ns]} for i, ns in enumerate(tpm_tokens)}, **more}
+
+
+@pytest.mark.parametrize("metadata,expected", [
+    (luks2([1, 2], [[2]]), ("recovery_and_tpm", {"tpm": [2], "other": [1]})),
+    (luks2([0, 1]), ("no_tpm", {"tpm": [], "other": [0, 1]})),
+    (luks2([0, 1, 2], [[2]]), ("extra_slot", {"tpm": [2], "other": [0, 1]})),           # the first-boot key's slot is still there
+    (luks2([1, 2, 10], [[2], [10]]), ("extra_slot", {"tpm": [2, 10], "other": [1]})),   # enrolled twice
+    (luks2([2], [[2]]), ("no_recovery", {"tpm": [2], "other": []})),
+    # luksKillSlot on the TPM slot leaves its token behind, with an empty list or a stale number
+    (luks2([1], [[]]), ("no_tpm", {"tpm": [], "other": [1]})),
+    (luks2([1], [[2]]), ("no_tpm", {"tpm": [], "other": [1]})),
+])
+def test_key_slots_by_role(metadata, expected):
+    assert classify_slots(metadata) == expected
+
+
+@pytest.mark.parametrize("on_stick", [False, True])
+@pytest.mark.parametrize("slots,expected", [
+    (["recovery_and_tpm", "recovery_and_tpm"], "secured"),
+    (["recovery_and_tpm", "extra_slot"], "extra_key_slot"),
+    (["recovery_and_tpm", "no_recovery"], "no_recovery_slot"),
+    (["extra_slot", "no_recovery"], "no_recovery_slot"),
+])
+def test_secured_needs_exactly_recovery_and_tpm_on_every_volume(slots, expected, on_stick):
+    devices = [dev(f"v{i}", "bound", s) for i, s in enumerate(slots)]
+    sb, profile = ("not_read", None) if on_stick else ("enforcing", "default")
+    assert stage_of(sb, "absent", devices, profile, units(), on_stick=on_stick) == (expected, None, None)
+    if not on_stick:   # a reboot does not repair a slot, so it is not what the box asks for
+        firstboot = stage_of(sb, "absent", devices, "firstboot", units(bind="success"))[0]
+        assert firstboot == ("boot2_bound_reboot_pending" if expected == "secured" else expected)
+
+
+@pytest.mark.parametrize("answer", [(1, "", "Device /dev/disk/by-partlabel/sys is not a valid LUKS device."), "not json", '{"tokens": {}}'])
+def test_a_header_not_read_is_never_a_slot_state(answer):
+    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump --dump-json-metadata": answer})
+    section, errors = read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=None, key_file=HERE / "absent", profile_root=None)
+    assert section["devices"] == [{"name": "sys-crypt", "device": "/dev/disk/by-partlabel/sys",
+                                   "tpm_bound": "not_read", "key_slots": "not_read", "slots": None}]
+    assert section["stage"] == "not_read"
+    assert any("luksDump --dump-json-metadata /dev/disk/by-partlabel/sys" in e["operation"] and "key slots not read: " in e["message"] for e in errors)
 
 
 def test_a_key_on_the_esp_is_never_secured():

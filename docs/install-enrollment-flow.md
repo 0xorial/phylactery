@@ -4,9 +4,9 @@
 
 | Boot # | What runs | Boot entry | Secure Boot | `/boot/LUKSKEY.BIN` | TPM token | What happens this boot |
 |--------|-----------|------------|-------------|---------------------|-----------|------------------------|
-| **0** | Installer ISO | — | setup mode (required) | — | — | Installer: disko, `nixos-install`, stage key on ESP, set default to `firstboot`, export ZFS pool, reboot to disk. |
+| **0** | Installer ISO | — | setup mode (required) | — | — | Installer: disko with a first-boot key, add the recovery passphrase to every volume, `nixos-install`, stage the first-boot key on the ESP, set default to `firstboot`, export ZFS pool, reboot to disk. |
 | **1** | Installed system (first disk boot) | **`firstboot`** | **not enforcing yet** | present | none | Unlocks via ESP key (no prompt). SB keys written to firmware. TPM bind skipped (SB off). `tpm-unlock-status` **FAILS** — expected. |
-| **2** | Installed system | **`firstboot`** | **enforcing** (keys took effect on boot 1) | present | none until end of boot | Unlocks via ESP key. TPM bound (PCR7), `LUKSKEY.BIN` wiped, boot default cleared. `tpm-unlock-status` should **pass**. |
+| **2** | Installed system | **`firstboot`** | **enforcing** (keys took effect on boot 1) | present | none until end of boot | Unlocks via ESP key. TPM bound (PCR7), boot default cleared, the first-boot key's slot removed from every volume, `LUKSKEY.BIN` wiped. `tpm-unlock-status` should **pass**. |
 | **3+** | Installed system | **default** | enforcing | **gone** | bound | TPM-only unlock (no prompt). Done. |
 
 ### How to tell which boot you are on
@@ -32,5 +32,7 @@
 
 ## Related docs
 
+- **`docs/key-slots.md`** — the three keys and their slots, the states and their
+  remedies, replacing the passphrase on an install made before #13.
 - **`docs/technical-challenges.md`** — implementation details, troubleshooting
   (profiles, crypttab, UTM, ZFS, cache, OOM, etc.).

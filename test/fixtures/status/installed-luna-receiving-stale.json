@@ -39,12 +39,30 @@
         {
           "name": "sys-crypt",
           "device": "/dev/disk/by-partlabel/sys",
-          "tpm_bound": "bound"
+          "tpm_bound": "bound",
+          "key_slots": "recovery_and_tpm",
+          "slots": {
+            "tpm": [
+              2
+            ],
+            "other": [
+              1
+            ]
+          }
         },
         {
           "name": "store-crypt",
           "device": "/dev/disk/by-partlabel/store",
-          "tpm_bound": "bound"
+          "tpm_bound": "bound",
+          "key_slots": "recovery_and_tpm",
+          "slots": {
+            "tpm": [
+              2
+            ],
+            "other": [
+              1
+            ]
+          }
         }
       ],
       "units": {

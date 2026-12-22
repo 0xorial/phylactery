@@ -40,12 +40,28 @@
         {
           "name": "sys-crypt",
           "device": "/dev/disk/by-partlabel/sys",
-          "tpm_bound": "unbound"
+          "tpm_bound": "unbound",
+          "key_slots": "no_tpm",
+          "slots": {
+            "tpm": [],
+            "other": [
+              0,
+              1
+            ]
+          }
         },
         {
           "name": "data1-crypt",
           "device": "/dev/disk/by-partlabel/data1",
-          "tpm_bound": "unbound"
+          "tpm_bound": "unbound",
+          "key_slots": "no_tpm",
+          "slots": {
+            "tpm": [],
+            "other": [
+              0,
+              1
+            ]
+          }
         }
       ],
       "units": {

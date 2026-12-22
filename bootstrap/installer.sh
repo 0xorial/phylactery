@@ -25,12 +25,19 @@ LOCAL_CACHE="${LOCAL_CACHE:-}"
 # test does not partition anything.
 EFIVARS_DIR="${EFIVARS_DIR:-/sys/firmware/efi/efivars}"
 
-# Strong random LUKS key. It is staged on the ESP as the first-boot key (the
-# initrd unlocks with it, unattended) and doubles as the lasting recovery
-# passphrase shown at the end. tpm-auto-enroll wipes the staged copy once the
-# TPM is bound, so the cleartext key stops existing on disk.
-LUKS_PASSWORD="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+# Two secrets, each with its own key slot on every volume (docs/key-slots.md):
+#   first-boot key       32 random bytes in PASS_FILE. disko formats every volume
+#                        with it, a copy goes to the unencrypted ESP (the initrd
+#                        unlocks with it, unattended), and tpm-auto-enroll removes
+#                        its slots once the TPM is bound. The path is fixed: the
+#                        disko script reads it (hosts/*/disko.nix), also the one
+#                        a hermetic install takes pre-built from the cache.
+#   recovery passphrase  added to every volume by add_recovery_slot, printed once
+#                        at the end, written to no disk and to no file.
+# They were one secret until #13, so the permanent passphrase lay on the ESP.
+RECOVERY_PASSPHRASE="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
 PASS_FILE="/tmp/luks-password"
+FIRSTBOOT_KEY_BYTES=32
 
 # Colors
 RED='\033[0;31m'
@@ -294,6 +301,52 @@ detect_host() {
   fi
 }
 
+# The first-boot key, a fresh one per install, readable by root only.
+create_firstboot_key() {
+  local size
+  rm -f "$PASS_FILE"
+  ( umask 077 && head -c "$FIRSTBOOT_KEY_BYTES" /dev/urandom > "$PASS_FILE" )
+  size=$(stat -c %s "$PASS_FILE")
+  if [ "$size" != "$FIRSTBOOT_KEY_BYTES" ]; then
+    echo_err "The first-boot key $PASS_FILE has $size bytes, expected $FIRSTBOOT_KEY_BYTES."
+    return 1
+  fi
+}
+
+# add_recovery_slot DISK...: give every LUKS partition of the chosen disks (by-id
+# names, empty ones skipped) a second key slot for the recovery passphrase, and
+# prove that it opens the volume before it is printed as the only way back in.
+# Runs between disko and nixos-install: a failure stops the install before the
+# long part. The passphrase goes through a pipe, never through an argument list.
+add_recovery_slot() {
+  local disk part parts rc n=0
+  for disk in "$@"; do
+    [ -n "$disk" ] || continue
+    parts=$(lsblk -nrpo NAME,TYPE "/dev/disk/by-id/$disk" | awk '$2 == "part" { print $1 }') \
+      || { echo_err "lsblk could not list the partitions of $disk"; return 1; }
+    for part in $parts; do
+      rc=0; cryptsetup isLuks "$part" || rc=$?
+      case "$rc" in
+        0) ;;
+        1) continue ;;   # not a LUKS partition: the ESP
+        *) echo_err "cryptsetup isLuks $part failed with exit $rc"; return 1 ;;
+      esac
+      echo_info "Adding the recovery passphrase to $part..."
+      cryptsetup luksAddKey --batch-mode --key-file "$PASS_FILE" "$part" \
+        <(printf '%s' "$RECOVERY_PASSPHRASE") \
+        || { echo_err "cryptsetup luksAddKey on $part failed: no recovery slot, so the install stops here."; return 1; }
+      cryptsetup open --test-passphrase --key-file <(printf '%s' "$RECOVERY_PASSPHRASE") "$part" \
+        || { echo_err "The recovery passphrase just added does not open $part: the install stops here."; return 1; }
+      n=$((n + 1))
+    done
+  done
+  if [ "$n" = 0 ]; then
+    echo_err "No LUKS partition found on $*: nothing got a recovery slot, so the install stops here."
+    return 1
+  fi
+  echo_info "Recovery passphrase added to $n volume(s) and tested on each."
+}
+
 do_install() {
   local host="$1"
   local disk1="$2"
@@ -330,10 +383,7 @@ EOF
 EOF
   fi
   
-  # Create LUKS password file
-  rm -f "$PASS_FILE"
-  printf '%s' "$LUKS_PASSWORD" > "$PASS_FILE"
-  chmod 600 "$PASS_FILE"
+  create_firstboot_key
   
   # Create a working copy of the flake (dereference symlinks to get actual files)
   FLAKE_DIR="/tmp/nixos-flake"
@@ -445,6 +495,7 @@ download-buffer-size = 67108864"
     grep -q "$disk1" "$DISKO_SCRIPT" || {
       echo_warn "FATAL: pre-evaluated disko script does not target the chosen disk ($disk1)"; exit 1; }
     bash "$DISKO_SCRIPT"
+    add_recovery_slot "$disk1" "$disk2"
     echo_info "Installing NixOS (pre-built system: $SYSTEM_TOPLEVEL)..."
     nixos-install --system "$SYSTEM_TOPLEVEL" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
   else
@@ -452,6 +503,7 @@ download-buffer-size = 67108864"
     echo_info "Partitioning disks..."
     DISKO_SCRIPT=$(nix build "$FLAKE_DIR#nixosConfigurations.$HOST_ATTR.config.system.build.diskoScript" --no-link --print-out-paths "${NIX_OPTS[@]}")
     bash "$DISKO_SCRIPT"
+    add_recovery_slot "$disk1" "$disk2"
 
     # Install NixOS (NIX_CONFIG ensures daemon uses local cache)
     echo_info "Installing NixOS..."
@@ -468,7 +520,8 @@ download-buffer-size = 67108864"
   echo_info "Saved disks.json${CV_USED:+ and site.nix} to /etc/phylactery on the installed system."
 
   # Stage the first-boot key on the (unencrypted) ESP. The initrd reads it from
-  # there to unlock unattended; tpm-auto-enroll wipes it after binding the TPM.
+  # there to unlock unattended; after binding the TPM, tpm-auto-enroll removes its
+  # slot from every volume and wipes it. The recovery passphrase never goes here.
   # Uppercase 8.3 name so the initrd's vfat driver reads it via the short entry.
   echo_info "Staging first-boot LUKS key on the ESP..."
   install -Dm600 "$PASS_FILE" /mnt/boot/LUKSKEY.BIN
@@ -476,7 +529,7 @@ download-buffer-size = 67108864"
   # Make the "firstboot" profile the boot default so the first boots unlock
   # unattended via the ESP key (the default profile has a clean, TPM-only
   # crypttab and no key file). tpm-auto-enroll clears this override after it
-  # binds the TPM and wipes the key, so the key-file profile never persists.
+  # binds the TPM, before it removes the key, so the key-file profile never persists.
   echo_info "Selecting the first-boot profile as the boot default..."
   # lanzaboote ships each entry as a Unified Kernel Image at EFI/Linux/<id>.efi;
   # plain systemd-boot uses loader/entries/<id>.conf. Match the firstboot
@@ -499,7 +552,7 @@ download-buffer-size = 67108864"
   echo ""
   echo "=============================================================="
   echo "  RECOVERY PASSPHRASE (write it down, store it safely):"
-  echo "      $LUKS_PASSWORD"
+  echo "      $RECOVERY_PASSPHRASE"
   echo "  This is the only way back in if the TPM or board is replaced."
   echo "=============================================================="
   echo ""
@@ -507,8 +560,9 @@ download-buffer-size = 67108864"
   echo "Then:"
   echo "  1. The system creates and enrolls Secure Boot keys into the firmware."
   echo "  2. Enable Secure Boot in the firmware if it is not already on."
-  echo "  3. Reboot - tpm-auto-enroll binds the TPM (PCR7), wipes the cleartext"
-  echo "     key, and switches the boot default to the clean TPM-only profile;"
+  echo "  3. Reboot - tpm-auto-enroll binds the TPM (PCR7), switches the boot"
+  echo "     default to the clean TPM-only profile, and removes the first-boot"
+  echo "     key: its slot on every volume and its file on the ESP;"
   echo "     every later boot auto-unlocks via the TPM, no password needed."
   echo ""
   # Point the firmware at the just-installed system so it doesn't boot the ISO

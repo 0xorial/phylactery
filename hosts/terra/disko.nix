@@ -10,6 +10,18 @@
 let
   disks = config.phylactery.disks;
 
+  # The installer's first-boot key: 32 random bytes in /tmp/luks-password. It is
+  # settings.keyFile and not passwordFile, because disko hands a passwordFile over
+  # as "$(cat file)", which drops NUL bytes and trailing newlines. disko would also
+  # put settings.keyFile into boot.initrd.luks.devices, and a key file there breaks
+  # the TPM unlock: so initrdUnlock is off, and tpm-unlock.devices (default.nix),
+  # which must name every volume below, is what opens them in the initrd.
+  # bootstrap/installer.sh adds the recovery passphrase as a second key slot.
+  luks = {
+    settings = { keyFile = "/tmp/luks-password"; allowDiscards = true; };
+    initrdUnlock = false;
+  };
+
   # The second disk is optional. With only `disk1` in disks.json, `tank` is a
   # single-device pool; `zpool attach` converts it to a mirror later, online and
   # without touching the data (docs/add-mirror-disk.md). Note a one-device
@@ -45,8 +57,7 @@ in
               content = {
                 type = "luks";
                 name = "sys-crypt";
-                passwordFile = "/tmp/luks-password";
-                settings.allowDiscards = true;
+                inherit (luks) settings initrdUnlock;
                 content = {
                   type = "filesystem";
                   format = "ext4";
@@ -60,8 +71,7 @@ in
               content = {
                 type = "luks";
                 name = "data1-crypt";
-                passwordFile = "/tmp/luks-password";
-                settings.allowDiscards = true;
+                inherit (luks) settings initrdUnlock;
                 content = {
                   type = "zfs";
                   pool = "tank";
@@ -84,8 +94,7 @@ in
               content = {
                 type = "luks";
                 name = "data2-crypt";
-                passwordFile = "/tmp/luks-password";
-                settings.allowDiscards = true;
+                inherit (luks) settings initrdUnlock;
                 content = {
                   type = "zfs";
                   pool = "tank";

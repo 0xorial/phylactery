@@ -9,6 +9,10 @@ was chosen, what was rejected, the ticket. A superseded decision says
 - [2026-11-03 status document, JSON Schema as the source](2026-11-03-status-document-json-schema.md) — one state document every surface renders; fixtures and a state gallery; #11
 - [2026-11-03 the stick is the operator console](2026-11-03-stick-operator-console.md) — boot states, operations on the console only, Verify backups by checksum, Svelte page + Python console; #11
 
+## Disk unlock
+
+- [2026-12-22 the first-boot key is not the recovery passphrase](2026-12-22-first-boot-key-apart-from-recovery-passphrase.md) — two secrets, the first-boot key's slot removed on boot 2, `secured` needs exactly recovery + TPM; #13
+
 ## Superseded
 
 (none)

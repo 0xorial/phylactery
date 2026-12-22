@@ -4,12 +4,12 @@
 # Usage: phylactery-console-banner NAME=DEVICE...
 #   env: EFIVARS_DIR, ISSUE_FILE, KEY_FILE (defaults: the real paths)
 # cryptsetup comes from the caller's PATH (the unit's `path`), not runtimeInputs,
-# so the test's stub is the one found.
-{ pkgs, keyFile }:
+# so the test's stub is the one found (phylactery-luks-slots does the same).
+{ pkgs, keyFile, luksSlots ? import ./luks-slots.nix { inherit pkgs; } }:
 
 pkgs.writeShellApplication {
   name = "phylactery-console-banner";
-  runtimeInputs = with pkgs; [ coreutils gawk gnugrep iproute2 ];
+  runtimeInputs = with pkgs; [ coreutils gawk gnugrep iproute2 luksSlots ];
   text = ''
     efi="''${EFIVARS_DIR:-/sys/firmware/efi/efivars}"
     issue="''${ISSUE_FILE:-/etc/issue.d/phylactery.issue}"
@@ -42,13 +42,23 @@ pkgs.writeShellApplication {
 
     sb=$(efivar SecureBoot); setup=$(efivar SetupMode)
 
-    bound=() unbound=() unread=()
+    # norecovery, extra: bound volumes whose slots are not exactly recovery + TPM.
+    bound=() unbound=() unread=() norecovery=() extra=() extradev="" noredev=""
     for pair in "$@"; do
       name="''${pair%%=*}" dev="''${pair#*=}"
-      if dump=$(cryptsetup luksDump "$dev"); then
-        if grep -qi tpm2 <<<"$dump"; then bound+=("$name"); else unbound+=("$name"); fi
+      if line=$(phylactery-luks-slots "$dev"); then
+        read -r class tpm other <<<"$line"
+        case "$class" in
+          recovery_and_tpm) bound+=("$name") ;;
+          no_tpm) unbound+=("$name") ;;
+          no_recovery) bound+=("$name"); norecovery+=("$name"); noredev="''${noredev:-$dev}" ;;
+          extra_slot) bound+=("$name"); extra+=("$name (TPM slots $tpm, other slots $other)"); extradev="''${extradev:-$dev}" ;;
+          *)
+            echo "phylactery-luks-slots $dev ($name) gave an unknown class '$class'" >&2
+            unread+=("$name") ;;
+        esac
       else
-        echo "cryptsetup luksDump $dev ($name) failed with exit $?" >&2
+        echo "phylactery-luks-slots $dev ($name) failed with exit $?" >&2
         unread+=("$name")
       fi
     done
@@ -81,10 +91,22 @@ pkgs.writeShellApplication {
         next="NEXT: reboot (Ctrl+Alt+Del). If this line comes back, enable Secure Boot in the firmware."
       fi
     elif [ "''${#unbound[@]}" -gt 0 ] || [ "$keystate" = present ]; then
-      stage="BOOT 2 - INCOMPLETE: Secure Boot enforcing, but TPM binding did not finish (unbound:''${unbound[*]:+ ''${unbound[*]}}; key file $keystate)."
-      next="NEXT: journalctl -u tpm-auto-enroll. Still boots via the ESP key until this is fixed."
+      if [ "''${#unbound[@]}" -gt 0 ]; then
+        stage="BOOT 2 - INCOMPLETE: Secure Boot enforcing, but TPM binding did not finish (unbound: ''${unbound[*]}; key file $keystate)."
+      else
+        stage="BOOT 2 - INCOMPLETE: every volume is TPM-bound, but the first-boot key is still on the ESP."
+      fi
+      next="NEXT: journalctl -u tpm-auto-enroll."
+      # With every volume bound the next boot may already use the TPM; not said here.
+      [ "''${#unbound[@]}" -gt 0 ] && [ "$keystate" = present ] && next="$next Still boots via the ESP key until this is fixed."
+    elif [ "''${#norecovery[@]}" -gt 0 ]; then
+      stage="NO RECOVERY SLOT: only the TPM opens $(join_and "''${norecovery[@]}"); a TPM or board failure loses the data."
+      next="NEXT: systemd-cryptenroll --unlock-tpm2-device=auto --password $noredev"
+    elif [ "''${#extra[@]}" -gt 0 ]; then
+      stage="EXTRA KEY SLOT: $(join_and "''${extra[@]}"); a key besides the recovery passphrase and the TPM may open it."
+      next="NEXT: cryptsetup open --test-passphrase -v $extradev names the recovery passphrase's slot; docs/key-slots.md."
     elif [ "$profile" = firstboot ]; then
-      stage="BOOT 2 done: TPM bound, first-boot key wiped."
+      stage="BOOT 2 done: TPM bound, first-boot key removed from every volume and wiped."
       next="NEXT: reboot once more (Ctrl+Alt+Del) - boots the clean TPM-only profile."
     else
       stage="SECURED: Secure Boot enforcing, TPM-only unlock, no key on disk."
