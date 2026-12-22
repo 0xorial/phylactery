@@ -62,8 +62,26 @@ let
   # The volumes in the order the initrd opens them, as NAME=DEVICE arguments.
   deviceArgs = lib.concatMapStringsSep " " (name: "${name}=${cfg.devices.${name}}") cfg.order;
 
+  # The volumes a tool works on: its NAME=DEVICE arguments; without any, the configured ones.
+  # The signed list, the first-boot key and the record below each stand for all volumes.
+  # Work on a part of them leaves the machine with one that is not true, so names are for a
+  # system that configures none; the tools compare `given` with `configured`.
+  volumeArgs = ''
+      [ "$#" -gt 0 ] || set -- ${deviceArgs}
+      [ "$#" -gt 0 ] || { echo "tpm-unlock.devices names no volume; give NAME=DEVICE arguments" >&2; exit 2; }
+      configured="${lib.concatStringsSep " " cfg.order}" given=""
+      for pair in "$@"; do given+="''${given:+ }''${pair%%=*}"; done
+  '';
+
   # Shared by tpm-auto-enroll and tpm-enroll.
   bindLib = ''
+      # need_every_volume TOOL: with the list of some volumes the next boot refuses it.
+      need_every_volume() {
+        [ -n "$configured" ] && [ "$given" != "$configured" ] || return 0
+        echo "This system opens $configured, in this order; given: $given. Run $1 without names. Nothing was changed." >&2
+        exit 2
+      }
+
       # Read the canonical EFI SecureBoot variable directly (1 = enforcing).
       # Parsing sbctl/bootctl human output is fragile; the efivar is not.
       secure_boot_enabled() {
@@ -147,7 +165,7 @@ let
   '';
 
   # First-boot enrollment state machine, as a standalone (testable) tool.
-  # Usage: tpm-auto-enroll NAME=DEVICE [NAME=DEVICE...], in the order of the unlocks
+  # Usage: tpm-auto-enroll [NAME=DEVICE...]   (default: the configured volumes, see volumeArgs)
   #   env: KEY_FILE (default cfg.firstBootKeyFile), ESP (default its folder),
   #        SIGN_KEY (default cfg.signKeyFile)
   # Exit 0: nothing left to do, or waiting for Secure Boot to enforce (boot 1).
@@ -239,10 +257,8 @@ let
         [ "$(stat -c %s "$key_file")" = 32 ] && [ "$(tr -d 0-9a-f < "$key_file" | wc -c)" = 0 ]
       }
 
-      if [ "$#" -eq 0 ]; then
-        echo "usage: tpm-auto-enroll NAME=DEVICE [NAME=DEVICE...]" >&2
-        exit 2
-      fi
+    '' + volumeArgs + ''
+      need_every_volume tpm-auto-enroll
       if [ ! -e /dev/tpm0 ] && [ ! -e /dev/tpmrm0 ]; then
         echo "No TPM device found; skipping."
         exit 0
@@ -413,8 +429,7 @@ let
   # By hand, with the recovery passphrase: binds the volumes again after a disk, a
   # volume, the firmware's keys or the order changed, and on an install from before #12
   # after one boot of this system (volume-list.py, need_a_measured_boot).
-  # Usage: tpm-enroll [--force] [NAME=DEVICE...]   (default: the configured volumes; the
-  #   arguments are for a system that configures none)
+  # Usage: tpm-enroll [--force] [NAME=DEVICE...]   (default: the configured volumes, see volumeArgs)
   #   --force: a new TPM slot on every volume, also where the present one fits
   #   env: RECOVERY_KEY_FILE (instead of the prompt), ESP, SIGN_KEY
   # Nothing is changed before the passphrase has opened every volume.
@@ -424,15 +439,8 @@ let
     text = bindLib + ''
       export ESP="''${ESP:-${dirOf cfg.firstBootKeyFile}}" SIGN_KEY="''${SIGN_KEY:-${cfg.signKeyFile}}"
       case "''${1:-}" in --force|-f) force=1; shift ;; esac
-      [ "$#" -gt 0 ] || set -- ${deviceArgs}
-      [ "$#" -gt 0 ] || { echo "tpm-unlock.devices names no volume; give NAME=DEVICE arguments" >&2; exit 2; }
-      # The list is one for all volumes: with some of them the next boot refuses it.
-      configured="${lib.concatStringsSep " " cfg.order}" given=""
-      for pair in "$@"; do given+="''${given:+ }''${pair%%=*}"; done
-      if [ -n "$configured" ] && [ "$given" != "$configured" ]; then
-        echo "This system opens $configured, in this order; given: $given. Run tpm-enroll without names. Nothing was changed." >&2
-        exit 2
-      fi
+    '' + volumeArgs + ''
+      need_every_volume tpm-enroll
 
       if ! secure_boot_enabled; then
         echo "Secure Boot is not enforcing. PCR 7 then stands for a boot chain anybody can change: not binding." >&2

@@ -181,6 +181,16 @@
     # Integration tests (generated for all systems)
     checks = forAllSystems (system: let
       pkgs = nixpkgs.legacyPackages.${system};
+      # What modules/tpm-unlock.nix gives a system with two volumes, in unlockDir.
+      unlockDir = "/tmp/phylactery-volume-tools";
+      unlock = (lib.nixosSystem {
+        inherit system;
+        modules = [ ./modules/tpm-unlock.nix {
+          system.stateVersion = "25.05";
+          tpm-unlock.devices = { sys-crypt = "${unlockDir}/sys"; data1-crypt = "${unlockDir}/data1"; };
+          tpm-unlock.order = [ "sys-crypt" "data1-crypt" ];
+        } ];
+      }).config;
     in {
       # The console banner and tpm-unlock-status on the same cases: read gaps, the
       # regular stages, every state of the slots and of the volume check.
@@ -190,6 +200,14 @@
         status = import ./modules/unlock-status.nix args;
       in pkgs.runCommand "phylactery-console-banner-test" {} ''
         bash ${./test/console-banner-test.sh} ${banner}/bin/phylactery-console-banner ${status}/bin/phylactery-unlock-status
+        touch $out
+      '';
+
+      # The tools that take volumes as arguments: a part of them.
+      volume-tools = let
+        tool = name: lib.getExe (lib.findFirst (p: lib.getName p == name) (throw "tpm-unlock.nix has no ${name}") unlock.environment.systemPackages);
+      in pkgs.runCommand "phylactery-volume-tools" { } ''
+        bash ${./test/volume-tools-test.sh} ${unlockDir} ${tool "tpm-auto-enroll"} ${tool "tpm-enroll"}
         touch $out
       '';
 

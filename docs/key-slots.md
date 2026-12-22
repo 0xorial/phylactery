@@ -125,7 +125,8 @@ refuses to run, and changes nothing, when
 - the running boot's initrd is from before #12: reboot into the present system first;
 - this boot measured no volume into PCR 15: the slots would not open in the next one;
 - PCR 12 or 13 is not zero, or the ESP is not mounted;
-- it is given names that are not the configured volumes in their order.
+- it is given names that are not the configured volumes in their order (`tpm-auto-enroll`
+  refuses these too).
 
 ## What tpm-auto-enroll does on boot 2
 
