@@ -1,64 +1,127 @@
 name: CI
 
+# Always evaluate `path:.`, never `.`: a git flake leaves out the gitignored files
+# that ci-prep.sh writes (keys/admin.pub, hosts/*/disks.json), and without a key the
+# hosts refuse to evaluate ("root has no SSH authorized key").
+
 on:
   push:
-    branches: [main]
+    branches: [main, "ci/**"]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # with pipefail; the default shell runs without it
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  flake-check:
-    name: nix flake check (${{ matrix.system }})
+  evaluate:
+    name: evaluate, checks without a VM (${{ matrix.system }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
+          - runner: ubuntu-24.04
+            system: x86_64-linux
           - runner: ubuntu-24.04-arm
             system: aarch64-linux
-          - runner: ubuntu-latest
-            system: x86_64-linux
-
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - run: ./scripts/ci-prep.sh
+      - name: Evaluate every output
+        run: nix flake check --no-build --no-write-lock-file path:.
+      - name: Build the checks that need no VM
+        run: |
+          names=$(./scripts/ci-list-checks.sh ${{ matrix.system }} plain)
+          echo "$names"
+          jq -r '.[] | "path:.#checks.${{ matrix.system }}.\(.)"' <<<"$names" |
+            xargs nix build --no-link --no-write-lock-file -L
 
-      - name: Install Nix
-        uses: cachix/install-nix-action@v27
-        with:
-          nix_path: nixpkgs=channel:nixos-unstable
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-            accept-flake-config = true
+  # One machine per VM test. The names come from the flake, so a new test cannot be
+  # forgotten here. x86_64 only: the arm64 machines are not known to offer KVM.
+  list-vm-tests:
+    name: list the VM tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - run: ./scripts/ci-prep.sh
+      - id: list
+        run: |
+          names=$(./scripts/ci-list-checks.sh x86_64-linux vm)
+          echo "$names"
+          echo "names=$names" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare gitignored config files
-        run: ./scripts/ci-prep.sh
-
-      - name: nix flake check
-        run: nix flake check -L --print-build-logs --system ${{ matrix.system }}
+  vm-test:
+    name: ${{ matrix.test }}
+    needs: list-vm-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        test: ${{ fromJSON(needs.list-vm-tests.outputs.names) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - run: ./scripts/ci-prep.sh
+      - name: This machine offers KVM
+        run: ls -l /dev/kvm
+      - name: Run the test
+        run: nix build --no-link --no-write-lock-file -L "path:.#checks.x86_64-linux.${{ matrix.test }}"
 
   installer-e2e:
-    name: installer e2e (luna, aarch64)
-    runs-on: ubuntu-24.04-arm
+    name: installer e2e (${{ matrix.host }})
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
-    needs: flake-check
-
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [luna, terra]
+    env:
+      E2E_ARCH: x86_64-linux
+      E2E_HOST: ${{ matrix.host }}
+      E2E_MEM_MB: 6144 # of the machine's 16 GB
+      E2E_STATE: ${{ github.workspace }}-e2e-state
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Nix
-        uses: cachix/install-nix-action@v27
-        with:
-          nix_path: nixpkgs=channel:nixos-unstable
-          extra_nix_config: |
-            experimental-features = nix-command flakes
-            accept-flake-config = true
-
-      - name: Installer lifecycle e2e
-        env:
-          E2E_ARCH: aarch64-linux
-          E2E_HOST: luna
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+      - name: This machine offers KVM
+        run: ls -l /dev/kvm
+      # The test needs about 7 GB for its disks and cache beside the Nix store.
+      - name: Make room on the disk
+        run: |
+          df -h / | tail -n 1
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h / | tail -n 1
+      # The scripts take qemu, swtpm and the firmware from `nixpkgs`: the locked one,
+      # not whatever the channel holds on the day of the run.
+      - name: Use the nixpkgs of flake.lock
+        run: |
+          rev=$(jq -er '.nodes[.nodes.root.inputs.nixpkgs].locked.rev' flake.lock)
+          nix registry add nixpkgs "github:NixOS/nixpkgs/$rev"
+          echo "NIX_PATH=nixpkgs=flake:nixpkgs" >> "$GITHUB_ENV"
+      - name: Install, enroll, unlock, rescue
         run: ./scripts/ci-installer-e2e.sh
+      - name: Keep the logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installer-e2e-${{ matrix.host }}
+          path: |
+            ${{ env.E2E_STATE }}/*.log
+            ${{ env.E2E_STATE }}/*.txt
+            ${{ env.E2E_STATE }}/*.json
