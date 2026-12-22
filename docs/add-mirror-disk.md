@@ -115,7 +115,8 @@ the volumes were not checked since the enrollment.
 The machine waits for the disk (90 seconds, systemd's default), says `NO DISK for` with the volume's name, and
 asks for the recovery passphrase, without a time limit: a boot with a missing disk is not
 checked and opens nothing from the TPM ([key-slots.md](key-slots.md)). It starts with the mirror degraded;
-the import waits for the missing half first, 200 seconds in the test VM.
+the import first tries 60 times to find the pool complete (fixed in NixOS's `zfs.nix`),
+which took 200 seconds in a VM.
 
 Replace the disk: steps 1 to 3, then
 

@@ -309,7 +309,7 @@ GONE = DATA[-1] if len(DATA) > 1 else ROOT[0]
 
 def starts_with_passphrase(state):
     """The recovery passphrase starts the target, typed long after the console asked for it.
-    NixOS tries 60 times for a complete pool before it imports a degraded one: 200 s here."""
+    With a dead disk NixOS then waits for a complete pool; volume-swap.nix shortens that."""
     next_boot_is_target()
     off()
     machine.start()

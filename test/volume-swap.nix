@@ -45,9 +45,24 @@ let
   zfsRoot = lib.length l.root > 1;
   crypt = v: "${v}-crypt";
 
+  # NixOS tries 60 times for a complete pool before it imports a degraded one, 200 s in
+  # this VM at every boot with a dead disk. The target tries `importTries` times: its
+  # zfs.nix is NixOS's with that number changed. A complete pool is there at the first try.
+  importTries = 5;
+  zfsModule =
+    let
+      text = builtins.readFile "${pkgs.path}/nixos/modules/tasks/filesystems/zfs.nix";
+      loop = "for _ in $(seq 1 60); do";
+    in
+    if lib.hasInfix loop text
+    then builtins.toFile "zfs.nix" (builtins.replaceStrings [ loop ] [ "for _ in $(seq 1 ${toString importTries}); do" ] text)
+    else throw "test/volume-swap.nix: nixpkgs' zfs.nix has no `${loop}` any more; look up how it waits for a degraded pool now";
+
   target = import "${pkgs.path}/nixos/lib/eval-config.nix" {
     system = null;
     modules = [
+      { disabledModules = [ "tasks/filesystems/zfs.nix" ]; }
+      zfsModule
       lanzaboote.nixosModules.lanzaboote
       ../modules/tpm-unlock.nix
       "${pkgs.path}/nixos/modules/testing/test-instrumentation.nix"
