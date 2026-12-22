@@ -141,7 +141,9 @@ def verify_snapshot(snapshot: str, runner: Runner, progress: Callable[[str], Non
         if err:
             errors.append(err); return _finish(result, t0, errors)
         for argv in (["mount", "-t", "zfs", "-o", "ro", snapshot, str(src_mount)],
-                     ["mount", "-t", "zfs", "-o", "ro", f"{RAM_POOL}/restore", str(dst_mount)]):
+                     # zfsutil: the restore inherits mountpoint=none from the RAM pool, and mount.zfs
+                     # refuses a non-legacy mountpoint without it (#27); a snapshot needs no such option
+                     ["mount", "-t", "zfs", "-o", "ro,zfsutil", f"{RAM_POOL}/restore", str(dst_mount)]):
             c = runner(argv, timeout=60)
             if not c.ok:
                 errors.append(c.describe()); return _finish(result, t0, errors)

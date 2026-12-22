@@ -781,6 +781,15 @@ def stick_phase(child: pexpect.spawn, qmp: Qmp, tpm: subprocess.Popen, iso: Path
     """
     # Snapshots for Verify backups: sanoid's timer may not have fired within the
     # run, so run it once, as the timer would. luna's sanoid is prune-only.
+    # luna's sanoid takes none, and without one Verify backups and the contract
+    # check's verify-snapshot are not exercised: one small dataset, one file, one snapshot.
+    r = ssh_installed("set -e; pool=$(zpool list -H -o name | grep -v '^boot' | head -n1); "
+                      "zfs create -o mountpoint=/e2e-verify \"$pool/e2e-verify\"; mp=/e2e-verify; "
+                      "head -c 1048576 /dev/urandom > \"$mp/payload\"; echo e2e > \"$mp/small\"; sync; "
+                      "zfs snapshot \"$pool/e2e-verify@e2e\"; echo \"$pool/e2e-verify@e2e\"", timeout=60)
+    if r.returncode != 0:
+        raise RuntimeError(f"stick: creating the e2e snapshot exited {r.returncode}: {r.stderr[-500:]}")
+    log(f"stick: e2e snapshot {r.stdout.strip()} (1 MiB + 1 small file)")
     r = ssh_installed("systemctl start sanoid.service; zfs list -H -t snapshot -o name", timeout=180)
     snaps = [ln for ln in r.stdout.splitlines() if "@" in ln]
     log(f"stick: sanoid ran (exit {r.returncode}); {len(snaps)} snapshot(s) on the box"
