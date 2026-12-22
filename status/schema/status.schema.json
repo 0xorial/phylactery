@@ -231,6 +231,7 @@
     },
 
     "verify_backups": {
+      "description": "files, equal: regular files, compared by SHA-256, and symbolic links, compared by their target. snapshot_b: the uncompressed size (logicalreferenced). ram_pool_b: the largest RAM pool this machine gives, null when the check stopped before reading it.",
       "type": "object", "additionalProperties": false,
       "required": ["result", "snapshot", "ram_pool_b", "snapshot_b", "files", "equal", "differ", "seconds", "differing", "finished_at", "error"],
       "properties": {

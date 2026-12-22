@@ -2,15 +2,18 @@
 
 The source pool is imported read-only; the snapshot is sent with `zfs send`
 into a pool whose single vdev is a file on /dev/shm, both are mounted, and
-each regular file's SHA-256 is compared. This proves the restore path (send
-stream, receive, mount) reproduces the data, not only that the blocks on disk
-checksum (scrubs do that). Everything created here is destroyed at the end,
-whatever happened; a cleanup failure is logged and carried in `error`.
+each regular file's SHA-256 and each symbolic link's target are compared. This
+proves the restore path (send stream, receive, mount) reproduces the data, not
+only that the blocks on disk checksum (scrubs do that). Everything created here
+is destroyed at the end, whatever happened; a cleanup failure is logged and
+carried in `error`.
 
 One check at a time on a machine: the pool, its image file and the two mount
 points have fixed names, and the operator console runs on three terminals. The
 lock is held for the whole check; what is left of a check that was killed is
-removed by the next one, under the lock, and reported.
+removed by the next one, under the lock, and reported. That comes before the
+free memory is read, for the check and for the list: a RAM pool left behind
+makes it smaller.
 """
 from __future__ import annotations
 
@@ -18,11 +21,13 @@ import fcntl
 import hashlib
 import logging
 import os
+import stat
 import subprocess
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from .document import to_iso
 from .run import Cmd, Runner
@@ -48,25 +53,54 @@ def ram_cap_b() -> int:
     return 512 * 1024 ** 2
 
 
+def ram_image_b(snapshot_b: int) -> int:
+    """The size of the RAM pool's image for a snapshot of `logicalreferenced` bytes.
+
+    logicalreferenced, not referenced: `zfs send` without -c sends the data uncompressed
+    and the RAM pool stores it so. It counts the data uncompressed and the metadata as
+    stored, one copy (OpenZFS 2.4.0, the version of the pinned nixpkgs, include/sys/spa.h,
+    BP_GET_UCSIZE), which is what the RAM pool holds of it with redundant_metadata=none
+    and the 512-byte blocks of a pool on a file (module/zfs/vdev_file.c).
+
+    What ZFS keeps of an image of I bytes, up to 4 GiB (same version):
+      4.5 MiB       labels and boot area (include/sys/vdev_impl.h, VDEV_LABEL_START_SIZE, _END_SIZE)
+      up to I / 8   the rest that fills no whole metaslab: their size is the power of two
+                    above I / 16 (module/zfs/vdev.c, vdev_metaslab_set_size)
+      128 MiB       slop (module/zfs/spa_misc.c, spa_get_slop_space: spa_min_slop, more than a
+                    32nd of the pool at this size)
+    So at least I * 7/8 - 132 MiB is usable, and I = S * 9/8 + 256 MiB leaves S * 63/64 + 92 MiB,
+    which is 39 MiB more than the largest S that fits 4 GiB. Counted in whole metaslabs it is
+    never less than 96 MiB more than S (tests/test_verify.py goes through the sizes). That is
+    for the pool's own metadata and for blocks freed but not yet reusable.
+    """
+    return snapshot_b + snapshot_b // 8 + 256 * 1024 ** 2
+
+
 def list_snapshots(runner: Runner) -> list[tuple[str, int, int]]:
-    """(snapshot, creation epoch, referenced bytes), newest first, every pool."""
-    c = runner(["zfs", "list", "-Hp", "-t", "snapshot", "-o", "name,creation,referenced", "-S", "creation"], timeout=300)
+    """(snapshot, creation epoch, uncompressed bytes), newest first, every pool."""
+    c = runner(["zfs", "list", "-Hp", "-t", "snapshot", "-o", "name,creation,logicalreferenced", "-S", "creation"], timeout=300)
     if not c.ok:
-        log.error("snapshots not listed: %s", c.describe())
-        return []
+        raise _Stop(f"the snapshots were not listed: {_why(c)}")
     out = []
     for line in c.stdout.splitlines():
-        p = line.split("\t")
-        if len(p) >= 3:
-            try:
-                out.append((p[0], int(p[1]), int(p[2])))
-            except ValueError:
-                continue
+        try:
+            name, created, size = line.split("\t")
+            out.append((name, int(created), int(size)))
+        except ValueError as e:
+            raise _Stop(f"a line of {' '.join(c.argv)} was not understood: {line!r}: {e}") from e
     return out
 
 
 def choose_snapshot(state, runner: Runner, ask: Callable[[str], str]) -> str | None:
-    snaps = list_snapshots(runner)
+    try:
+        with _only_check(runner, print):   # not held while the menu waits: the check takes it again
+            cap = ram_cap_b()
+            snaps = list_snapshots(runner)
+    except (_Stop, OSError) as e:
+        log.error("snapshots to verify not offered: %s", e)
+        print(f"Verify backups did not start: {e}")
+        ask("Enter to return.")
+        return None
     if not snaps:
         print("No snapshots in the imported pools.")
         ask("Enter to return.")
@@ -76,11 +110,10 @@ def choose_snapshot(state, runner: Runner, ask: Callable[[str], str]) -> str | N
         ds = name.split("@", 1)[0]
         latest.setdefault(ds, (name, created, size))   # newest first, so the first wins
     choices = sorted(latest.items())
-    cap = ram_cap_b()
-    print(f"Datasets with snapshots (latest shown; RAM pool up to {cap / 1e9:.1f} GB):")
+    print(f"Datasets with snapshots (latest shown, uncompressed size; RAM pool up to {cap / 1e9:.2f} GB):")
     for i, (ds, (name, created, size)) in enumerate(choices, start=1):
         when = datetime.fromtimestamp(created, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        fits = "" if size <= cap else "  (larger than the RAM pool)"
+        fits = "" if ram_image_b(size) <= cap else f"  (does not fit: needs a RAM pool of {ram_image_b(size) / 1e9:.2f} GB)"
         print(f"  {i}) {ds}: {name.split('@', 1)[1]} {when}, {size / 1e9:.2f} GB{fits}")
     pick = ask("Number to verify, 0 to go back: ").strip()
     if not pick.isdigit() or not 1 <= int(pick) <= len(choices):
@@ -134,29 +167,36 @@ class _Stop(Exception):
     """The step that ends the check; its text goes to `error`."""
 
 
+@contextmanager
+def _only_check(runner: Runner, say: Callable[[str], None]) -> Iterator[None]:
+    """The lock of the one check on this machine, with nothing left of an earlier one."""
+    with open(LOCK, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise _Stop(f"another check is running on this machine (it holds {LOCK}); nothing was restored") from None
+        if left := _clean_up(runner, say=say):
+            raise _Stop("what an earlier check left behind could not be removed: " + "; ".join(left))
+        yield
+
+
 def verify_snapshot(snapshot: str, runner: Runner, progress: Callable[[str], None] = lambda m: None, cap_b: int | None = None) -> dict:
     t0 = time.monotonic()
-    cap = cap_b if cap_b is not None else ram_cap_b()
-    result = {"result": "restore_failed", "snapshot": snapshot, "ram_pool_b": cap, "snapshot_b": None, "files": 0, "equal": 0,
+    result = {"result": "restore_failed", "snapshot": snapshot, "ram_pool_b": None, "snapshot_b": None, "files": 0, "equal": 0,
               "differ": 0, "seconds": 0.0, "differing": [], "finished_at": None, "error": None}
     errors: list[str] = []
     try:
-        size_c = runner(["zfs", "get", "-Hp", "-o", "value", "referenced", snapshot], timeout=60)
-        if not (size_c.ok and size_c.stdout.strip().isdigit()):
-            # No size, no restore: the RAM pool is sized from it.
-            raise _Stop(f"size of {snapshot} not read: {_why(size_c)}")
-        result["snapshot_b"] = int(size_c.stdout.strip())
-        if result["snapshot_b"] > cap:
-            result["result"] = "did_not_fit"
-        else:
-            with open(LOCK, "w") as lock:
+        with _only_check(runner, progress):
+            result["ram_pool_b"] = cap = cap_b if cap_b is not None else ram_cap_b()
+            size_c = runner(["zfs", "get", "-Hp", "-o", "value", "logicalreferenced", snapshot], timeout=60)
+            if not (size_c.ok and size_c.stdout.strip().isdigit()):
+                # No size, no restore: the RAM pool is sized from it.
+                raise _Stop(f"size of {snapshot} not read: {_why(size_c)}")
+            result["snapshot_b"] = int(size_c.stdout.strip())
+            if ram_image_b(result["snapshot_b"]) > cap:
+                result["result"] = "did_not_fit"
+            else:
                 try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    raise _Stop(f"another check is running on this machine (it holds {LOCK}); nothing was restored") from None
-                try:
-                    if left := _clean_up(runner, say=progress):
-                        raise _Stop("what an earlier check left behind could not be removed: " + "; ".join(left))
                     _restore_and_compare(snapshot, runner, progress, result, errors)
                 finally:
                     errors += [f"cleanup: {e}" for e in _clean_up(runner)]
@@ -208,18 +248,29 @@ def _clean_up(runner: Runner, say: Callable[[str], None] | None = None) -> list[
     return errors
 
 
+def _walk(root: Path, onerror: Callable[[OSError], None]) -> Iterator[tuple[Path, Path]]:
+    """(path below root, path) of everything in the tree that is not a directory. Nothing
+    follows a symbolic link: an absolute one leads into the stick's own root here. os.walk
+    lists one that leads to a directory among the directories."""
+    for dirpath, dirs, names in os.walk(root, onerror=onerror):
+        for n in names + [d for d in dirs if os.path.islink(os.path.join(dirpath, d))]:
+            path = Path(dirpath) / n
+            yield path.relative_to(root), path
+
+
 def _restore_and_compare(snapshot: str, runner: Runner, progress: Callable[[str], None], result: dict, errors: list[str]) -> None:
     src_mount, dst_mount = MOUNT_ROOT / "source", MOUNT_ROOT / "restore"
     for d in (src_mount, dst_mount):
         d.mkdir(parents=True, exist_ok=True)
     with open(IMG, "wb") as f:
-        f.truncate(max(result["snapshot_b"] + 256 * 1024 ** 2, 64 * 1024 ** 2))
+        f.truncate(ram_image_b(result["snapshot_b"]))
 
     def must(argv: list[str], timeout: int) -> None:
         c = runner(argv, timeout=timeout)
         if not c.ok:
             raise _Stop(_why(c))
-    must(["zpool", "create", "-f", "-m", "none", "-O", "compression=off", RAM_POOL, str(IMG)], 120)
+    # redundant_metadata=none: ram_image_b counts one copy, and a second in the same RAM guards nothing
+    must(["zpool", "create", "-f", "-m", "none", "-O", "compression=off", "-O", "redundant_metadata=none", RAM_POOL, str(IMG)], 120)
     progress("RAM pool created; sending the snapshot...")
     err = _send_receive(snapshot, f"{RAM_POOL}/restore", 120 + result["snapshot_b"] / MIN_SEND_RATE_BPS)
     if err:
@@ -233,30 +284,31 @@ def _restore_and_compare(snapshot: str, runner: Runner, progress: Callable[[str]
 
     def not_listed(e: OSError) -> None:
         unlisted.append(f"{e.filename}: {e.strerror}")
-    for dirpath, _dirs, names in os.walk(src_mount, onerror=not_listed):
-        for n in names:
-            sp = Path(dirpath) / n
-            if not sp.is_file() or sp.is_symlink():
-                continue
-            rel = sp.relative_to(src_mount)
-            files += 1
-            dp = dst_mount / rel
-            try:
-                same = dp.is_file() and _sha256(sp) == _sha256(dp)
-            except OSError as e:
-                same = False
-                errors.append(f"{rel}: {e}")
-            if same:
-                equal += 1
+    for rel, sp in _walk(src_mount, not_listed):
+        dp, entry = dst_mount / rel, str(rel)
+        try:
+            mode = os.lstat(sp).st_mode
+            if stat.S_ISLNK(mode):
+                target, restored = os.readlink(sp), os.readlink(dp) if dp.is_symlink() else None
+                same = target == restored
+                entry += f" (link to {target}; in the restore: {'no link' if restored is None else f'link to {restored}'})"
+            elif stat.S_ISREG(mode):
+                same = not dp.is_symlink() and dp.is_file() and _sha256(sp) == _sha256(dp)
             else:
-                differing.append(str(rel))
-            if files % 2000 == 0:
-                progress(f"  {files} files compared, {len(differing)} differ")
-    for dirpath, _dirs, names in os.walk(dst_mount, onerror=not_listed):
-        for n in names:
-            rel = (Path(dirpath) / n).relative_to(dst_mount)
-            if not (src_mount / rel).exists():
-                differing.append(f"{rel} (only in the restore)")
+                continue   # a device, a socket or a pipe: no content to compare, not counted
+        except OSError as e:
+            same = False
+            errors.append(f"{rel}: {e}")
+        files += 1
+        if same:
+            equal += 1
+        else:
+            differing.append(entry)
+        if files % 2000 == 0:
+            progress(f"  {files} files compared, {len(differing)} differ")
+    for rel, _dp in _walk(dst_mount, not_listed):
+        if not os.path.lexists(src_mount / rel):
+            differing.append(f"{rel} (only in the restore)")
     result.update(files=files, equal=equal, differ=len(differing), differing=differing[:200])
     if unlisted:
         errors.append(f"directories not listed ({len(unlisted)}): " + "; ".join(unlisted[:20]) + (" ..." if len(unlisted) > 20 else ""))

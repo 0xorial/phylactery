@@ -843,14 +843,23 @@ def stick_phase(child: pexpect.spawn, qmp: Qmp, tpm: subprocess.Popen, iso: Path
     # Snapshots for Verify backups: sanoid's timer may not have fired within the
     # run, so run it once, as the timer would. luna's sanoid is prune-only.
     # luna's sanoid takes none, and without one Verify backups and the contract
-    # check's verify-snapshot are not exercised: one small dataset, one file, one snapshot.
-    r = ssh_installed("set -e; pool=$(zpool list -H -o name | grep -v '^boot' | head -n1); "
-                      "zfs create -o mountpoint=/e2e-verify \"$pool/e2e-verify\"; mp=/e2e-verify; "
-                      "head -c 1048576 /dev/urandom > \"$mp/payload\"; echo e2e > \"$mp/small\"; sync; "
-                      "zfs snapshot \"$pool/e2e-verify@e2e\"; echo \"$pool/e2e-verify@e2e\"", timeout=60)
+    # check's verify-snapshot are not exercised: one dataset, one snapshot of it.
+    # text: 300 MB that the pool's compression makes a few KB of (zeros would become holes,
+    # which count nowhere), so a RAM pool sized from `referenced` runs out of space.
+    # link: its target is on no machine; docker: a link to a directory.
+    r = ssh_installed("set -e; pool=$(zpool list -H -o name | grep -v '^boot' | head -n1); ds=\"$pool/e2e-verify\"; "
+                      "zfs create -o mountpoint=/e2e-verify \"$ds\"; cd /e2e-verify; "
+                      "head -c 1048576 /dev/urandom > payload; echo e2e > small; "
+                      "yes 'the restored data is not compressed' | head -c 300000000 > text; "
+                      "ln -s /e2e/no/such/target link; mkdir dir; ln -s dir to-dir; sync; cd /; "
+                      "zfs snapshot \"$ds@e2e\"; echo \"$ds@e2e\"; "
+                      "zfs get -Hp -o value referenced,logicalreferenced \"$ds@e2e\"", timeout=60)
     if r.returncode != 0:
         raise RuntimeError(f"stick: creating the e2e snapshot exited {r.returncode}: {r.stderr[-500:]}")
-    log(f"stick: e2e snapshot {r.stdout.strip()} (1 MiB + 1 small file)")
+    e2e_snap, referenced, logical = r.stdout.split()
+    log(f"stick: e2e snapshot {e2e_snap}: 3 files, 2 links, {int(referenced) / 1e6:.0f} MB stored, {int(logical) / 1e6:.0f} MB uncompressed")
+    if int(logical) < 300e6 or int(referenced) > 50e6:
+        raise RuntimeError(f"stick: the e2e snapshot does not test the RAM pool's size: referenced {referenced}, logicalreferenced {logical}")
     r = ssh_installed("systemctl start sanoid.service; zfs list -H -t snapshot -o name", timeout=180)
     snaps = [ln for ln in r.stdout.splitlines() if "@" in ln]
     log(f"stick: sanoid ran (exit {r.returncode}); {len(snaps)} snapshot(s) on the box"
@@ -920,7 +929,11 @@ def stick_phase(child: pexpect.spawn, qmp: Qmp, tpm: subprocess.Popen, iso: Path
         return out
     offered = [ln.strip() for ln in (child.before or "").splitlines() if re.match(r"\s*\d+\) ", ln)]
     log("stick: datasets offered: " + "; ".join(offered))
-    child.sendline("1")
+    # terra has sanoid's snapshots of tank/docker beside it, so not always the first
+    pick = next((ln.split(")")[0] for ln in offered if f") {e2e_snap.split('@')[0]}:" in ln), None)
+    if pick is None:
+        raise RuntimeError(f"stick: {e2e_snap} is not among the datasets offered: {offered}")
+    child.sendline(pick)
     child.expect(r"Enter to return to the console\.", timeout=int(os.environ.get("E2E_VERIFY_TIMEOUT", "1800")))
     m = re.search(r"(equal|differs|no_files|incomplete|did_not_fit|restore_failed): \d+ files, \d+ equal, \d+ differ, \d+ s", child.before or "")
     log(f"stick: Verify backups said: {m.group(0) if m else (child.before or '')[-400:]}")
@@ -933,6 +946,8 @@ def stick_phase(child: pexpect.spawn, qmp: Qmp, tpm: subprocess.Popen, iso: Path
         raise RuntimeError("stick: the document carries no verify_backups after Verify")
     if v["result"] != "equal":
         raise RuntimeError(f"stick: Verify backups {v['result']}: {v['error']}; differing: {v['differing'][:10]}")
+    if (v["snapshot"], v["files"], v["snapshot_b"]) != (e2e_snap, 5, int(logical)):
+        raise RuntimeError(f"stick: Verify backups compared {v['files']} files and links of {v['snapshot']}, {v['snapshot_b']} B; expected 5 of {e2e_snap}, {logical} B")
     log(f"STICK CONSOLE OK: Unlock, page served, Verify backups equal: {v['files']} files, "
         f"{v['snapshot_b']} B restored into RAM in {v['seconds']} s")
     return out

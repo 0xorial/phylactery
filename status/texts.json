@@ -166,11 +166,11 @@
       "failed": { "glyph": "bad", "text": "probe failed; the document carries no sections", "next": "journalctl -u phylactery-status" }
     },
     "verify_result": {
-      "equal": { "glyph": "ok", "text": "every file restored from the snapshot equals the source", "next": null },
+      "equal": { "glyph": "ok", "text": "every file and symbolic link restored from the snapshot equals the source", "next": null },
       "no_files": { "glyph": "warn", "text": "the snapshot holds no files; nothing compared", "next": "Pick a dataset that holds files: one with only child datasets has none itself." },
       "incomplete": { "glyph": "bad", "text": "a directory could not be listed; the files in it were not compared", "next": "The directory and the cause are in the error. The files counted above are equal." },
       "differs": { "glyph": "bad", "text": "restored files differ from the source", "next": "A file that differs between a snapshot and its restore means the send stream or the RAM pool is wrong, not the data on disk. Scrub the pool and repeat; if it differs again, keep the snapshot name and the file list for the ticket." },
-      "did_not_fit": { "glyph": "warn", "text": "the snapshot is larger than the RAM pool; nothing compared", "next": "Pick a smaller dataset, or run the check on a machine with more memory." },
+      "did_not_fit": { "glyph": "warn", "text": "the snapshot does not fit into the RAM pool; nothing compared", "next": "The RAM pool must hold the data uncompressed, with room for ZFS beside it. Pick a smaller dataset, or run the check on a machine with more memory." },
       "restore_failed": { "glyph": "bad", "text": "the snapshot was not restored and compared", "next": "The step that failed is in the error." }
     },
     "op": {

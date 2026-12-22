@@ -68,7 +68,7 @@ finds a Phylactery install by its partition labels, and offers the operations by
 number. **Unlock with the recovery passphrase** opens every volume read-only and
 imports the pools read-only; that is the recovery-passphrase check. **Verify
 backups** restores the latest snapshot of a dataset into a RAM pool and compares
-every file's checksum with the source. **Install the system** opens the
+every file's checksum and every symbolic link with the source. **Install the system** opens the
 installer (a disk that carries an install is wiped only after you type its
 name). Nothing on the console writes to the disks except Install.
 
