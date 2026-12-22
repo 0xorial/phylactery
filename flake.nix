@@ -227,7 +227,7 @@
       installer-functions = pkgs.runCommand "phylactery-installer-functions" {
         nativeBuildInputs = [ pkgs.util-linux pkgs.procps ];
       } ''
-        bash ${./test/installer-test.sh} ${./bootstrap/installer.sh}
+        bash ${./test/installer-test.sh} ${./bootstrap/installer.sh} ${toString unlock.boot.initrd.availableKernelModules}
         touch $out
       '';
 

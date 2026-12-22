@@ -6,10 +6,12 @@
 # the key of the first; a staged key that opens nothing; an install that stops after the
 # disks are erased and does not say that the machine has no usable system, or says so
 # when nothing was erased; a reboot before the recovery passphrase was read, because an
-# Enter typed during the install answered the question at its end.
+# Enter typed during the install answered the question at its end; disks erased on a machine
+# whose TPM the installed system cannot use, so that it stops at every start.
 # Writes to /tmp/config, /tmp/nixos-flake: run it in the nix sandbox (the flake check
 # installer-functions).
-# Usage: installer-test.sh /path/to/bootstrap/installer.sh
+# Usage: installer-test.sh /path/to/bootstrap/installer.sh MODULE...
+#   MODULE: boot.initrd.availableKernelModules of the installed system
 set -euo pipefail
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -82,6 +84,39 @@ export REFUSES_KEY=/dev/a3
 says "LUKSKEY.BIN does not open /dev/a3" "staged key"
 unset REFUSES_KEY
 
+# --- the TPM, before the disks are touched
+installer="$1"; shift
+initrd_modules=" ${*//-/_} "
+for module in $INITRD_TPM_MODULES; do
+  case "$initrd_modules" in *" $module "*) ;; *) : > "$work/out"; fail "INITRD_TPM_MODULES has $module, the initrd of modules/tpm-unlock.nix does not:$initrd_modules" ;; esac
+done
+# machine WHAT...: a machine that has acpi (the firmware's table), dev (/dev/tpmrm0), sha256
+# (that PCR bank), and the driver of the last argument
+machine() {
+  rm -rf "$work/sys" "$work/dev"; mkdir -p "$work/sys/firmware/acpi/tables" "$work/dev"
+  SYSFS_DIR="$work/sys" DEV_DIR="$work/dev"
+  local tpm="$work/sys/class/tpm/tpm0" x
+  for x in "$@"; do
+    case "$x" in
+      acpi) : > "$work/sys/firmware/acpi/tables/TPM2" ;;
+      dev) : > "$work/dev/tpmrm0"; mkdir -p "$tpm" ;;
+      sha256) mkdir -p "$tpm/pcr-sha256"; : > "$tpm/pcr-sha256/15" ;;
+      *) mkdir -p "$work/sys/module/$x" "$tpm/device/driver"; ln -s "$work/sys/module/$x" "$tpm/device/driver/module" ;;
+    esac
+  done
+}
+tpm_case() { ( require_usable_tpm ) > "$work/out" 2>&1; }
+machine; tpm_case || fail "no TPM listed: refused"
+machine acpi dev sha256 tpm_crb; tpm_case || fail "a TPM that works: refused"
+machine acpi dev sha256; tpm_case || fail "a TPM whose driver is built into the kernel: refused"
+machine acpi; ! tpm_case || fail "a listed TPM without a device: accepted"
+says "The firmware lists a TPM, and Linux has no working device for it." "listed TPM without a device"
+machine acpi dev tpm_tis; ! tpm_case || fail "no SHA-256 PCRs: accepted"
+says "The TPM has no SHA-256 PCRs" "no SHA-256 PCRs"
+says "switch its SHA-256 PCR bank on" "no SHA-256 PCRs"
+machine acpi dev sha256 tpm_tis_spi; ! tpm_case || fail "a driver that the initrd lacks: accepted"
+says "This machine's TPM works through the kernel module tpm_tis_spi" "driver that the initrd lacks"
+
 # --- do_install up to the failure, in a process of its own as on the stick. Its exit
 # code is taken with $?: behind || or ! bash would switch the installer's set -e off.
 install_run() {
@@ -96,6 +131,13 @@ install_run() {
   rc=$?
   set -e
 }
+machine acpi
+install_run
+[ "$rc" = 1 ] || fail "TPM not usable: exit $rc"
+says "The disks were not touched." "TPM not usable"
+says_not "Installing luna" "TPM not usable"
+says_not "disko ran" "TPM not usable"
+machine acpi dev sha256 tpm_tis
 FAIL_AT=eval install_run
 [ "$rc" = 1 ] || fail "evaluation failed: exit $rc"
 says_not "The install stopped before its end" "nothing erased yet"
@@ -156,7 +198,7 @@ finish_start() {
 # finish_end: the terminal closes; its exit code in rc
 finish_end() { rc=0; wait "$term" || rc=$?; exec 8>&-; }
 
-finish_start "$1" '\nab'
+finish_start "$installer" '\nab'
 says "0123456789" "Enter typed during the install"
 says "for d in /dev/disk/by-partlabel/{sys,data1}; do" "Enter typed during the install"
 [ ! -s "$CALLS" ] || fail "Enter typed during the install: went on without an answer: $(tr '\n' ';' < "$CALLS")"
@@ -165,7 +207,7 @@ finish_end
 says_not "These are not" "Enter typed during the install"
 [ "$rc:$(tr '\n' ';' < "$CALLS")" = "0:umount -R /mnt;zpool export -a;reboot;" ] || fail "right answer: exit $rc, $(tr '\n' ';' < "$CALLS")"
 
-finish_start "$1" ""
+finish_start "$installer" ""
 printf '\n' >&8; seen "$question" 2
 printf '0123\n' >&8; seen "$question" 3
 says "$question: 0123" "wrong answers: typed without an echo"

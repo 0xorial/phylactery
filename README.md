@@ -80,7 +80,7 @@ Details, tests and how to add a state: [status/README.md](status/README.md).
 
 ## Prerequisites
 
-**Target hardware:** UEFI, TPM 2.0, Secure Boot capable. Firmware in setup mode before install.
+**Target hardware:** UEFI, TPM 2.0, Secure Boot capable. Firmware in setup mode before install. A TPM that the firmware lists must work in Linux and have its SHA-256 PCR bank on: the installer checks this before it erases anything.
 
 **To build the ISO:**
 

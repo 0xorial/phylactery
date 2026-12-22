@@ -111,6 +111,47 @@ require_secureboot_setup_mode() {
   echo_info "Secure Boot setup mode detected (SetupMode=1) - keys enroll on first boot."
 }
 
+# What Linux shows of the TPM. Overridable for test/installer-test.sh.
+SYSFS_DIR="${SYSFS_DIR:-/sys}"
+DEV_DIR="${DEV_DIR:-/dev}"
+# The TPM drivers in the initrd of the installed system: availableKernelModules in
+# modules/tpm-unlock.nix. The flake check installer-functions compares the two.
+INITRD_TPM_MODULES="tpm_tis tpm_crb"
+
+# HARD REQUIREMENT, before the disks are erased: a TPM that the firmware lists must be one
+# the installed system can use. Else its initrd stops at every start, the first included;
+# the tests are those of `start` in modules/volume-check.nix. Where the firmware lists
+# none, the system starts without one.
+# These are the TPM's device and PCRs under the stick's kernel. The installed system's
+# initrd has fewer drivers than the stick, so the one in use here has to be among them. A
+# difference that this does not show: the same driver failing in the other kernel.
+require_usable_tpm() {
+  local tpm="$SYSFS_DIR/class/tpm/tpm0" module cause fix
+  if [ -e "$DEV_DIR/tpmrm0" ] && [ -e "$tpm/pcr-sha256/15" ]; then
+    [ -e "$tpm/device/driver/module" ] || return 0   # built into the kernel
+    module=$(basename "$(readlink -f "$tpm/device/driver/module")")
+    case " $INITRD_TPM_MODULES " in *" $module "*) return 0 ;; esac
+    cause="This machine's TPM works through the kernel module $module, which the installed system does not load before it opens the disks."
+    fix="Add $module to boot.initrd.availableKernelModules in modules/tpm-unlock.nix and to
+    INITRD_TPM_MODULES in bootstrap/installer.sh, and build the stick again. Or switch the
+    TPM off in the firmware setup."
+  elif [ -e "$DEV_DIR/tpmrm0" ]; then
+    cause="The TPM has no SHA-256 PCRs, and the disk encryption is bound to those."
+    fix="In the firmware setup, switch its SHA-256 PCR bank on, or the TPM off. Save, and run
+    the installer again."
+  elif [ -e "$SYSFS_DIR/firmware/acpi/tables/TPM2" ]; then
+    cause="The firmware lists a TPM, and Linux has no working device for it."
+    fix="In the firmware setup, switch the TPM on or off (names differ: Security Device
+    Support, TPM Device, fTPM, PTT). Save, and run the installer again."
+  else
+    return 0
+  fi
+  echo_err "$cause"
+  echo "    The installed system would stop at every start. The disks were not touched."
+  echo "    $fix"
+  exit 1
+}
+
 # Make systemd-boot default to a given entry id by writing the LoaderEntryDefault
 # EFI variable - the same variable `bootctl set-default` writes and that
 # tpm-auto-enroll later clears with `bootctl set-default ""`. We cannot use
@@ -398,8 +439,10 @@ do_install() {
   local disk2="${3:-}"
 
   # Refuse before touching any disk if the firmware can't reach the secured
-  # end-state (SB enforcing + TPM-bound). Runs ahead of disko on purpose.
+  # end-state (SB enforcing + TPM-bound), or could not start with this TPM. Runs ahead of
+  # disko on purpose.
   require_secureboot_setup_mode
+  require_usable_tpm
   lock_install
 
   # The LUKS volumes of the layout, hosts/<host>/disko.nix.
