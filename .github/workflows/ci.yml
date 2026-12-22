@@ -80,6 +80,10 @@ jobs:
       - run: ./scripts/ci-prep.sh
       - name: This machine offers KVM
         run: ls -l /dev/kvm
+      # The tests with a signed disk image build it with `unshare --map-root-user`, which
+      # Ubuntu 24.04 refuses to a user that is not root.
+      - name: Allow user namespaces for the image build
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run the test
         run: nix build --no-link --no-write-lock-file -L "path:.#checks.x86_64-linux.${{ matrix.test }}"
 
@@ -101,12 +105,6 @@ jobs:
       - uses: cachix/install-nix-action@v32
       - name: This machine offers KVM
         run: ls -l /dev/kvm
-      # The test needs about 7 GB for its disks and cache beside the Nix store.
-      - name: Make room on the disk
-        run: |
-          df -h / | tail -n 1
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h / | tail -n 1
       # The scripts take qemu, swtpm and the firmware from `nixpkgs`: the locked one,
       # not whatever the channel holds on the day of the run.
       - name: Use the nixpkgs of flake.lock
