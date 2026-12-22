@@ -760,6 +760,11 @@ in
       # So it looks at the opened volumes only. by-vdev: zpool status then prints the
       # volume's name. A pool that is not on these volumes needs boot.zfs.pools.<name>.devNodes.
       boot.zfs.devNodes = lib.mkDefault "/dev/disk/by-vdev";
+      # As in the initrd (above): no volume group on a disk somebody plugs in is started by
+      # itself. The link /dev/mapper/NAME of its volume NAME would lead there for whatever
+      # still uses it. A machine that has volume groups of its own sets the whole text with
+      # lib.mkForce: "config {}" and the list of its groups.
+      environment.etc."lvm/lvm.conf".text = "activation/auto_activation_volume_list = []";
       services.udev.extraRules = vdevRules;
       boot.initrd.services.udev.rules = vdevRules;
 

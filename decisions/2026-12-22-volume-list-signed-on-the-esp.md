@@ -52,8 +52,9 @@ authenticated), and the TPM gave the keys of the others to what ran then.
   dependencies, and the journal and the console name the volume.
 - What else the signed system would take from whoever holds the machine is shut:
   - the root is mounted from `/dev/disk/by-vdev/`, a link that only an opened LUKS volume
-    gets, and the initrd activates no LVM volume: one named `mapper/sys-crypt`, on a disk
-    plugged in after the check, took the link `/dev/mapper/sys-crypt`;
+    gets, and neither the initrd nor the running system activates an LVM volume by itself:
+    one named `mapper/sys-crypt`, on a disk plugged in after the check, took the link
+    `/dev/mapper/sys-crypt`;
   - ZFS imports pools from the opened volumes only (`boot.zfs.devNodes`);
   - `systemd.gpt_auto=no`: systemd swapped to a partition of type swap and mounted one of
     type home that somebody added to the root's disk;

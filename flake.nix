@@ -213,6 +213,39 @@
         touch $out
       '';
 
+      # Evaluation only. A consumer with a disk layout of its own, a ZFS root on two disks:
+      # the host module leaves its root device alone, and no assertion fails. And LVM starts
+      # no volume group by itself, in the initrd and in the running system.
+      consumer-evaluation = let
+        eval = name: site: (lib.nixosSystem {
+          inherit system;
+          modules = [ (hostModule name) site {
+            phylactery.disks.disk1 = "virtio-test";
+            users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA evaluation" ];
+          } ];
+        }).config;
+        own = eval "terra" {
+          disko.enableConfig = false;
+          fileSystems = {
+            "/" = { device = "sys/root"; fsType = "zfs"; };
+            "/boot" = { device = "/dev/disk/by-partlabel/disk-disk1-ESP"; fsType = "vfat"; };
+            "/data" = { device = "tank"; fsType = "zfs"; };
+          };
+          tpm-unlock.devices = lib.mkForce (lib.genAttrs [ "sys1-crypt" "sys2-crypt" "data1-crypt" ] (v: "/dev/disk/by-partlabel/${lib.removeSuffix "-crypt" v}"));
+          tpm-unlock.order = lib.mkForce [ "sys1-crypt" "sys2-crypt" "data1-crypt" ];
+        };
+        facts = c: {
+          root = c.fileSystems."/".device;
+          failed = map (a: a.message) (lib.filter (a: !a.assertion) c.assertions);
+          lvm = map (lib.hasInfix "activation/auto_activation_volume_list = []")
+            [ c.boot.initrd.systemd.contents."/etc/lvm/lvm.conf".text c.environment.etc."lvm/lvm.conf".text ];
+        };
+        want = root: { inherit root; failed = [ ]; lvm = [ true true ]; };
+        found = { own = facts own; terra = facts (eval "terra" { }); luna = facts (eval "luna" { }); };
+        expected = { own = want "sys/root"; terra = want "/dev/disk/by-vdev/sys-crypt"; luna = want "/dev/disk/by-vdev/sys-crypt"; };
+      in if found == expected then pkgs.writeText "phylactery-consumer-evaluation" (builtins.toJSON found)
+        else throw "consumer-evaluation: found ${builtins.toJSON found}, expected ${builtins.toJSON expected}";
+
       # status/: schema, texts, fixtures, readers and the console renderer.
       status-tests = pkgs.runCommand "phylactery-status-tests" {
         nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.jsonschema p.pytest ])) ];

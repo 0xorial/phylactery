@@ -15,7 +15,8 @@
     store-crypt = "/dev/disk/by-partlabel/store";
   };
   # disko says /dev/mapper/sys-crypt, a link that another disk can take over (tpm-unlock.nix).
-  fileSystems."/".device = lib.mkForce "/dev/disk/by-vdev/sys-crypt";
+  # A consumer with a disk layout of its own (disko.enableConfig = false) names its own root.
+  fileSystems."/".device = lib.mkIf config.disko.enableConfig (lib.mkForce "/dev/disk/by-vdev/sys-crypt");
   # The order of the unlocks, the root's volume first (modules/volume-check.nix).
   tpm-unlock.order = [ "sys-crypt" "store-crypt" ];
 
