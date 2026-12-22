@@ -107,9 +107,9 @@ in, both with the recovery passphrase:
 
 ### When the initrd cannot start the system
 
-`THE BOOT STOPS HERE. The initrd could not start the system` names the units that failed
-and the end of their journal, for example a root file system that does not mount or a root
-pool that is not found. The machine powers off after a minute.
+`THE BOOT STOPS HERE. The initrd could not start the system` names the units that failed,
+the last lines each wrote and the kernel's last errors, for example a root file system that
+does not mount or a root pool that is not found. The machine powers off after a minute.
 
 - After an update: an older entry of the boot menu.
 - Else the installer stick, with the recovery passphrase (Secure Boot off for it, see

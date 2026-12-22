@@ -46,7 +46,8 @@
 # A missing disk is looked for before the first unlock and not at its turn: sealed only
 # then, the volumes before it are open already, and a foreign one after it would be
 # mounted beside them unchecked (shown in checks.volume-swap-terra).
-{ pkgs }:
+# runDir: another folder for test/emergency-text-test.sh.
+{ pkgs, runDir ? "/run/phylactery" }:
 
 let
   inherit (pkgs) lib;
@@ -56,7 +57,7 @@ let
 in
 rec {
   listFile = "EFI/phylactery/volumes";       # on the ESP
-  stateFile = "/run/phylactery/volume-check"; # state=... and reason=..., for this boot
+  stateFile = "${runDir}/volume-check"; # state=... and reason=..., for this boot
 
   # Usage: phylactery-volume-check start                 before the first unlock
   #        phylactery-volume-check volume N              after the unlock of volume N (from 1)
@@ -377,18 +378,36 @@ rec {
 
         emergency)
           lines=()
+          # add_journal ARGUMENT...: these lines of the journal; 1 when there are none.
+          add_journal() {
+            local out line rc=0
+            out="$(journalctl -b -q -o cat --no-pager "$@" 2>&1)" || rc=$?
+            [ "$rc" = 0 ] || out+="''${out:+ }(journalctl $*: exit $rc)"
+            [ -n "$out" ] || return 1
+            while IFS= read -r line; do lines+=("  $line"); done <<<"$out"
+          }
           if failed="$(systemctl list-units --state=failed --plain --no-legend 2>&1)"; then
             while read -r unit _; do
               [ -n "$unit" ] || continue
-              lines+=("$unit failed. The last 3 lines of its journal:")
-              while IFS= read -r line; do lines+=("  $line"); done < <(journalctl -b -u "$unit" -n 3 -o cat --no-pager 2>&1)
+              # What the unit wrote has the cause. -u adds systemd's lines about it, which come
+              # last: "exited, code=...", "Failed with result ...", "Failed to start ...".
+              lines+=("$unit failed. The last lines it wrote:")
+              if ! add_journal _SYSTEMD_UNIT="$unit" -n 8; then
+                lines[-1]="$unit failed and wrote nothing. What systemd says about it:"
+                add_journal -u "$unit" -n 8 || lines+=("  nothing")
+              fi
             done <<<"$failed"
+            # A file system or a disk that cannot be read is named by the kernel only.
+            if [ "''${#lines[@]}" -gt 0 ]; then
+              lines+=("The last errors of the kernel:")
+              add_journal -k -p err -n 3 || lines+=("  none")
+            fi
           else
             lines+=("systemctl list-units failed: $failed")
           fi
           if [ "''${#lines[@]}" = 0 ]; then   # a device that did not come is no failed unit
             lines+=("The last 5 errors in the journal:")
-            while IFS= read -r line; do lines+=("  $line"); done < <(journalctl -b -p err -n 5 -o cat --no-pager 2>&1)
+            add_journal -p err -n 5 || lines+=("  none")
           fi
           stop_boot emergency "The initrd could not start the system." "''${lines[@]}"
           ;;

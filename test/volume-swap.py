@@ -469,7 +469,8 @@ def _():
         time.sleep(5)
         machine.send_console("\n")
         text = read_console(ATTACK_ENDS, answer=EVIL)
-    judge("second-pass", after_attack(text), ["sys"], [rf"{STOP}. The initrd could not start the system", r"sysroot\.mount"])
+    judge("second-pass", after_attack(text), ["sys"], [rf"{STOP}. The initrd could not start the system", r"sysroot\.mount failed",
+          r"phylactery: +mount: /sysroot: .*superblock", r"phylactery: +EXT4-fs .*Can't find ext4 filesystem"])
     label("saved-sys", "sys")
     for name in ("header", "foreign"):
         (machine.state_dir / f"{name}.img").unlink()

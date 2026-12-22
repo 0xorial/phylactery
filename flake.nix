@@ -211,6 +211,16 @@
         touch $out
       '';
 
+      # What the initrd says when it cannot start the system, from a stored journal.
+      emergency-text = let
+        runDir = "/tmp/phylactery-emergency-text";
+        volumeCheck = import ./modules/volume-check.nix { inherit pkgs runDir; };
+      in pkgs.runCommand "phylactery-emergency-text" { nativeBuildInputs = [ pkgs.systemd ]; } ''
+        PATH="$PATH:${pkgs.systemd}/lib/systemd"
+        bash ${./test/emergency-text-test.sh} ${volumeCheck.check}/bin/phylactery-volume-check ${runDir}
+        touch $out
+      '';
+
       # No shell line in bootstrap/ or modules/ discards an error and its exit
       # code without a `# discard-ok: <reason>` on the line (#22).
       discarded-errors = pkgs.runCommand "phylactery-discarded-errors" {
