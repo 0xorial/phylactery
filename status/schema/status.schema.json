@@ -57,7 +57,7 @@
     "enum_replication_role": { "enum": ["sender", "receiver", "none"] },
     "enum_result_source": { "enum": ["journal", "installed_journal"], "description": "journal = this boot's journal; installed_journal = the installed system's journal read from its opened sys volume on the stick" },
     "enum_probe_state": { "enum": ["ok", "partial", "failed"] },
-    "enum_verify_result": { "enum": ["equal", "differs", "did_not_fit", "restore_failed"] },
+    "enum_verify_result": { "enum": ["equal", "differs", "no_files", "incomplete", "did_not_fit", "restore_failed"], "description": "equal: at least one file was compared, every directory was listed and no file differs. incomplete: the files compared are equal, a directory was not listed." },
     "enum_op": { "enum": ["unlock", "install", "verify_backups", "shell", "reboot"], "description": "operations the console offers; menus per volume state are in texts.json" },
 
     "read_ok": { "type": "object", "additionalProperties": false, "required": ["ok"], "properties": { "ok": { "const": true } } },

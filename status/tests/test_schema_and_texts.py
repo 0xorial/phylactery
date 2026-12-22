@@ -37,7 +37,7 @@ NOT_IN_FIXTURES = {
     "scrub_state": {"canceled"},
     "unit_result": set(),
     "probe_state": {"failed"},        # written by document.py, tested there
-    "verify_result": {"did_not_fit", "restore_failed"},
+    "verify_result": {"did_not_fit", "restore_failed", "no_files", "incomplete"},   # the layout of differs with other words
     "bind_failure": {"unknown"},
     "enroll_failure": {"not_setup_mode", "unknown"},
     "stage": {"boot1_keys_enrolled"},

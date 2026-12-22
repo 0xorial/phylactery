@@ -919,7 +919,7 @@ def stick_phase(child: pexpect.spawn, qmp: Qmp, tpm: subprocess.Popen, iso: Path
     log("stick: datasets offered: " + "; ".join(offered))
     child.sendline("1")
     child.expect(r"Enter to return to the console\.", timeout=int(os.environ.get("E2E_VERIFY_TIMEOUT", "1800")))
-    m = re.search(r"(equal|differs|did_not_fit|restore_failed): \d+ files, \d+ equal, \d+ differ, \d+ s", child.before or "")
+    m = re.search(r"(equal|differs|no_files|incomplete|did_not_fit|restore_failed): \d+ files, \d+ equal, \d+ differ, \d+ s", child.before or "")
     log(f"stick: Verify backups said: {m.group(0) if m else (child.before or '')[-400:]}")
     child.sendline("")
     screen = console_screen(child, timeout=120)
