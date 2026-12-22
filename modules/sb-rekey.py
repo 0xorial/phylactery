@@ -130,6 +130,7 @@ class Machine:
         self.pki, self.profile = Path(cfg["pki"]), Path(cfg["profile"])
         self.esps = [Path(e) for e in cfg["esps"]]
         self.install, self.volumes, self.db_key = cfg["install"], cfg["volumes"], cfg["db_key"]
+        self.marker = Path(cfg["marker"])   # on a machine whose keys signed a lab image
         self.efivars, self.run_dir = Path(cfg.get("efivars", "/sys/firmware/efi/efivars")), Path(cfg.get("run", "/run"))
         self.keys, self.rekey = self.pki / "keys", self.pki / "rekey"
         self.other = self.rekey / "keys"
@@ -411,6 +412,12 @@ def go_on(m):
         if shut:
             raise Failure(f"after tpm-enroll the TPM still does not open {', '.join(shut)} at the next start{': ' + why if why else ''}. "
                           "The old keys are kept. Run phylactery-sb-rekey again.")
+    # Before the old keys go: an interruption in between runs through here again.
+    lab = facts(m.run_dir / "booted-system").get("lab") == "1"
+    if m.marker.exists() and not lab:
+        remove(m.marker)
+        run(["sync", "-f", m.marker.parent])
+        print(f"No image of the lab configuration starts here any more: {m.marker} removed.")
     forget(m)
     print("""
 The firmware holds the new keys only, every volume is bound to the TPM under them, and the
@@ -449,7 +456,26 @@ def undo(m):
 
 
 def check_switch(m, system, action):
-    """NixOS runs this before a switch signs or activates anything; exit 1 stops it."""
+    """NixOS runs this before a switch signs or activates anything; exit 1 stops it.
+    A lab image opens the initrd shell. Signed with the keys of a production machine it would open
+    that machine's disks, for as long as the keys are in its firmware."""
+    lab = facts(system).get("lab") == "1"
+    if lab and not m.marker.exists():
+        raise Failure(f"this is a lab configuration (phylactery.lab: a root shell in the initrd), and this machine is not marked as a lab "
+                      f"machine ({m.marker} is missing). Signed with this machine's keys it would open its disks to anybody at the "
+                      "console. Nothing was signed or activated. Use the configuration without -lab. An installer run with "
+                      "PHYLACTERY_LAB=1 makes a lab machine. If a lab image was signed here before, replace the keys: phylactery-sb-rekey.")
+    if m.marker.exists() and not lab:
+        raise Failure(f"this machine is marked as a lab machine ({m.marker}): its keys have signed lab images, which open the initrd "
+                      "shell, and those would go on starting beside a production system. Nothing was signed or activated. The way out "
+                      "is new Secure Boot keys: NIXOS_NO_CHECK=1 nixos-rebuild boot with this configuration, reboot, then "
+                      "phylactery-sb-rekey, which removes the marker at its end (docs/sb-rekey.md).")
+    if action in ("switch", "boot") and not lab:
+        # nixos-rebuild puts a system into the profile before it asks here, and leaves it there.
+        refused = [str(n) for n, link in sorted(m.links().items()) if facts(link).get("lab") == "1"]
+        if refused:
+            raise Failure(f"generation {', '.join(refused)} of the system profile is a lab configuration; this switch would sign it. "
+                          f"Nothing was signed or activated. Delete it: nix-env -p {m.profile} --delete-generations {' '.join(refused)}")
     if action in ("switch", "boot") and m.swapped():
         raise Failure(f"new Secure Boot keys are on their way into this machine ({m.rekey}). An image signed now would carry the new "
                       "signature alone, and not start while the firmware holds the old keys. Nothing was signed or activated. "

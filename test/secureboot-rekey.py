@@ -89,6 +89,20 @@ with subtest("generation 1 installed and enrolled; generation 2 beside it, both 
     t.assertEqual(len(on_esp()), 4)
     machine.succeed("cp -r /boot/EFI /root/saved")
 
+with subtest("a lab configuration on this machine, a production one on a lab machine: refused before an image is signed"):
+    before = machine.succeed("cd /boot && find EFI loader -type f | sort | xargs sha256sum")
+    rc, out = add_generation(9, SYSTEMS["lab"])
+    t.assertEqual((rc != 0, "not marked as a lab machine" in out, "replace the keys: phylactery-sb-rekey" in out), (True, True, True), out)
+    # nixos-rebuild leaves the refused system in the profile: the next switch would sign it.
+    machine.succeed(f"ln -sfn system-2-link {PROFILE}")
+    rc, out = machine.execute(f"{SYSTEMS['second']}/bin/switch-to-configuration boot 2>&1")
+    t.assertEqual((rc != 0, "--delete-generations 9" in out), (True, True), out)
+    machine.succeed(f"rm {PROFILE}-9-link && touch /etc/phylactery/lab")
+    rc, out = machine.execute(f"{SYSTEMS['second']}/bin/switch-to-configuration boot 2>&1")
+    t.assertEqual((rc != 0, "marked as a lab machine" in out, "then phylactery-sb-rekey" in out), (True, True, True), out)
+    machine.succeed("rm /etc/phylactery/lab")
+    t.assertEqual(machine.succeed("cd /boot && find EFI loader -type f | sort | xargs sha256sum"), before)
+
 with subtest("before: the saved image of generation 1 starts and gets the keys from the TPM"):
     text = power_on(saved=True)
     t.assertNotIn(PROMPT, text)

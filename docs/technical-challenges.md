@@ -349,7 +349,9 @@ what each "profile" means.
   the locked-root prompt of systemd starts the initrd again on Enter); only
   `<host>-<system>-lab` opens the shell, and `scripts/e2e-prefetch.sh` installs
   that variant (`E2E_LAB=0` to test the production closure instead).
-  `PHYLACTERY_LAB=1 installer` does the same for a hand-run VM install.
+  `PHYLACTERY_LAB=1 installer` does the same for a hand-run VM install. A lab image signed with the
+  keys of a production machine opens its disks, so a machine is one or the other: `/etc/phylactery/lab`
+  ([sb-rekey.md](sb-rekey.md#lab-and-production)).
 - **Note:** headless hosts never lost anything here - there is no console to read
   that shell from. If a console-recoverable production host is ever wanted, set a
   hash (`mkpasswd -m yescrypt`) rather than `true`; it ships in the initrd on the

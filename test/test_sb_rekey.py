@@ -94,7 +94,8 @@ class Box:
         (self.profiles / "system").symlink_to(f"system-{NUMBER}-link")
         (root / "run/booted-system").symlink_to(root / f"system-{NUMBER}")
         self.firmware(sets / "old", sb=1)
-        self.cfg = {"pki": str(self.pki), "db_key": str(self.pki / "keys/db/db.key"), "profile": str(self.profiles / "system"), "esps": [str(self.esp)],
+        self.cfg = {"pki": str(self.pki), "db_key": str(self.pki / "keys/db/db.key"), "profile": str(self.profiles / "system"), "marker": str(root / "lab"),
+                    "esps": [str(self.esp)],
                     "install": str(root / "bin/lzbt"), "volumes": [["sys", "/dev/sys"], ["data", "/dev/data"]], "efivars": str(self.efi), "run": str(root / "run")}
         for n in (2, 3, NUMBER):
             subprocess.run([root / "bin/lzbt", "--public-key", sets / "old/db/db.pem", "--private-key", sets / "old/db/db.key", self.esp,
@@ -104,10 +105,10 @@ class Box:
         self.saved = root / "saved.efi"
         shutil.copy(next((self.esp / "EFI/Linux").glob("nixos-generation-2-*")), self.saved)
 
-    def generation(self, n, volume_check="1"):
+    def generation(self, n, volume_check="1", lab="0"):
         system = self.root / f"system-{n}"
         system.mkdir(exist_ok=True)
-        (system / "phylactery-build").write_text(f"volume-check={volume_check}\n")
+        (system / "phylactery-build").write_text(f"volume-check={volume_check}\nlab={lab}\n")
         if not (self.profiles / f"system-{n}-link").is_symlink():
             (self.profiles / f"system-{n}-link").symlink_to(system)
 
@@ -265,6 +266,7 @@ def points(what, monkeypatch, make):
         box = make(n)
         if what != "first":
             assert box.main() == (0, "")
+        (box.root / "lab").touch()
         if what == "second":
             box.firmware(box.sets / "new", sb=1)
         if not cut_at(box, monkeypatch, n, lambda: box.main(*(["--undo"] if what == "undo" else []))):
@@ -282,9 +284,14 @@ def test_power_lost_at_every_step(tmp_path, key_sets, monkeypatch, what):
         assert (box.pki / "keys/db/db.key").exists(), f"cut {n}: no key set"
         assert box.starts(), f"cut {n}: the firmware refuses what is on the ESP"
         # A switch in this state signs with <pki>/keys: refused, or an image that starts now.
+        marked = (box.root / "lab").exists()
+        (box.root / "lab").unlink(missing_ok=True)
         db = tool.certificates((box.efi / f"db-{GUID['db']}").read_bytes()[4:])
         refused = box.main("--check-switch", str(box.root / f"system-{NUMBER}"), "boot")[0] == 1
         assert refused or tool.der(box.pki / "keys/db/db.pem") in db, f"cut {n}: a switch would sign with a key that is not enrolled"
+        if marked:
+            (box.root / "lab").touch()
+        assert marked or tool.Machine(box.cfg).enrolled(key_sets / "new") == ["PK", "KEK", "db"], f"cut {n}: the marker went too early"
         if what == "undo":
             if (box.pki / "rekey").exists():
                 assert box.main("--undo") == (0, ""), f"cut {n}"
@@ -299,7 +306,7 @@ def test_power_lost_at_every_step(tmp_path, key_sets, monkeypatch, what):
             assert box.main() == (0, ""), f"cut {n}"
         else:   # only the leftover rekey.done: the next run, here one that is refused, deletes it
             box.main(answer="no")
-        assert not list(box.pki.glob("rekey*")), f"cut {n}"
+        assert not list(box.pki.glob("rekey*")) and not (box.root / "lab").exists(), f"cut {n}"
         assert not signed_by(box.saved, box.pki / "keys") and box.starts() and len(box.images()) == 2
 
 
@@ -351,6 +358,39 @@ def test_a_switch_waits_for_the_end(box):
     assert box.main("--check-switch", str(box.root / f"system-{NUMBER}"), "boot")[0] == 1
     assert box.main() == (0, "")
     assert box.main("--check-switch", str(box.root / f"system-{NUMBER}"), "boot") == (0, "")
+
+
+def test_lab_and_production_do_not_share_keys(box):
+    """Lab or production, marker or none, as docs/sb-rekey.md has the table."""
+    def switch(n, action="switch"):
+        before = box.everything()
+        rc, why = box.main("--check-switch", str(box.root / f"system-{n}"), action)
+        assert box.everything() == before
+        return why if rc else "passed"
+    box.generation(9, lab="1")
+    (box.profiles / "system-9-link").unlink()
+    assert switch(NUMBER) == "passed"              # production, no marker: every install so far
+    for action in ("switch", "boot", "test"):
+        assert "not marked as a lab machine" in switch(9, action) and "phylactery-sb-rekey" in switch(9, action)
+    box.generation(9, lab="1")                     # what nixos-rebuild leaves after that refusal
+    assert "--delete-generations 9" in switch(NUMBER, "boot")
+    (box.profiles / "system-9-link").unlink()
+    (box.root / "lab").touch()
+    assert switch(9) == "passed"
+    assert "NIXOS_NO_CHECK=1 nixos-rebuild boot" in switch(NUMBER) and "phylactery-sb-rekey" in switch(NUMBER)
+    # The way out, with the production generation the running one; a lab machine keeps its marker.
+    assert box.main() == (0, "")
+    box.firmware(box.sets / "new", sb=1)
+    assert box.main() == (0, "") and not (box.root / "lab").exists()
+    assert switch(NUMBER) == "passed"
+
+
+def test_a_lab_machine_stays_one(box):
+    box.generation(NUMBER, lab="1")
+    (box.root / "lab").touch()
+    assert box.main() == (0, "")
+    box.firmware(box.sets / "new", sb=1)
+    assert box.main() == (0, "") and (box.root / "lab").exists()
 
 
 def test_a_switch_at_work_is_not_disturbed(box):

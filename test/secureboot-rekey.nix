@@ -25,5 +25,6 @@ import ./volume-swap.nix {
   extraSystems = target: pkgs.lib.mapAttrs (_: module: (target.extendModules { modules = [ module ]; }).config.system.build.toplevel) {
     second = { environment.etc."test-generation".text = "2"; };
     third = { environment.etc."test-generation".text = "3"; };
+    lab = { phylactery.lab = true; };
   };
 }

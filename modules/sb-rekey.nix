@@ -12,6 +12,7 @@ let
     pki = lz.pkiBundle;
     db_key = lz.privateKeyFile;
     profile = "/nix/var/nix/profiles/system";
+    marker = "/etc/phylactery/lab";
     esps = [ config.boot.loader.efi.efiSysMountPoint ] ++ lz.extraEfiSysMountPoints;
     install = pkgs.writeShellScript "lzbt-install" ''${lz.installCommand} "$@"'';
     volumes = map (name: [ name config.tpm-unlock.devices.${name} ]) config.tpm-unlock.order;
@@ -33,10 +34,11 @@ in
     environment.systemPackages = [ rekey ];
 
     # What a system says about itself, for tools that look at other generations than the
-    # running one. volume-check: its initrd checks the volumes (#12).
+    # running one. volume-check: its initrd checks the volumes (#12). lab: phylactery.lab.
     system.systemBuilderCommands = ''
       cat > $out/phylactery-build <<'E'
       volume-check=${if config.boot.initrd.systemd.services ? phylactery-volume-check then "1" else "0"}
+      lab=${if config.phylactery.lab then "1" else "0"}
       E
     '';
 

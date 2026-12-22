@@ -7,7 +7,8 @@
 # disks are erased and does not say that the machine has no usable system, or says so
 # when nothing was erased; a reboot before the recovery passphrase was read, because an
 # Enter typed during the install answered the question at its end; disks erased on a machine
-# whose TPM the installed system cannot use, so that it stops at every start.
+# whose TPM the installed system cannot use, so that it stops at every start; a lab system
+# installed without the marker that keeps its keys apart from production, or production with it.
 # Writes to /tmp/config, /tmp/nixos-flake: run it in the nix sandbox (the flake check
 # installer-functions).
 # Usage: installer-test.sh /path/to/bootstrap/installer.sh MODULE...
@@ -23,6 +24,7 @@ says_not() { ! grep -qF -- "$1" "$work/out" || fail "$2: says: $1"; }
 # shellcheck source=/dev/null
 source "$1"
 PASS_FILE="$work/luks-password" INSTALL_LOCK="$work/lock" RECORD_FILE="$work/mnt/record"
+export LAB_MARKER="$work/mnt/etc/phylactery/lab"
 
 mkdir "$work/bin"
 stub() { { printf '#!%s\n' "$BASH"; cat; } > "$work/bin/$1"; chmod +x "$work/bin/$1"; }
@@ -46,12 +48,17 @@ esac
 S
 stub nix <<'S'
 [ "${FAIL_AT:-}" != eval ] || { echo "error: attribute missing" >&2; exit 1; }
-echo "$DISKO"
+case "$*" in "store cat"*) echo "volume-check=1"; echo "lab=$PREBUILT_LAB" ;; *) echo "$DISKO" ;; esac
 S
+stub nix-store <<<'exit 0'
 stub nixos-install <<'S'
+if [ -s "$LAB_MARKER" ]; then echo "marked as a lab machine"; fi
 [ "${FAIL_AT:-}" != nixos-install ] || { echo "error: disk full" >&2; exit 4; }
 S
-stub curl <<<'exit 7'
+stub curl <<'S'
+[ -n "${PREBUILT_LAB:-}" ] || exit 7
+case "$*" in */disko-script-*) echo "$DISKO" ;; */toplevel-*) echo /nix/store/system ;; esac
+S
 stub ip <<<'exit 0'
 printf 'echo disko ran\n' > "$work/disko"
 export CALLS="$work/calls" DISKO="$work/disko" PATH="$work/bin:$PATH"
@@ -147,6 +154,18 @@ says "The install stopped before its end (exit 4" "nixos-install failed"
 says "a: erased, and no usable system on it." "nixos-install failed"
 says "Run 'installer' again" "nixos-install failed"
 says_not "$RECOVERY_PASSPHRASE" "nixos-install failed"
+says_not "marked as a lab machine" "production"
+PHYLACTERY_LAB=1 FAIL_AT=nixos-install install_run
+says "marked as a lab machine" "PHYLACTERY_LAB=1"
+rm "$LAB_MARKER"
+for PREBUILT_LAB in 1 0; do   # the e2e's way: the system comes from its cache
+  export PREBUILT_LAB
+  LOCAL_CACHE=cache FAIL_AT=nixos-install install_run
+  says "Installing NixOS (pre-built system: /nix/store/system)" "pre-built, lab=$PREBUILT_LAB"
+  if [ "$PREBUILT_LAB" = 1 ]; then says "marked as a lab machine" "pre-built lab system"; rm "$LAB_MARKER"
+  else says_not "marked as a lab machine" "pre-built production system"; fi
+done
+unset PREBUILT_LAB
 UNREADABLE=/dev/a3 install_run
 [ "$rc" = 1 ] || fail "volume missing: exit $rc"
 says "The install stopped before its end (exit 1" "volume missing"

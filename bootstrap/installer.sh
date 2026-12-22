@@ -42,6 +42,7 @@ RECOVERY_PASSPHRASE="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
 PASS_FILE="/tmp/luks-password"
 FIRSTBOOT_KEY_BYTES=32
 RECORD_FILE=/mnt/etc/phylactery/recovery-passphrase-never-on-esp   # modules/tpm-unlock.nix, recordFile
+LAB_MARKER="/mnt/etc/phylactery/lab"   # modules/sb-rekey.nix reads it
 
 # One install at a time: PASS_FILE, /mnt and the flake copy in /tmp have fixed paths, and
 # the console runs on three terminals beside SSH.
@@ -422,6 +423,16 @@ add_recovery_slot() {
   echo_info "Recovery passphrase added to $expected volumes and tested on each."
 }
 
+# Marks the new system as a lab machine when it is one ($1 = 1). Lab and production systems never
+# sign with the same Secure Boot keys: a lab one refuses to activate without this file, a
+# production one where it is (modules/sb-rekey.py, check_switch). nixos-install activates, so
+# it is written before.
+mark_lab_machine() {
+  [ "$1" = 1 ] || return 0
+  install -d -m755 "$(dirname "$LAB_MARKER")"
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) installer" > "$LAB_MARKER"
+}
+
 # stage_firstboot_key DIR: put the first-boot key on the ESP mounted at DIR, and try that
 # copy on every volume: the first boot has nothing else to unlock them with.
 stage_firstboot_key() {
@@ -534,7 +545,8 @@ EOF
   # disk. The e2e gets it through the pre-built closure (scripts/e2e-prefetch.sh,
   # E2E_LAB); this env var is for debugging a hand-run install in a VM.
   HOST_ATTR="$host-$ARCH"
-  if [ "${PHYLACTERY_LAB:-0}" = 1 ]; then
+  LAB="${PHYLACTERY_LAB:-0}"
+  if [ "$LAB" = 1 ]; then
     HOST_ATTR="$host-$ARCH-lab"
     echo_warn "PHYLACTERY_LAB=1 - installing $HOST_ATTR (initrd emergency shell OPEN; not for real hardware)."
   fi
@@ -585,6 +597,10 @@ download-buffer-size = 67108864"
       echo_warn "FATAL: hermetic cache does not publish disko-script-$host"; exit 1; }
     SYSTEM_TOPLEVEL=$(curl -sf "http://$LOCAL_CACHE/toplevel-$host") && [ -n "$SYSTEM_TOPLEVEL" ] || {
       echo_warn "FATAL: hermetic cache does not publish toplevel-$host"; exit 1; }
+    # The system was chosen outside this guest: it says itself whether it is a lab one.
+    build=$(nix store cat --store "http://$LOCAL_CACHE" "$SYSTEM_TOPLEVEL/phylactery-build") || {
+      echo_warn "FATAL: $SYSTEM_TOPLEVEL/phylactery-build not read from the hermetic cache"; exit 1; }
+    LAB=$(sed -n 's/^lab=//p' <<<"$build")
     echo_info "Partitioning disks (pre-evaluated: $DISKO_SCRIPT)..."
     nix-store --realise "$DISKO_SCRIPT" >/dev/null
     # The script was evaluated OUTSIDE this guest — refuse to run it against a
@@ -594,6 +610,7 @@ download-buffer-size = 67108864"
     trap install_not_finished EXIT
     bash "$DISKO_SCRIPT"
     add_recovery_slot "${#VOLUMES[@]}" "$disk1" "$disk2"
+    mark_lab_machine "$LAB"
     echo_info "Installing NixOS (pre-built system: $SYSTEM_TOPLEVEL)..."
     nixos-install --system "$SYSTEM_TOPLEVEL" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
   else
@@ -605,6 +622,7 @@ download-buffer-size = 67108864"
     add_recovery_slot "${#VOLUMES[@]}" "$disk1" "$disk2"
 
     # Install NixOS (NIX_CONFIG ensures daemon uses local cache)
+    mark_lab_machine "$LAB"
     echo_info "Installing NixOS..."
     nixos-install --flake "$FLAKE_DIR#$HOST_ATTR" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
   fi

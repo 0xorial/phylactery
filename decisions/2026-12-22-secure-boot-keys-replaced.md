@@ -26,6 +26,7 @@ disks: those from before the volumes were checked, and lab images with an open s
   still has the old key beside the new one is a failure, not an end.
 - The order is such that each interruption leaves a machine that starts. The two key sets
   change places in one rename.
+- Lab and production machines do not share keys: `/etc/phylactery/lab`, checked before each switch.
 
 ## Rejected
 
@@ -44,3 +45,5 @@ disks: those from before the volumes were checked, and lab images with an open s
 - Two starts ask for the recovery passphrase: the one in setup mode, and the first with the new keys.
 - No older generation to go back to until the next update.
 - An old LUKS header has the old TPM slot: new backups, and the old ones destroyed (#6).
+- An install from before this change has no marker and counts as production; a lab VM from before it refuses its next switch
+  until it is installed again.

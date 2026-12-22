@@ -80,3 +80,27 @@ the firmware holds the old keys: for a firmware that offers no way to delete the
 
 `THE OLD KEYS ARE NOT GONE`: the firmware holds old and new keys. The old images still start.
 Nothing was bound and the old private keys are kept: delete the keys in the firmware setup again.
+
+## Lab and production
+
+A lab configuration (`phylactery.lab`, the `<host>-<system>-lab` ones) has an open root shell in the initrd. Signed with
+the keys of a production machine, it opens that machine's disks. `/etc/phylactery/lab` marks a machine
+whose keys sign lab images; `PHYLACTERY_LAB=1 installer` writes it. Checked before a switch signs or activates anything:
+
+| | without the marker | with the marker |
+|---|---|---|
+| production configuration | passes | refused |
+| lab configuration | refused | passes |
+
+A refused configuration stays in the system profile. A lab one there is refused at the next switch as
+well, with the command that deletes it.
+
+From lab to production, with new keys as the last step:
+
+```bash
+NIXOS_NO_CHECK=1 nixos-rebuild boot --flake <the production configuration>
+systemctl reboot
+phylactery-sb-rekey                    # the procedure above; its second run removes the marker
+```
+
+`NIXOS_NO_CHECK=1` leaves out NixOS's other checks before a switch too.
