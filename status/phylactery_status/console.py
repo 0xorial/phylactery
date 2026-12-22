@@ -101,6 +101,9 @@ def render_sections(doc: dict, texts: dict, now: datetime) -> list[str]:
                 for line in (ft["next"] or "").splitlines():
                     L.append(f"    {line}")
         L.append(f"  Secure Boot {e['secure_boot'][u['secure_boot']]['text']}; first-boot key {e['esp_key'][u['esp_key']]['text']}")
+        k = u["secure_boot_keys"]
+        L.append(f"  Secure Boot keys {'made ' + fmt_ts(k['created']) + ', ' if k['created'] else ''}{e['secure_boot_keys'][k['state']]['text']}; "
+                 f"signed images on the ESP: {'not read' if u['signed_images'] is None else u['signed_images']}")
         L.append(f"  Recovery passphrase {e['passphrase_record'][u['passphrase_record']]['text']}")
         c = u["volume_check"]
         ct = _t(texts, "volume_check", c["state"])

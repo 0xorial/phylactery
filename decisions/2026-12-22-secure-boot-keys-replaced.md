@@ -47,3 +47,5 @@ disks: those from before the volumes were checked, and lab images with an open s
 - An old LUKS header has the old TPM slot: new backups, and the old ones destroyed (#6).
 - An install from before this change has no marker and counts as production; a lab VM from before it refuses its next switch
   until it is installed again.
+- The status document says when the keys were made and how many signed images are on the ESP. It does not know
+  whether an image elsewhere is still valid.

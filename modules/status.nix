@@ -30,6 +30,7 @@ let
     devices = config.tpm-unlock.devices;
     unlock_order = config.tpm-unlock.order;
     first_boot_key_file = config.tpm-unlock.firstBootKeyFile;
+    secure_boot_cert = config.boot.lanzaboote.publicKeyFile;
     pools = lib.attrNames (config.disko.devices.zpool or { });
     snapshots = lib.mapAttrsToList (name: d: { dataset = name; expected_every = everyOf d; }) snapshotDatasets;
     replication =
@@ -76,7 +77,7 @@ in
     systemd.services.phylactery-status = {
       description = "Phylactery: write the status document /run/phylactery/status.json";
       after = [ "tpm-unlock-status.service" "secureboot-enroll.service" "tpm-auto-enroll.service" "zfs.target" ];
-      path = with pkgs; [ zfs cryptsetup systemd iproute2 util-linux coreutils (import ./volume-check.nix { inherit pkgs; }).list ];
+      path = with pkgs; [ zfs cryptsetup openssl systemd iproute2 util-linux coreutils (import ./volume-check.nix { inherit pkgs; }).list ];
       environment.ESP = dirOf config.tpm-unlock.firstBootKeyFile;
       serviceConfig = {
         Type = "oneshot";

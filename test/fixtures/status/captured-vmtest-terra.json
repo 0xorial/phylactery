@@ -42,6 +42,11 @@
       "secure_boot": "not_read",
       "esp_key": "absent",
       "passphrase_record": "no_record",
+      "secure_boot_keys": {
+        "state": "not_read",
+        "created": null
+      },
+      "signed_images": null,
       "volume_check": {
         "state": "no_record",
         "reason": null

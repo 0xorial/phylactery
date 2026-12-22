@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import logging
+import ssl
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import ProbeConfig
@@ -23,6 +25,7 @@ from .systemd import LiveJournal, OfflineJournal
 log = logging.getLogger("phylactery.status.unlock")
 
 EFI_GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+DB_VAR = "db-d719b2cb-3d3a-4596-a3bc-dad00e67656f"
 EFIVARS = Path("/sys/firmware/efi/efivars")
 UNITS = ("secureboot-enroll", "tpm-auto-enroll")
 PASSPHRASE_RECORD = Path("etc/phylactery/recovery-passphrase-never-on-esp")   # modules/tpm-unlock.nix, recordFile
@@ -161,6 +164,50 @@ def read_next_start(cfg: ProbeConfig, runner: Runner) -> tuple[dict, str | None]
     return {"state": "passphrase" if shut else "unattended", "volumes": shut}, None
 
 
+def read_secure_boot_keys(cert: Path, efivars: Path | None, runner: Runner) -> tuple[dict, tuple[str, str] | None]:
+    """When the present Secure Boot keys were made (the certificate's notBefore) and whether the
+    firmware's db holds them; with it (operation, why) when one of the two was not read."""
+    c = runner(["openssl", "x509", "-noout", "-startdate", "-in", str(cert)], timeout=60)
+    if not c.ok:
+        return {"state": "not_read", "created": None}, (f"read {cert}", c.describe())
+    try:
+        made = datetime.strptime(c.stdout.strip().removeprefix("notBefore="), "%b %d %H:%M:%S %Y GMT").replace(tzinfo=timezone.utc)
+        der = ssl.PEM_cert_to_DER_cert(cert.read_text())
+    except (OSError, ValueError) as e:
+        return {"state": "not_read", "created": None}, (f"read {cert}", f"not understood: {e}")
+    created = made.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if efivars is None:
+        return {"state": "not_read", "created": created}, None
+    try:
+        held = der in (efivars / DB_VAR).read_bytes()
+    except FileNotFoundError:
+        held = False   # cleared: setup mode
+    except OSError as e:
+        return {"state": "not_read", "created": created}, (f"read {efivars / DB_VAR}", str(e))
+    return {"state": "enrolled" if held else "not_enrolled", "created": created}, None
+
+
+def is_signed(image: Path) -> bool:
+    """Does a PE file carry a signature: the size in its certificate table's directory entry."""
+    with image.open("rb") as f:
+        head = f.read(4096)
+    pe = int.from_bytes(head[60:64], "little")
+    if head[:2] != b"MZ" or head[pe:pe + 4] != b"PE\0\0" or len(head) < pe + 176:
+        raise ValueError(f"{image} is not a PE image")
+    # The fifth data directory: at 112 of the optional header in PE32+ (magic 0x20b), at 96 in PE32.
+    entry = pe + 24 + (112 if head[pe + 24:pe + 26] == b"\x0b\x02" else 96) + 4 * 8
+    return int.from_bytes(head[entry + 4:entry + 8], "little") > 0
+
+
+def count_signed_images(esp: Path) -> tuple[int | None, tuple[str, str] | None]:
+    """How many boot entries on the ESP carry a signature, whosever: each may start this machine."""
+    where = esp / "EFI/Linux"
+    try:
+        return sum(is_signed(p) for p in where.iterdir() if p.suffix.lower() == ".efi"), None
+    except (OSError, ValueError) as e:
+        return None, (f"count the signed images in {where}", str(e))
+
+
 def slots_stage(devices: list[dict]) -> str:
     """The stage of a box whose volumes are all bound and whose ESP key is gone, as far
     as the key slots say: only recovery + TPM on every volume is `secured`. No recovery
@@ -279,10 +326,18 @@ def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | Offline
         next_start, why = read_next_start(cfg, runner)
         if why:
             errors.append({"section": "unlock", "operation": "compare the TPM slots with the volume list", "message": why})
+    if cfg.secure_boot_cert is None:
+        keys, why = {"state": "not_read", "created": None}, ("find the Secure Boot keys", "probe.json does not name their certificate: written before it did")
+    else:
+        keys, why = read_secure_boot_keys(record_root / cfg.secure_boot_cert.lstrip("/"), efivars, runner)
+    # Without the ESP the error above says why.
+    images, why_images = count_signed_images(key_file.parent) if key_file is not None else (None, None)
+    errors += [{"section": "unlock", "operation": w[0], "message": w[1]} for w in (why, why_images) if w]
     stage, enroll_failure, bind_failure = stage_of(sb, esp_key, devices, units, check["state"], record,
                                                    on_stick=efivars is None, next_start=next_start["state"])
     section = {"read": {"ok": True}, "stage": stage, "secure_boot": sb, "esp_key": esp_key,
-               "volume_check": check, "next_start": next_start, "passphrase_record": record, "devices": devices, "units": units}
+               "volume_check": check, "next_start": next_start, "passphrase_record": record,
+               "secure_boot_keys": keys, "signed_images": images, "devices": devices, "units": units}
     if enroll_failure:
         section["enroll_failure"] = enroll_failure
     if bind_failure:

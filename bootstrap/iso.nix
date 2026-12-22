@@ -101,7 +101,7 @@ in
   environment.systemPackages = lib.mkForce (with pkgs; [ 
     bashInteractive busybox iproute2 gnugrep gawk systemd nix git
     disko nixos-install-tools rsync gnutar gzip curl
-    coreutils util-linux parted e2fsprogs dosfstools cryptsetup lvm2 zfs
+    coreutils util-linux parted e2fsprogs dosfstools cryptsetup lvm2 zfs openssl
     efibootmgr
     openssh   # ssh-keygen, to show the fingerprint of an admin.pub override
     (writeShellScriptBin "installer" (builtins.readFile ./installer.sh))

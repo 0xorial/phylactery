@@ -135,6 +135,7 @@ def test_every_enum_value_has_a_fixture_or_a_stated_reason():
         found.setdefault("replication_role", set()).add(doc["replication"]["role"])
         found.setdefault("volume_check", set()).add(doc["unlock"].get("volume_check", {}).get("state"))
         found.setdefault("next_start", set()).add(doc["unlock"].get("next_start", {}).get("state"))
+        found.setdefault("secure_boot_keys", set()).add(doc["unlock"].get("secure_boot_keys", {}).get("state"))
         if "verify_backups" in doc:
             found.setdefault("verify_result", set()).add(doc["verify_backups"]["result"])
         if doc["env"]["kind"] == "stick":

@@ -200,4 +200,8 @@ with subtest("a later switch signs with the new key, and generation 1 does not c
     t.assertEqual(sorted({re.match(r"nixos-generation-(\d+)-", n)[1] for n in names}), ["2", "3"])
     third = [f"EFI/Linux/{n}" for n in names if "generation-3-" in n]
     t.assertEqual((signed_with(f"{PKI}/keys/db/db.pem", third), signed_with("/root/old.pem", third)), (third, []))
+    machine.succeed("systemctl start phylactery-status")
+    said = json.loads(machine.succeed("jq -c '.unlock | [.secure_boot_keys, .signed_images]' /run/phylactery/status.json"))
+    created = machine.succeed(f"date -u -d \"$(openssl x509 -noout -startdate -in {PKI}/keys/db/db.pem | cut -d= -f2)\" +%FT%TZ").strip()
+    t.assertEqual(said, [{"state": "enrolled", "created": created}, len(names)])
 print("### the re-key: done")

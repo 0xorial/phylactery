@@ -77,6 +77,11 @@
       "secure_boot": "not_read",
       "esp_key": "absent",
       "passphrase_record": "recorded",
+      "secure_boot_keys": {
+        "state": "not_read",
+        "created": "2026-08-14T09:12:40Z"
+      },
+      "signed_images": 2,
       "volume_check": {
         "state": "not_read",
         "reason": null

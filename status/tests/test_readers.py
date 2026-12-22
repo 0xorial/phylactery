@@ -18,7 +18,7 @@ import pytest
 from phylactery_status import config as config_mod
 from phylactery_status.run import fake_runner
 from phylactery_status.systemd import LiveJournal, OfflineJournal
-from phylactery_status.unlock import PASSPHRASE_RECORD, classify_enroll_failure, classify_slots, read_unlock, stage_of
+from phylactery_status.unlock import DB_VAR, PASSPHRASE_RECORD, classify_enroll_failure, classify_slots, read_unlock, stage_of
 from phylactery_status.zfs import age_of, read_pools, read_snapshots
 
 HERE = Path(__file__).resolve().parent
@@ -235,6 +235,52 @@ def test_a_firmware_variable_not_read_is_no_conclusion(tmp_path, values, state, 
                                   profile_root=tmp_path, record_root=tmp_path)
     assert (section["secure_boot"], section["stage"]) == (state, stage)
     assert [e["operation"].split("/")[-1].split("-")[0] for e in errors if "efivars" in e["operation"]] == ([variable] if variable else [])
+
+
+CERT = b"certificate"
+PEM = "-----BEGIN CERTIFICATE-----\nY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n"
+
+
+def image(signature_bytes: int) -> bytes:
+    """The head of a PE32+ image with that much of a certificate table."""
+    pe, size = 128, signature_bytes.to_bytes(4, "little")
+    return (b"MZ" + bytes(58) + pe.to_bytes(4, "little")).ljust(pe, b"\0") + b"PE\0\0" + bytes(20) + (b"\x0b\x02" + bytes(142) + b"\x99\0\0\0" + size).ljust(240, b"\0")
+
+
+def test_secure_boot_keys_and_signed_images(tmp_path):
+    """Wrong changes: a state concluded from what was not read; an unsigned image counted, or one that is no image
+    passed over; the date of another certificate."""
+    started = {"openssl x509 -noout -startdate": "notBefore=Dec  2 08:09:10 2026 GMT\n"}
+    rest = {"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]]))}
+    cfg = terra_cfg(secure_boot_cert="/keys/db.pem")
+    efi, linux = efivars(tmp_path, SecureBoot=0, SetupMode=1), tmp_path / "boot/EFI/Linux"
+    linux.mkdir(parents=True)
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys/db.pem").write_text(PEM)
+    for name, size in (("a.efi", 1500), ("b.efi", 1500), ("unsigned.efi", 0)):
+        (linux / name).write_bytes(image(size))
+
+    def read(cfg=cfg, answers=started, efivars=efi, key_file=tmp_path / "boot/LUKSKEY.BIN"):
+        runner = fake_runner({**rest, **answers})
+        s, errors = read_unlock(cfg, runner, LiveJournal(runner), efivars=efivars, key_file=key_file, profile_root=tmp_path, record_root=tmp_path)
+        return s["secure_boot_keys"]["state"], s["secure_boot_keys"]["created"], s["signed_images"], [e["operation"] for e in errors if "image" in e["operation"] or "db" in e["operation"] or "keys" in e["operation"]]
+
+    made = "2026-12-02T08:09:10Z"
+    assert read() == ("not_enrolled", made, 2, [])                       # setup mode: no db
+    (efi / DB_VAR).write_bytes(b"\x27\0\0\0 another one")
+    assert read() == ("not_enrolled", made, 2, [])
+    (efi / DB_VAR).write_bytes(b"\x27\0\0\0 list " + CERT)
+    assert read() == ("enrolled", made, 2, [])
+    assert read(efivars=None) == ("not_read", made, 2, [])               # the stick: said, no error
+    assert read(key_file=None) == ("enrolled", made, None, [])           # the ESP not mounted: the error is the first-boot key's
+    (efi / DB_VAR).unlink()
+    (efi / DB_VAR).mkdir()
+    assert read() == ("not_read", made, 2, [f"read {efi / DB_VAR}"])
+    (linux / "c.efi").write_bytes(b"cut")
+    assert read()[2:] == (None, [f"read {efi / DB_VAR}", f"count the signed images in {linux}"])
+    (linux / "c.efi").unlink()
+    assert read(answers={"openssl x509 -noout -startdate": "something\n"})[:2] == ("not_read", None)
+    assert read(cfg=terra_cfg()) == ("not_read", None, 2, ["find the Secure Boot keys"])   # probe.json of an older install
 
 
 def luks2(slots, tpm_tokens=(), pcrs=(7, 12, 13, 15), **more):

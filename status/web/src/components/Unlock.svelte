@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Doc } from '../lib/view';
   import { text } from '../lib/texts';
+  import { fmtTs } from '../lib/format';
   import Next from './Next.svelte';
   import NotRead from './NotRead.svelte';
   import StateLine from './StateLine.svelte';
@@ -22,7 +23,7 @@
 
 {#if !unlock.read.ok}
   <NotRead title="Disk unlock" error={unlock.read.error} />
-{:else if stage && unlock.stage && unlock.secure_boot && unlock.esp_key && unlock.passphrase_record && unlock.volume_check && check && unlock.next_start && nextStart && unlock.devices && unlock.units}
+{:else if stage && unlock.stage && unlock.secure_boot && unlock.esp_key && unlock.passphrase_record && unlock.secure_boot_keys && unlock.signed_images !== undefined && unlock.volume_check && check && unlock.next_start && nextStart && unlock.devices && unlock.units}
   <section class="card {stage.glyph ?? 'none'}">
     <h2>Disk unlock</h2>
     <StateLine glyph={stage.glyph ?? 'none'} word={stage.word ?? ''} text={stage.text} />
@@ -43,6 +44,14 @@
         <td>{#if profile}{text('profile', profile).text}{:else}<span class="notread">not booted</span>{/if}</td>
         <td><StateLine glyph={check.glyph ?? 'none'} word={check.text} text={unlock.volume_check.reason ?? ''} /></td>
         <td><StateLine glyph={nextStart.glyph ?? 'none'} word={nextStart.text} text={unlock.next_start.volumes.join(', ')} /></td>
+      </tr></tbody>
+    </table>
+    <table>
+      <thead><tr><th>Secure Boot keys</th><th>Made</th><th>Signed images on the ESP</th></tr></thead>
+      <tbody><tr>
+        <td>{text('secure_boot_keys', unlock.secure_boot_keys.state).text}</td>
+        <td>{#if unlock.secure_boot_keys.created}{fmtTs(unlock.secure_boot_keys.created)}{:else}<span class="notread">not read</span>{/if}</td>
+        <td>{#if unlock.signed_images !== null}{unlock.signed_images}{:else}<span class="notread">not read</span>{/if}</td>
       </tr></tbody>
     </table>
     <table>

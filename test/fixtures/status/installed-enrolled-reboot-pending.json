@@ -36,6 +36,11 @@
       "secure_boot": "enforcing",
       "esp_key": "absent",
       "passphrase_record": "recorded",
+      "secure_boot_keys": {
+        "state": "enrolled",
+        "created": "2026-08-14T09:12:40Z"
+      },
+      "signed_images": 2,
       "volume_check": {
         "state": "enrolled_since",
         "reason": null

@@ -7,7 +7,7 @@ import textsJson from '../../../texts.json';
 import type {
   EnumAge, EnumBindFailure, EnumEnrollFailure, EnumEnvKind, EnumEspKey, EnumKeySlots, EnumNextStart, EnumOp, EnumPassphraseRecord, EnumPoolState,
   EnumProbeState, EnumProfile, EnumReplicationRole, EnumResultSource, EnumRole, EnumRunResult,
-  EnumScrubState, EnumSecureBoot, EnumStage, EnumTpmBound, EnumUnitResult, EnumVdevKind,
+  EnumScrubState, EnumSecureBoot, EnumSecureBootKeys, EnumStage, EnumTpmBound, EnumUnitResult, EnumVdevKind,
   EnumVdevState, EnumVerifyResult, EnumVolumeCheck, EnumVolumes,
 } from './schema';
 
@@ -25,6 +25,7 @@ e.bind_failure satisfies Record<EnumBindFailure, Keyed>;
 e.secure_boot satisfies Record<EnumSecureBoot, Keyed>;
 e.esp_key satisfies Record<EnumEspKey, Keyed>;
 e.passphrase_record satisfies Record<EnumPassphraseRecord, Keyed>;
+e.secure_boot_keys satisfies Record<EnumSecureBootKeys, Keyed>;
 e.profile satisfies Record<EnumProfile, Keyed>;
 e.tpm_bound satisfies Record<EnumTpmBound, Keyed>;
 e.key_slots satisfies Record<EnumKeySlots, Keyed>;

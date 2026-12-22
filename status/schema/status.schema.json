@@ -40,6 +40,10 @@
       "description": "The file that says the recovery passphrase was never on the ESP, written by the installer or by phylactery-passphrase-replaced. no_record: an install from before #13, whose passphrase lay there.",
       "enum": ["recorded", "no_record", "not_read"]
     },
+    "enum_secure_boot_keys": {
+      "description": "Does the firmware's db hold the certificate that the system images are signed with. not_read: on the stick always, it does not read the firmware.",
+      "enum": ["enrolled", "not_enrolled", "not_read"]
+    },
     "enum_profile": { "enum": ["default", "firstboot"] },
     "enum_tpm_bound": { "enum": ["bound", "unbound", "not_read"] },
     "enum_key_slots": {
@@ -143,6 +147,11 @@
         "secure_boot": { "$ref": "#/$defs/enum_secure_boot" },
         "esp_key": { "$ref": "#/$defs/enum_esp_key" },
         "passphrase_record": { "$ref": "#/$defs/enum_passphrase_record" },
+        "secure_boot_keys": { "type": "object", "additionalProperties": false, "required": ["state", "created"], "properties": {
+          "state": { "$ref": "#/$defs/enum_secure_boot_keys" },
+          "created": { "description": "When the keys were made. null: not read.", "$ref": "#/$defs/nullable_timestamp" }
+        } },
+        "signed_images": { "description": "How many images in EFI/Linux on the ESP carry a signature. null: not read.", "$ref": "#/$defs/nullable_int" },
         "next_start": { "type": "object", "additionalProperties": false, "required": ["state", "volumes"], "properties": {
           "state": { "$ref": "#/$defs/enum_next_start" },
           "volumes": { "type": "array", "items": { "type": "string" }, "description": "With passphrase: the volumes the TPM does not open." }
@@ -163,7 +172,7 @@
           "properties": { "secureboot-enroll": { "$ref": "#/$defs/unit" }, "tpm-auto-enroll": { "$ref": "#/$defs/unit" } } }
       },
       "if": { "properties": { "read": { "$ref": "#/$defs/read_ok" } } },
-      "then": { "required": ["stage", "secure_boot", "esp_key", "passphrase_record", "volume_check", "next_start", "devices", "units"],
+      "then": { "required": ["stage", "secure_boot", "esp_key", "passphrase_record", "secure_boot_keys", "signed_images", "volume_check", "next_start", "devices", "units"],
         "allOf": [
           { "if": { "properties": { "stage": { "const": "boot1_enroll_failed" } } }, "then": { "required": ["enroll_failure"] } },
           { "if": { "properties": { "stage": { "const": "boot2_bind_incomplete" } } }, "then": { "required": ["bind_failure"] } }

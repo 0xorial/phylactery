@@ -68,6 +68,11 @@
       "no_record": { "glyph": null, "text": "no record that it was never on the ESP", "next": null },
       "not_read": { "glyph": null, "text": "record not read", "next": null }
     },
+    "secure_boot_keys": {
+      "enrolled": { "glyph": null, "text": "in the firmware", "next": null },
+      "not_enrolled": { "glyph": null, "text": "not in the firmware", "next": null },
+      "not_read": { "glyph": null, "text": "firmware not read", "next": null }
+    },
     "profile": {
       "default": { "glyph": null, "text": "default (TPM-only)", "next": null },
       "firstboot": { "glyph": null, "text": "firstboot (ESP key)", "next": null }

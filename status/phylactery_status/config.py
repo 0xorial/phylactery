@@ -58,6 +58,7 @@ class ProbeConfig:
     replication_role: str           # sender | receiver | none
     jobs: list[ReplicationJob] = field(default_factory=list)
     received: list[ReceivedSpec] = field(default_factory=list)
+    secure_boot_cert: str | None = None   # what lanzaboote's signatures are checked with
     generation_label: str | None = None
     generation_commit: str | None = None
 
@@ -101,9 +102,11 @@ class ProbeConfig:
             every = need(r, "expected_every", str, f"replication.received[{i}].")
             received.append(ReceivedSpec(need(r, "dataset", str, f"replication.received[{i}]."), need(r, "from", str, f"replication.received[{i}]."),
                                          every, _interval(every, where, f"replication.received[{i}]")))
+        # Missing in the file of an older install, which only the stick reads.
+        cert = need(d, "secure_boot_cert", str, "") if "secure_boot_cert" in d else None
         gen = d.get("generation") or {}
         return ProbeConfig(role=role, devices=devices, first_boot_key_file=key_file, unlock_order=order, pools=pools, snapshots=snaps,
-                           replication_role=rrole, jobs=jobs, received=received,
+                           replication_role=rrole, jobs=jobs, received=received, secure_boot_cert=cert,
                            generation_label=gen.get("label"), generation_commit=gen.get("commit"))
 
 
