@@ -307,3 +307,17 @@ nothing.
 This replaces the passphrase, not the key the data is encrypted with. Someone who
 already copied a header together with the old passphrase can still decrypt the disk;
 only `cryptsetup reencrypt` ends that.
+**When the record is not true any more.** It is one file for the machine, and does not say
+which volumes or key slots it was written for. Nothing notices when it comes to stand
+beside others:
+
+- the root, or `/etc`, was restored onto another install: the record is about the passphrase
+  of the install it was made on;
+- a LUKS header was restored from a backup: the passphrase from before step 2 may open that
+  volume again.
+
+After either: `rm /etc/phylactery/recovery-passphrase-never-on-esp`, then step 3. The old
+passphrase is the one from before step 2, or that of the other install. When step 3 names a
+volume, go through all steps. After a rollback of the root to before the record
+(`no record` again, the volumes unchanged) step 3 alone writes it again.
+
