@@ -9,9 +9,10 @@
 let
   disks = config.phylactery.disks;
 
-  # The installer's first-boot key: 32 random bytes in /tmp/luks-password. It is
+  # The installer's first-boot key: 32 bytes in /tmp/luks-password. It is
   # settings.keyFile and not passwordFile, because disko hands a passwordFile over
-  # as "$(cat file)", which drops NUL bytes and trailing newlines. disko would also
+  # as "$(cat file)", which drops NUL bytes and trailing newlines, and the key ends in
+  # both so that this shows in every install. disko would also
   # put settings.keyFile into boot.initrd.luks.devices, and a key file there breaks
   # the TPM unlock: so initrdUnlock is off, and tpm-unlock.devices (default.nix),
   # which must name every volume below, is what opens them in the initrd.

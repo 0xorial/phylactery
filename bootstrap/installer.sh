@@ -26,18 +26,27 @@ LOCAL_CACHE="${LOCAL_CACHE:-}"
 EFIVARS_DIR="${EFIVARS_DIR:-/sys/firmware/efi/efivars}"
 
 # Two secrets, each with its own key slot on every volume (docs/key-slots.md):
-#   first-boot key       32 random bytes in PASS_FILE. disko formats every volume
+#   first-boot key       32 bytes in PASS_FILE, made new for every install (the last
+#                        two are fixed, create_firstboot_key). disko formats every volume
 #                        with it, a copy goes to the unencrypted ESP (the initrd
 #                        unlocks with it, unattended), and tpm-auto-enroll removes
 #                        its slots once the TPM is bound. The path is fixed: the
 #                        disko script reads it (hosts/*/disko.nix), also the one
 #                        a hermetic install takes pre-built from the cache.
 #   recovery passphrase  added to every volume by add_recovery_slot, printed once
-#                        at the end, written to no disk and to no file.
+#                        at the end, written to no disk and to no file. RECORD_FILE on
+#                        the installed system says so; without it tpm-unlock-status, the
+#                        banner and the status page do not report the machine as secured.
 # They were one secret until #13, so the permanent passphrase lay on the ESP.
 RECOVERY_PASSPHRASE="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
 PASS_FILE="/tmp/luks-password"
 FIRSTBOOT_KEY_BYTES=32
+RECORD_FILE=/mnt/etc/phylactery/recovery-passphrase-never-on-esp   # modules/tpm-unlock.nix, recordFile
+
+# One install at a time: PASS_FILE, /mnt and the flake copy in /tmp have fixed paths, and
+# the console runs on three terminals beside SSH.
+INSTALL_LOCK="${INSTALL_LOCK:-/run/lock/phylactery-installer.lock}"
+LUKS_PARTS=()   # the volumes of this install, filled by add_recovery_slot
 
 # Colors
 RED='\033[0;31m'
@@ -301,11 +310,33 @@ detect_host() {
   fi
 }
 
-# The first-boot key, a fresh one per install, readable by root only.
+# Held until this process ends; a second run stops here, before it writes anything.
+lock_install() {
+  exec 9>"$INSTALL_LOCK"
+  flock -n 9 && return 0
+  echo_err "Another installer run is at work on this machine (it holds $INSTALL_LOCK). This one changed nothing."
+  return 1
+}
+
+# EXIT trap from the moment the disks are erased until the passphrase is on the screen.
+install_not_finished() {
+  local rc=$?
+  echo ""
+  echo_err "The install stopped before its end (exit $rc; the cause is above)."
+  echo "    $INSTALL_DISKS: erased, and no usable system on it. Its recovery"
+  echo "    passphrase was not shown and is gone with this run: a boot from the disk"
+  echo "    can ask for a passphrase that nobody has."
+  echo "    Run 'installer' again; it erases the disk again."
+}
+
+# The first-boot key, a fresh one per install, readable by root only. It ends in a NUL
+# byte and a newline: whatever passes a key through a shell variable drops these, so a
+# disko that does it again fails in every install and every test, not in 1 of 8. The
+# other 30 bytes are random.
 create_firstboot_key() {
   local size
   rm -f "$PASS_FILE"
-  ( umask 077 && head -c "$FIRSTBOOT_KEY_BYTES" /dev/urandom > "$PASS_FILE" )
+  ( umask 077 && { head -c $((FIRSTBOOT_KEY_BYTES - 2)) /dev/urandom && printf '\0\n'; } > "$PASS_FILE" )
   size=$(stat -c %s "$PASS_FILE")
   if [ "$size" != "$FIRSTBOOT_KEY_BYTES" ]; then
     echo_err "The first-boot key $PASS_FILE has $size bytes, expected $FIRSTBOOT_KEY_BYTES."
@@ -313,13 +344,15 @@ create_firstboot_key() {
   fi
 }
 
-# add_recovery_slot DISK...: give every LUKS partition of the chosen disks (by-id
-# names, empty ones skipped) a second key slot for the recovery passphrase, and
-# prove that it opens the volume before it is printed as the only way back in.
+# add_recovery_slot EXPECTED DISK...: give every LUKS partition of the chosen disks
+# (by-id names, empty ones skipped) a second key slot for the recovery passphrase, and
+# prove that it opens the volume before it is printed as the only way back in. Stops
+# unless there are EXPECTED volumes: isLuks exits 1 for a read error too, silently.
 # Runs between disko and nixos-install: a failure stops the install before the
 # long part. The passphrase goes through a pipe, never through an argument list.
 add_recovery_slot() {
-  local disk part parts rc n=0
+  local disk part parts rc expected="$1"; shift
+  LUKS_PARTS=()
   for disk in "$@"; do
     [ -n "$disk" ] || continue
     parts=$(lsblk -nrpo NAME,TYPE "/dev/disk/by-id/$disk" | awk '$2 == "part" { print $1 }') \
@@ -328,7 +361,7 @@ add_recovery_slot() {
       rc=0; cryptsetup isLuks "$part" || rc=$?
       case "$rc" in
         0) ;;
-        1) continue ;;   # not a LUKS partition: the ESP
+        1) continue ;;   # not a LUKS partition (the ESP), or not readable: counted below
         *) echo_err "cryptsetup isLuks $part failed with exit $rc"; return 1 ;;
       esac
       echo_info "Adding the recovery passphrase to $part..."
@@ -337,14 +370,25 @@ add_recovery_slot() {
         || { echo_err "cryptsetup luksAddKey on $part failed: no recovery slot, so the install stops here."; return 1; }
       cryptsetup open --test-passphrase --key-file <(printf '%s' "$RECOVERY_PASSPHRASE") "$part" \
         || { echo_err "The recovery passphrase just added does not open $part: the install stops here."; return 1; }
-      n=$((n + 1))
+      LUKS_PARTS+=("$part")
     done
   done
-  if [ "$n" = 0 ]; then
-    echo_err "No LUKS partition found on $*: nothing got a recovery slot, so the install stops here."
+  if [ "${#LUKS_PARTS[@]}" != "$expected" ]; then
+    echo_err "${#LUKS_PARTS[@]} LUKS partitions found on $*, expected $expected: ${LUKS_PARTS[*]:-none}. A volume has no recovery slot, so the install stops here."
     return 1
   fi
-  echo_info "Recovery passphrase added to $n volume(s) and tested on each."
+  echo_info "Recovery passphrase added to $expected volumes and tested on each."
+}
+
+# stage_firstboot_key DIR: put the first-boot key on the ESP mounted at DIR, and try that
+# copy on every volume: the first boot has nothing else to unlock them with.
+stage_firstboot_key() {
+  local part key="$1/LUKSKEY.BIN"
+  install -Dm600 "$PASS_FILE" "$key"
+  for part in "${LUKS_PARTS[@]}"; do
+    cryptsetup open --test-passphrase --key-file "$key" "$part" \
+      || { echo_err "$key does not open $part: the first boot could not unlock it, so the install stops here."; return 1; }
+  done
 }
 
 do_install() {
@@ -355,6 +399,16 @@ do_install() {
   # Refuse before touching any disk if the firmware can't reach the secured
   # end-state (SB enforcing + TPM-bound). Runs ahead of disko on purpose.
   require_secureboot_setup_mode
+  lock_install
+
+  # The LUKS volumes of the layout, hosts/<host>/disko.nix.
+  local volumes
+  case "$host" in
+    luna) volumes=2 ;;                                      # sys, store
+    terra) volumes=2; [ -z "$disk2" ] || volumes=3 ;;       # sys, data1; data2 on the second disk
+    *) echo_err "No number of volumes known for host $host"; return 1 ;;
+  esac
+  INSTALL_DISKS="$disk1${disk2:+ and $disk2}"
 
   echo_info "Installing $host..."
   echo "  Primary disk: $disk1"
@@ -494,16 +548,18 @@ download-buffer-size = 67108864"
     # different disk than the one actually selected in the menu.
     grep -q "$disk1" "$DISKO_SCRIPT" || {
       echo_warn "FATAL: pre-evaluated disko script does not target the chosen disk ($disk1)"; exit 1; }
+    trap install_not_finished EXIT
     bash "$DISKO_SCRIPT"
-    add_recovery_slot "$disk1" "$disk2"
+    add_recovery_slot "$volumes" "$disk1" "$disk2"
     echo_info "Installing NixOS (pre-built system: $SYSTEM_TOPLEVEL)..."
     nixos-install --system "$SYSTEM_TOPLEVEL" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
   else
     # Run disko via flake's disko script
     echo_info "Partitioning disks..."
     DISKO_SCRIPT=$(nix build "$FLAKE_DIR#nixosConfigurations.$HOST_ATTR.config.system.build.diskoScript" --no-link --print-out-paths "${NIX_OPTS[@]}")
+    trap install_not_finished EXIT
     bash "$DISKO_SCRIPT"
-    add_recovery_slot "$disk1" "$disk2"
+    add_recovery_slot "$volumes" "$disk1" "$disk2"
 
     # Install NixOS (NIX_CONFIG ensures daemon uses local cache)
     echo_info "Installing NixOS..."
@@ -524,7 +580,8 @@ download-buffer-size = 67108864"
   # slot from every volume and wipes it. The recovery passphrase never goes here.
   # Uppercase 8.3 name so the initrd's vfat driver reads it via the short entry.
   echo_info "Staging first-boot LUKS key on the ESP..."
-  install -Dm600 "$PASS_FILE" /mnt/boot/LUKSKEY.BIN
+  stage_firstboot_key /mnt/boot
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) installer" > "$RECORD_FILE"
 
   # Make the "firstboot" profile the boot default so the first boots unlock
   # unattended via the ESP key (the default profile has a clean, TPM-only
@@ -555,6 +612,7 @@ download-buffer-size = 67108864"
   echo "      $RECOVERY_PASSPHRASE"
   echo "  This is the only way back in if the TPM or board is replaced."
   echo "=============================================================="
+  trap - EXIT
   echo ""
   echo "First boot from disk is UNATTENDED - the initrd unlocks via the staged key."
   echo "Then:"

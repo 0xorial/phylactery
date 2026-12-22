@@ -1109,6 +1109,9 @@ def main() -> int:
         saved_key = k.stdout
         if k.returncode != 0 or len(saved_key) != 32:
             raise RuntimeError(f"phase2: LUKSKEY.BIN not read as 32 bytes: exit {k.returncode}, {len(saved_key)} bytes")
+        # What a shell variable drops: catches disko's passwordFile coming back.
+        if not saved_key.endswith(b"\0\n"):
+            raise RuntimeError("phase2: LUKSKEY.BIN does not end in a NUL byte and a newline")
         if not all(opens_volumes(saved_key, "phase2: LUKSKEY.BIN").values()):
             raise RuntimeError("phase2: the first-boot key does not open every volume")
         if not all(opens_volumes(passphrase.encode(), "phase2: the recovery passphrase").values()):

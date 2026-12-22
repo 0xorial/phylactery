@@ -49,7 +49,8 @@ what each "profile" means.
   NUL bytes and trailing newlines. About 1 of 8 random 32-byte keys is changed by that,
   and the volume would then not open with the file on the ESP.
 - **Fix:** `settings.keyFile` with `initrdUnlock = false` in `hosts/*/disko.nix`; the
-  initrd entries come from `tpm-unlock.devices` alone.
+  initrd entries come from `tpm-unlock.devices` alone. The installer ends every key in a
+  NUL byte and a newline, so a return to `passwordFile` stops each install and each e2e.
 
 ### FAT 8.3 filename for the ESP key
 - **Symptom:** initrd couldn't find the key file even though it was on the ESP.

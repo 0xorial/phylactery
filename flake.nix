@@ -202,6 +202,14 @@
         touch $out
       '';
 
+      # What the installer does between disko and the reboot, with stubs.
+      installer-functions = pkgs.runCommand "phylactery-installer-functions" {
+        nativeBuildInputs = [ pkgs.util-linux pkgs.procps ];
+      } ''
+        bash ${./test/installer-test.sh} ${./bootstrap/installer.sh}
+        touch $out
+      '';
+
       # status/: schema, texts, fixtures, readers and the console renderer.
       status-tests = pkgs.runCommand "phylactery-status-tests" {
         nativeBuildInputs = [ (pkgs.python3.withPackages (p: [ p.jsonschema p.pytest ])) ];
