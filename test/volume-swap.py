@@ -107,6 +107,16 @@ def prompt_is_up(text):
     return PROMPT in text and not re.search(LOCKED, text.rpartition(PROMPT)[2])
 
 
+def prompt_waits():
+    """Nobody is at the console when the machine asks. The prompt has to be there still after
+    longer than systemd waits for a device."""
+    read_console([PROMPT, LOCKED, STOP])
+    time.sleep(LAYOUT["deviceTimeout"] + 20)
+    text = machine.get_console_log()
+    assert machine.process.poll() is None, "the machine went off at the passphrase prompt:\n" + text[-3000:]
+    assert prompt_is_up(text) and STOP not in text, "the passphrase prompt is gone:\n" + text[-3000:]
+
+
 def label(old, new):
     out = machine.succeed("lsblk -nro PARTN,PARTLABEL /dev/vdb")
     num = [line.split()[0] for line in out.splitlines() if line.split()[1:] == [old]]
@@ -575,9 +585,15 @@ GONE = DATA[-1] if len(DATA) > 1 else ROOT[0]
 
 
 def starts_with_passphrase(state):
-    """The recovery passphrase starts the target, whatever the console asks and when.
+    """The recovery passphrase starts the target, typed long after the console asked for it.
     NixOS tries 60 times for a complete pool before it imports a degraded one: 200 s here."""
-    t.assertIn("DATA: REAL", boot_target([r"DATA: \w+", STOP], answer=RECOVERY, timeout=480))
+    next_boot_is_target()
+    off()
+    machine.start()
+    prompt_waits()
+    text = read_console([r"DATA: \w+", STOP, LOCKED], answer=RECOVERY, timeout=480)
+    t.assertNotRegex(text, LOCKED)
+    t.assertIn("DATA: REAL", text)
     t.assertEqual(hostname(), "target")
     t.assertEqual(machine.succeed(STATE).strip(), state)
 
@@ -686,9 +702,10 @@ def _():
     off()
     shutil.rmtree(machine.state_dir / "machine-swtpm")
     machine.start()
+    prompt_waits()
     # Mistyped first: the console asks again.
     read_console([r"incorrect passphrase|Passphrase incorrect|passphrase.*incorrect"], answer="mistyped", timeout=120)
-    t.assertIn("DATA: REAL", read_console([r"DATA: \w+", STOP], answer=RECOVERY, timeout=240))
+    t.assertIn("DATA: REAL", read_console([r"DATA: \w+", STOP, LOCKED], answer=RECOVERY, timeout=240))
     t.assertEqual(hostname(), "target")
     t.assertEqual(machine.succeed(STATE).strip(), "checked")
     machine.fail("systemctl is-active tpm-unlock-status")

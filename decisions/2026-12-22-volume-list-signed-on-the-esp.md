@@ -41,6 +41,10 @@ authenticated), and the TPM gave the keys of the others to what ran then.
   check is also bound to its volume (`PartOf=`), so a volume that closes takes the later ones
   along. Only the lab build has a shell; a shell behind a password is refused at
   evaluation, since leaving its prompt starts the initrd again too.
+- The passphrase prompt has no time limit: the link in `/dev/disk/by-vdev/` that the root is
+  mounted from gets `JobTimeoutSec=infinity`, as systemd gives `/dev/mapper/`. With the
+  limit of 90 seconds the prompt went away while the owner fetched the passphrase, and with a
+  dead disk the moment it appeared.
 - A missing disk is looked for before the first unlock. At its turn, with the volumes
   before it already opened from the TPM, a foreign one after it would be mounted beside
   them. The price: a machine with a dead disk does not start unattended.

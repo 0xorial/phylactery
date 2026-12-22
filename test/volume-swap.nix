@@ -15,7 +15,9 @@
 # Wrong changes it catches: the PCR 15 part of the TPM policy dropped; the check of the
 # last volume dropped; the check of the mapping dropped; PCR 15 not extended in a boot
 # that checks nothing; ZFS looking for its pools on every device; the root mounted by a
-# link that LVM can take; systemd's gpt-auto-generator or its import of credentials back.
+# link that LVM can take; systemd's gpt-auto-generator or its import of credentials back;
+# a way out of the initrd's emergency mode back into the boot; a boot that goes on
+# unchecked without PCR 15 extended; a time limit on the passphrase prompt.
 #
 # A run of some cases (their names are in volume-swap.py), after the install and the two
 # enrollment boots: checks.x86_64-linux.volume-swap-<layout>.only [ "null-cipher" ].
@@ -73,7 +75,7 @@ let
             StandardOutput = "journal+console";
           };
           # A missing disk is waited for this long instead of 90 s.
-          kernelParams = lib.mkAfter [ "systemd.default_device_timeout_sec=10" "console=ttyS0,115200" ];
+          kernelParams = lib.mkAfter [ "systemd.default_device_timeout_sec=${toString deviceTimeout}" "console=ttyS0,115200" ];
         };
         # Faults of the TPM that QEMU's does not have, by files on the ESP: `seal` makes
         # systemd-pcrextend fail, `cryptsetup.env` keeps systemd-cryptsetup from measuring,
@@ -119,6 +121,7 @@ let
     ];
   };
   toplevel = target.config.system.build.toplevel;
+  deviceTimeout = 10;
   pcrextend = pkgs.writeShellScript "systemd-pcrextend-with-a-fault" ''
     if [ -e /phylactery-esp/fault/seal ]; then
       echo "TPM2 operates with unknown PCR algorithm, can't measure." >&2
@@ -194,7 +197,7 @@ let
     skipTypeCheck = true;   # machine.state_dir and the parsed layout
     testScript = { nodes, ... }: (imageHelper nodes) + ''
       import json
-      LAYOUT = json.loads('${builtins.toJSON { inherit volumes zfsRoot only; name = layout; inherit (l) root data pool; }}')
+      LAYOUT = json.loads('${builtins.toJSON { inherit volumes zfsRoot only deviceTimeout; name = layout; inherit (l) root data pool; }}')
       TOPLEVEL, TARGET_CLOSURE = "${toplevel}", "${targetClosure}"
       FIRSTBOOT = "${target.config.specialisation.firstboot.configuration.system.build.toplevel}"
       EVIL_PROGRAM, EVIL_CLOSURE = "${evil}", "${evilClosure}"

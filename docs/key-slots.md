@@ -80,10 +80,10 @@ None of these: somebody else may have changed a disk. Do not type it. Take the d
 a machine or a stick you trust.
 
 When the cause is known: type it (a mistyped one is asked for again), run `tpm-enroll`
-(`--force` when it says that everything fits), reboot.
+(`--force` when it says that everything fits), reboot. The prompt has no time limit.
 
-**When a disk is dead, missing or replaced,** every entry starts with the passphrase; the
-default one waits 90 seconds for the disk first. Then bring the disks in order
+**When a disk is dead, missing or replaced,** every entry starts with the passphrase, after
+waiting 90 seconds for the disk. Then bring the disks in order
 ([add-mirror-disk.md](add-mirror-disk.md)), run `tpm-enroll` and reboot. A machine with a
 missing disk does not start unattended.
 

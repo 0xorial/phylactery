@@ -677,6 +677,18 @@ in
           type = "vfat";
           options = "ro";
         }];
+        # What systemd-cryptsetup-generator gives the device /dev/mapper/NAME, for the link
+        # that is mounted here: no time limit, since a person may have to come and type the
+        # passphrase (else 90 s, then emergency mode); and with an unlock that failed, or
+        # was not allowed to start, the wait for its device ends.
+        units = lib.listToAttrs (map (name: lib.nameValuePair "${utils.escapeSystemdPath "/dev/disk/by-vdev/${name}"}.device" {
+          overrideStrategy = "asDropin";
+          text = ''
+            [Unit]
+            JobTimeoutSec=infinity
+            Requires=${cryptsetupUnit name}
+          '';
+        }) cfg.order);
         services = {
           phylactery-volume-check = {
             description = "May this boot open volumes from the TPM?";
