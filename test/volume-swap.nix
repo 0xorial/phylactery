@@ -19,9 +19,14 @@
 # a way out of the initrd's emergency mode back into the boot; a boot that goes on
 # unchecked without PCR 15 extended; a time limit on the passphrase prompt.
 #
+# volume-swap-target.py has the two systems and the install, volume-swap.py the attacks.
+# secureboot-rekey.nix runs another script on the same two systems: extraModules for the target,
+# extraSystems (a function of it) on its disk, facts for the script.
+#
 # A run of some cases (their names are in volume-swap.py), after the install and the two
 # enrollment boots: checks.x86_64-linux.volume-swap-<layout>.only [ "null-cipher" ].
-{ pkgs, lanzaboote, layout, only ? null }:
+{ pkgs, lanzaboote, layout, only ? null, name ? "phylactery-volume-swap-${layout}", script ? ./volume-swap.py
+, extraModules ? [ ], extraSystems ? (_: { }) }:
 
 let
   inherit (pkgs) lib;
@@ -118,7 +123,7 @@ let
         };
         environment.systemPackages = with pkgs; [ cryptsetup efibootmgr gptfdisk jq parted zfs ];
       }
-    ];
+    ] ++ extraModules;
   };
   toplevel = target.config.system.build.toplevel;
   deviceTimeout = 10;
@@ -169,10 +174,11 @@ let
   '';
   lzbt = pkgs.writeShellScript "lzbt-install" ''${target.config.boot.lanzaboote.installCommand} "$@"'';
   evilClosure = pkgs.closureInfo { rootPaths = [ evil ]; };
-  targetClosure = pkgs.closureInfo { rootPaths = [ toplevel ]; };
+  systems = extraSystems target;   # { NAME = store path; }, in the script as SYSTEMS["NAME"]
+  targetClosure = pkgs.closureInfo { rootPaths = [ toplevel ] ++ lib.attrValues systems; };
 
   test = pkgs.testers.runNixOSTest {
-    name = "phylactery-volume-swap-${layout}";
+    inherit name;
     globalTimeout = 45 * 60;
 
     nodes.machine = { pkgs, ... }: {
@@ -203,7 +209,8 @@ let
       EVIL_PROGRAM, EVIL_CLOSURE = "${evil}", "${evilClosure}"
       FIXTURES = "${fixtures}"
       LZBT = "${lzbt}"
-    '' + builtins.readFile ./volume-swap.py;
+    '' + lib.optionalString (systems != { }) "SYSTEMS = json.loads('${builtins.toJSON systems}')\n"
+      + builtins.readFile ./volume-swap-target.py + builtins.readFile script;
   };
 in
 test // { only = names: import ./volume-swap.nix { inherit pkgs lanzaboote layout; only = names; }; }
