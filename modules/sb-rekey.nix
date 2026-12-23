@@ -1,7 +1,7 @@
 # phylactery-sb-rekey: replaces the Secure Boot keys, so that no image signed with the old ones
 # starts any more (#17). The tool, its order and what an interruption leaves: sb-rekey.py.
 # The owner's side: docs/sb-rekey.md. The new keys are enrolled by secureboot-enroll
-# (secure-boot.nix), like those of an install.
+# (secure-boot.nix), like those of an install; the tool restarts it.
 { config, lib, pkgs, ... }:
 
 let
@@ -22,7 +22,7 @@ let
 
   rekey = pkgs.writeShellApplication {
     name = "phylactery-sb-rekey";
-    runtimeInputs = with pkgs; [ python3 sbctl sbsigntool coreutils util-linux cryptsetup config.systemd.package config.nix.package volumeCheck.list luksSlots ];
+    runtimeInputs = with pkgs; [ python3 sbctl sbsigntool e2fsprogs coreutils util-linux cryptsetup config.systemd.package config.nix.package volumeCheck.list luksSlots ];
     # tpm-enroll is the running system's.
     text = ''
       PATH="$PATH:/run/current-system/sw/bin"

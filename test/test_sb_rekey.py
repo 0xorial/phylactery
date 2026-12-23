@@ -1,14 +1,15 @@
 """phylactery-sb-rekey without a VM: real certificates, signatures, rename-exchange and nix-env (a store
 of its own); stubs for the machine around it, which do what the real tools do as far as the tool sees it.
-Every command and every file it changes is a place where the power can go: the run is cut before each of
-them, once, and run again.
+Every command and every file it changes is a place where the power can go, or the tool be killed: the run is
+cut before each of them, once, and run again.
 
 Wrong changes it catches: an order in which some cut leaves an ESP whose images the firmware of
 that moment refuses, or no key set in <pki>/keys; a run that does not finish what a cut one
 began; anything changed after a refusal, a wrong passphrase or an answer that is not yes; an old
 image, generation or private key left at the end; the old key left in the firmware taken for
 a finished re-key; the old keys deleted before the firmware has the new ones or before the volumes are
-bound; a switch let through while the images need both signatures, or with keys that the firmware does
+bound; the volumes bound in the boot that wrote the keys into the firmware, whose PCR 7 is not that of the next
+start; a firmware that refuses the new keys taken for one that has them; a switch let through while the images need both signatures, or with keys that the firmware does
 not hold; one refused that would start; no way back after a switch that was refused; a lab machine taken for
 a production one while a lab image with the new signature is there; a volume that only the TPM opens and nobody
 named; an old TPM slot left in a header when the old keys go.
@@ -23,6 +24,7 @@ import re
 import shutil
 import subprocess
 import textwrap
+import uuid
 from pathlib import Path
 
 import pytest
@@ -43,6 +45,17 @@ def key_set(where):
         (where / name).mkdir(parents=True)
         subprocess.run(["openssl", "req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", f"/CN={where.name} {name}",
                         "-keyout", where / name / f"{name}.key", "-out", where / name / f"{name}.pem"], check=True, capture_output=True)
+        variable(where / "efi" / f"{name}-{GUID[name]}", name, where)
+
+
+def variable(path, name, *sets):
+    """A firmware variable with the certificates of these sets, one signature list each."""
+    data = b"\x27\0\0\0"
+    for s in sets:
+        cert = tool.der(s / name / f"{name}.pem")
+        data += tool.X509 + b"".join(x.to_bytes(4, "little") for x in (28 + 16 + len(cert), 0, 16 + len(cert))) + bytes(16) + cert
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(data)
 
 
 @pytest.fixture(scope="session")
@@ -86,8 +99,37 @@ def signed_by(image, keys):
 
 
 STUBS = {
-    # The new sets come ready-made: three RSA keys take seconds.
-    "sbctl": 'mkdir -p "$(dirname "$3")"; s=new; [ "$(cat "$ROOT/pki/keys/db/db.pem")" != "$(cat "$SETS/new/db/db.pem")" ] || s=third; cp -r "$SETS/$s" "$3"',
+    # The new sets come ready-made: three RSA keys take seconds. reset: the firmware takes the deletion of the platform key
+    # when that key signed it. reset-refused, reset-ignored: one that does not; setup-late: SetupMode changes at the next start.
+    "sbctl": """
+        if [ "$1" = create-keys ]; then
+          mkdir -p "$(dirname "$3")"; s=new; [ "$(cat "$ROOT/pki/keys/db/db.pem")" != "$(cat "$SETS/new/db/db.pem")" ] || s=third
+          for n in PK KEK db; do mkdir -p "$3/$n"; cp "$SETS/$s/$n"/* "$3/$n"; done; exit
+        fi
+        [ "$1 $3" = "--config reset" ]; pk="$(echo "$ROOT"/efi/PK-*)" keydir="$(sed -n 's/^keydir: //p' "$2")"
+        [ -e "$ROOT/mutable" ] || { echo "File is immutable: $pk"; exit 1; }
+        [ ! -e "$ROOT/reset-ignored" ] || exit 0
+        if [ -e "$ROOT/reset-refused" ] || ! openssl x509 -in "$keydir/PK/PK.pem" -outform der | cmp - <(tail -c +49 "$pk"); then
+          echo "could not reset PK: permission denied" >&2; exit 1
+        fi
+        unlink "$pk"
+        [ -e "$ROOT/setup-late" ] || printf '\\6\\0\\0\\0\\1' > "$(echo "$ROOT"/efi/SetupMode-*)" """,
+    "chattr": '[ "$1" = -i ] && [ -e "$2" ] && touch "$ROOT/mutable"',
+    # secureboot-enroll.service (modules/secure-boot.nix); keys-stop: it fails after so many of the variables.
+    "secureboot-enroll": """
+        cd "$ROOT/efi"; is() { [ "$(od -An -tu1 -j4 "$1"-*)" -eq "$2" ]; }
+        say() { echo "$*" >> "$ROOT/journal"; }
+        if is SecureBoot 1 && ! is SetupMode 1; then say "Secure Boot already enabled, skipping enrollment"; exit 0; fi
+        if ! is SetupMode 1; then say "setup mode is disabled"; exit 1; fi
+        for s in old new third; do cmp -s "$SETS/$s/db/db.pem" "$ROOT/pki/keys/db/db.pem" && break; done
+        left=3; [ ! -e "$ROOT/keys-stop" ] || left="$(cat "$ROOT/keys-stop")"
+        for n in db KEK PK; do
+          [ "$left" -gt 0 ] || { say "sbctl enroll-keys failed with exit 1. Its output:"; say "could not write $n"; exit 1; }
+          left=$((left - 1)); cp "$SETS/$s/efi/$n-"* .
+        done
+        printf '\\6\\0\\0\\0\\0' > "$(echo SetupMode-*)"; say "Secure Boot keys enrolled successfully!" """,
+    "systemctl": '[ "$*" = "restart secureboot-enroll" ]; secureboot-enroll || { echo "Job for secureboot-enroll.service failed" >&2; exit 1; }',
+    "journalctl": '[ "$1" = --sync ] || tail -n 6 "$ROOT/journal"',
     "findmnt": '[ ! -e "$ROOT/no-esp" ]',
     # lzbt install --public-key P --private-key K TREE LINK...: the entries of these generations, and no
     # other file of lanzaboote's stays. An entry's name depends on the system and the key: one
@@ -132,9 +174,9 @@ STUBS = {
         tpm="$(ls | grep -v '^0$' | paste -sd,)" other="$(ls | grep -x 0 || true)"
         case "$tpm|$other" in "|0") c=no_tpm ;; *"|") c=no_recovery ;; *,*) c=extra_slot ;; *) c=recovery_and_tpm ;; esac
         echo "$c ${tpm:--} ${other:--}" """,
-    # The volume list is good when the firmware's db is the one it was signed under.
+    # The volume list and the slots are good in a boot with the PCR 7 they were made under.
     "phylactery-volume-list": """
-        [ "$1" = slots ]; shift; now="$(cat "$ROOT"/efi/db-* | sha256sum)"
+        [ "$1" = slots ]; shift; now="$(cat "$ROOT/pcr7")"
         [ "$(cat "$ROOT/list")" = "$now" ] || { echo "the list was refused" >&2; exit 1; }
         for v in "$@"; do
           state=none
@@ -151,7 +193,7 @@ STUBS = {
         echo "$*" >> "$ROOT/tpm-enroll.calls"; left=99 rc=0
         [ ! -e "$ROOT/enroll-stops" ] || left="$(cat "$ROOT/enroll-stops")"
         step() { [ "$left" -gt 0 ] || exit 137; left=$((left - 1)); }
-        step; cat "$ROOT"/efi/db-* | sha256sum > "$ROOT/list"
+        step; cp "$ROOT/pcr7" "$ROOT/list"
         for v in sys data; do
           d="$ROOT/luks/$v"; old="$(ls "$d" | grep -v '^0$' || true)"; new=$(($(ls "$d" | sort -n | tail -1) + 1))
           step; cp "$ROOT/list" "$d/$new"
@@ -187,10 +229,10 @@ class Box:
         self.firmware(sets / "old", sb=1)
         self.cfg = {"pki": str(self.pki), "db_key": str(self.pki / "keys/db/db.key"), "db_cert": str(self.pki / "keys/db/db.pem"),
                     "profile": str(self.profiles / "system"), "marker": str(root / "lab"), "esps": [str(self.esp)],
-                    "install": str(root / "bin/lzbt"), "volumes": [["sys", "/dev/sys"], ["data", "/dev/data"]], "efivars": str(self.efi), "run": str(root / "run")}
+                    "install": str(root / "bin/lzbt"), "volumes": [["sys", "/dev/sys"], ["data", "/dev/data"]], "efivars": str(self.efi), "run": str(root / "run"), "boot_id": str(root / "boot_id")}
         self.lanzaboote()
         (self.esp / "EFI/nixos/initrd-of-2.efi").write_text("initrd")
-        now = self.sh(f"cat {self.efi}/db-* | sha256sum")
+        now = (root / "pcr7").read_text()
         (root / "list").write_text(now)
         for name in ("sys", "data"):
             self.volume(name, now)
@@ -238,19 +280,53 @@ class Box:
         return r.stdout
 
     def firmware(self, *sets, sb, setup=0, names=GUID):
-        """PK, KEK and db hold the certificates of these sets, one signature list each."""
+        """The machine has started, with the certificates of these sets in PK, KEK and db."""
         for name, guid in GUID.items():
             path = self.efi / f"{name}-{guid}"
-            if name not in names or not sets:
-                path.unlink(missing_ok=True)
-                continue
-            data = b"\x27\0\0\0"
-            for s in sets:
-                cert = tool.der(s / name / f"{name}.pem")
-                data += tool.X509 + b"".join(x.to_bytes(4, "little") for x in (28 + 16 + len(cert), 0, 16 + len(cert))) + bytes(16) + cert
-            path.write_bytes(data)
+            path.unlink(missing_ok=True)
+            if name in names and sets:
+                variable(path, name, *sets)
         for name, value in (("SecureBoot", sb), ("SetupMode", setup)):
             (self.efi / f"{name}-{GUID['PK']}").write_bytes(b"\x06\0\0\0" + bytes([value]))
+        self.measure()
+
+    def measure(self):
+        """What is new in each boot: its id, and PCR 7, which stays what it was when the machine started."""
+        (self.root / "boot_id").write_text(f"{uuid.uuid4()}\n")
+        (self.root / "pcr7").write_text(self.sh(f"cat {self.efi}/* | sha256sum"))
+        (self.root / "mutable").unlink(missing_ok=True)
+
+    def start(self):
+        """Off and on. Does this start ask for the passphrase? Once it is up, secureboot-enroll runs."""
+        assert self.starts(self.current()), "it does not start"
+        pk = (self.efi / f"PK-{GUID['PK']}").exists()
+        for name, value in (("SecureBoot", pk), ("SetupMode", not pk)):
+            (self.efi / f"{name}-{GUID['PK']}").write_bytes(b"\x06\0\0\0" + bytes([value]))
+        self.measure()
+        asks = " fits\n" * 2 not in re.sub(r"(?m)^\w+", "", subprocess.run([self.root / "bin/phylactery-volume-list", "slots", "sys=/dev/sys", "data=/dev/data"],
+                                                                           capture_output=True, text=True).stdout)
+        subprocess.run([self.root / "bin/secureboot-enroll"])   # may fail: keys-stop
+        return asks
+
+    def refused_first_run(self):
+        """The first run on a firmware that does not give up its platform key. It stays that way."""
+        (self.root / "reset-refused").touch()
+        rc, why = self.main()
+        assert rc == 1 and "the firmware keeps its platform key" in why and "--firmware-setup" in why, why
+
+    def holds(self):
+        """The sets that PK, KEK and db have certificates of."""
+        return {s: found for s in ("old", "new", "third") if (found := tool.Machine(self.cfg).enrolled(self.sets / s))}
+
+    def to_the_end(self):
+        """What the texts say from here: the tool, a reboot, the tool. Unattended after it."""
+        for _ in range(4):
+            rc, why = self.main()
+            if not (self.pki / "rekey").exists():
+                break
+            assert rc == 0 or "Reboot: that start asks" in why, why
+            assert self.start(), "no volume is bound, and it did not ask"
+        assert (rc, why) == (0, "") and not self.start(), f"{why}: the start after it asks"
 
     def main(self, *argv, answer="yes"):
         """(exit code, last message) of one run."""
@@ -275,7 +351,7 @@ class Box:
     def starts(self, number=NUMBER):
         """Would the firmware, as it is, start this box into this generation?"""
         path = self.efi / f"db-{GUID['db']}"
-        off = not (self.efi / f"SecureBoot-{GUID['PK']}").read_bytes()[4]
+        off = not (self.efi / f"SecureBoot-{GUID['PK']}").read_bytes()[4] or not (self.efi / f"PK-{GUID['PK']}").exists()
         db = tool.certificates(path.read_bytes()[4:]) if path.exists() else set()
         ok = lambda f: off or any(signed_by(f, self.sets / s) for s in ("old", "new", "third") if tool.der(self.sets / s / "db/db.pem") in db)  # noqa: E731
         return all(ok(self.esp / "EFI" / f) for f in ("BOOT/BOOTX64.EFI", "systemd/systemd-bootx64.efi")) \
@@ -302,35 +378,33 @@ def finished(box):
     return check
 
 
+ALL = ["PK", "KEK", "db"]
+
+
 def test_the_whole_procedure(box, finished, capsys):
     before = box.everything()
     rc, why = box.main(answer="y")
     assert (rc, why) == (1, "no yes: nothing was changed.")
     out = capsys.readouterr().out
-    assert "no way back to them: 2, 3;" in out and "nixos-generation-2-" in out and "Reset to\n     Setup Mode" in out and "Factory Key Provision" in out
+    assert "no way back to them: 2, 3;" in out and "nixos-generation-2-" in out
+    assert "THE NEXT START WAITS AT THE CONSOLE FOR THE RECOVERY PASSPHRASE" in out.split("Type yes")[0]
     assert box.everything() == before
 
     assert box.main() == (0, "")
-    assert "Secure Boot itself has to be on" in capsys.readouterr().out
+    assert "systemctl reboot " in capsys.readouterr().out.split("Type yes")[1]
     for image in box.images():
         assert signed_by(box.esp / "EFI/Linux" / image, box.sets / "old") and signed_by(box.esp / "EFI/Linux" / image, box.sets / "new")
-    assert box.starts(), "the firmware still holds the old keys: the box has to start"
-    assert not (box.root / "tpm-enroll.calls").exists()
-    # not at the firmware screen yet, in setup mode, enrolled and not rebooted: said, nothing changed
+    assert box.holds() == {"new": ALL} and box.starts()
+    # In the same boot: PCR 7 is the old one, and every slot fits it.
     waiting = box.everything()
     rc, why = box.main()
-    assert rc == 1 and "still holds the old keys" in why and "--firmware-setup" in why
-    box.firmware(sb=0, setup=1)
-    assert box.starts()
-    rc, why = box.main()
-    assert rc == 1 and "systemctl restart secureboot-enroll" in why
-    box.firmware(box.sets / "new", sb=0)
-    rc, why = box.main()
     assert rc == 1 and "Reboot: that start asks" in why
-    assert {k: v for k, v in box.everything().items() if not k.startswith("efi/")} == {k: v for k, v in waiting.items() if not k.startswith("efi/")}
+    rc, why = box.main("--undo")
+    assert rc == 1 and "does not hold the old keys any more" in why
+    assert box.main("--check-switch", str(box.built("g5")), "boot") == (0, "")
+    assert box.everything() == waiting and not (box.root / "tpm-enroll.calls").exists()
 
-    box.firmware(box.sets / "new", sb=1)
-    assert box.starts()
+    assert box.start()
     (box.root / "no-tpm").touch()
     rc, why = box.main()
     assert rc == 1 and "the old keys are kept" in why and (box.pki / "rekey/keys/db/db.key").exists()
@@ -338,16 +412,88 @@ def test_the_whole_procedure(box, finished, capsys):
     assert box.main() == (0, "")
     assert (box.root / "tpm-enroll.calls").read_text() == "--force\n"
     finished()
+    assert not box.start()
 
 
-@pytest.mark.parametrize("held,names", [
-    (("old", "new"), GUID),            # appended instead of replaced: what enrolling with --append does
-    (("old", "new"), ["KEK", "db"]),
-])
-def test_the_old_key_left_in_the_firmware_is_not_the_end(box, held, names):
+@pytest.mark.parametrize("how", ["reset-refused", "reset-ignored"])
+def test_a_firmware_that_keeps_its_platform_key(box, finished, how):
+    (box.root / how).touch()
+    for _ in range(2):      # the first run; a second one tries it again
+        rc, why = box.main()
+        assert rc == 1 and "Reset to\n     Setup Mode" in why and "Factory Key Provision" in why and "phylactery-sb-rekey --undo" in why, why
+        assert ("permission denied" if how == "reset-refused" else "exit 0") in why
+        assert box.holds() == {"old": ALL} and box.main("--check-switch", str(box.built("g5")), "boot")[0] == 1
+        assert not box.start(), "the images start with the old keys, and the TPM opens the volumes"
+    # at the firmware screen the owner deletes the platform key; the start after it enrolls
+    (box.efi / f"PK-{GUID['PK']}").unlink()
+    assert box.start() and box.holds() == {"new": ALL}
+    rc, why = box.main()
+    assert rc == 1 and "Reboot: that start asks" in why
+    assert box.start() and box.main() == (0, "")
+    finished()
+    assert not box.start()
+
+
+@pytest.mark.parametrize("sb", [1, 0])
+def test_a_firmware_that_takes_the_keys_later(box, finished, sb):
+    """The first time it refused. 0: its owner has switched Secure Boot off since."""
+    box.refused_first_run()
+    box.firmware(box.sets / "old", sb=sb)
+    (box.root / "reset-refused").unlink()
+    assert box.main() == (0, "") and box.holds() == {"new": ALL}
+    assert "Reboot: that start asks" in box.main()[1]
+    assert box.start()
+    box.to_the_end()
+    finished()
+
+
+@pytest.mark.parametrize("written", [0, 1, 2])
+@pytest.mark.parametrize("then", ["again", "reboot", "undo"])
+def test_the_platform_key_is_gone_and_the_new_keys_do_not_go_in(box, finished, capsys, written, then):
+    (box.root / "keys-stop").write_text(str(written))
+    for _ in range(2):
+        rc, why = box.main()
+        assert rc == 1 and f"could not write {['db', 'KEK', 'PK'][written]}" in why and "phylactery-sb-rekey, which tries it again" in why, why
+        assert box.starts() and not (box.root / "tpm-enroll.calls").exists()
+        # SecureBoot reads 1 still; the next start is one in setup mode
+        assert box.main("--check-switch", str(box.built("g5")), "boot") == (0, "")
+    if then == "undo":
+        rc, why = box.main("--undo")
+        if written:     # db has the new certificate already
+            assert rc == 1 and "Go on instead" in why, why
+        else:
+            assert rc == 0 and not (box.pki / "rekey").exists()
+            (box.root / "keys-stop").unlink()
+            box.sh(re.search(r"systemctl restart secureboot-enroll", capsys.readouterr().out)[0])
+            assert box.holds() == {"old": ALL} and box.starts()
+            return
+    if then == "reboot":
+        assert box.start()      # and it fails again
+    (box.root / "keys-stop").unlink()
+    if then == "reboot":
+        assert box.start() and box.holds() == {"new": ALL}
+    box.to_the_end()
+    finished()
+
+
+def test_a_firmware_that_says_setup_mode_at_the_next_start_only(box, finished):
+    (box.root / "setup-late").touch()
+    for _ in range(2):
+        rc, why = box.main()
+        assert rc == 1 and "already enabled, skipping" in why and "a reboot does too" in why, why
+    assert box.start() and box.holds() == {"new": ALL}
+    box.to_the_end()
+    finished()
+
+
+@pytest.mark.parametrize("both", [["PK", "KEK", "db"], ["KEK", "db"], ["db"]])
+def test_the_old_key_left_in_the_firmware_is_not_the_end(box, both):
+    """Appended instead of replaced: what enrolling with --append does."""
     assert box.main() == (0, "")
     for sb in (0, 1):   # before the reboot after the enrollment, and after it
-        box.firmware(*(box.sets / s for s in held), sb=sb, names=names)
+        box.firmware(box.sets / "new", sb=sb)
+        for name in both:
+            variable(box.efi / f"{name}-{GUID[name]}", name, box.sets / "old", box.sets / "new")
         rc, why = box.main()
         assert rc == 1 and "THE OLD KEYS ARE NOT GONE" in why and "db" in why
     assert not (box.root / "tpm-enroll.calls").exists() and (box.pki / "rekey/keys/db/db.key").exists()
@@ -357,9 +503,9 @@ def test_the_old_key_left_in_the_firmware_is_not_the_end(box, held, names):
 
 def test_the_new_keys_in_a_part_of_the_variables_are_not_the_end(box):
     assert box.main() == (0, "")
-    box.firmware(box.sets / "new", sb=1, names=["db"])
+    box.firmware(box.sets / "new", sb=1, names=["PK", "db"])
     rc, why = box.main()
-    assert rc == 1 and "holds the new keys in db, and they belong into all three" in why
+    assert rc == 1 and "holds the new keys in PK, db, and they belong into all three" in why
     assert not (box.root / "tpm-enroll.calls").exists() and (box.pki / "rekey/keys/db/db.key").exists()
     box.firmware(box.sets / "new", sb=1)
     assert box.main() == (0, "")
@@ -445,21 +591,21 @@ def points(what, monkeypatch, make):
     while True:
         n += 1
         box = make(n)
-        if what != "first":
-            assert box.main() == (0, "")
-        (box.root / "lab").touch()
         if what == "second":
-            box.firmware(box.sets / "new", sb=1)
+            assert box.main() == (0, "") and box.start()
         if what == "undo":
+            box.refused_first_run()
             assert box.nixos_rebuild(box.built("g5")) and box.current() == 5
+        (box.root / "lab").touch()
         if not cut_at(box, monkeypatch, n, lambda: box.main(*(["--undo"] if what == "undo" else []))):
             break
         yield n, box
     assert n > 5, f"only {n} places"
 
 
-@pytest.mark.parametrize("what", ["first", "second", "undo"])
-def test_power_lost_at_every_step(tmp_path, key_sets, built, monkeypatch, what):
+@pytest.mark.parametrize("what,killed", [("first", False), ("first", True), ("second", False), ("undo", False)])
+def test_interrupted_at_every_step(tmp_path, key_sets, built, monkeypatch, what, killed):
+    """By the power, or killed and run again in the same boot."""
     def make(n):
         (tmp_path / str(n)).mkdir()
         return Box(tmp_path / str(n), key_sets, built, monkeypatch)
@@ -469,12 +615,12 @@ def test_power_lost_at_every_step(tmp_path, key_sets, built, monkeypatch, what):
         # A switch in this state signs with <pki>/keys: refused, or an image that starts now.
         marked = (box.root / "lab").exists()
         (box.root / "lab").unlink(missing_ok=True)
-        db = tool.certificates((box.efi / f"db-{GUID['db']}").read_bytes()[4:])
         refused = box.main("--check-switch", str(built("g5")), "boot")[0] == 1
-        assert refused or tool.der(box.pki / "keys/db/db.pem") in db, f"cut {n}: a switch would sign with a key that is not enrolled"
+        on_disk = next(s for s in ("old", "new") if tool.fingerprint(box.pki / "keys") == tool.fingerprint(key_sets / s))
+        assert refused or "db" in box.holds().get(on_disk, ()) or not (box.efi / f"PK-{GUID['PK']}").exists(), f"cut {n}: a switch would sign with a key that is not enrolled"
         if marked:
             (box.root / "lab").touch()
-        assert marked or tool.Machine(box.cfg).enrolled(key_sets / "new") == ["PK", "KEK", "db"], f"cut {n}: the marker went too early"
+        assert marked or box.holds() == {"new": ALL}, f"cut {n}: the marker went too early"
         if what == "undo":
             if (box.pki / "rekey").exists():
                 assert box.main("--undo") == (0, ""), f"cut {n}"
@@ -483,12 +629,10 @@ def test_power_lost_at_every_step(tmp_path, key_sets, built, monkeypatch, what):
             (box.root / "lab").unlink()
             assert box.nixos_rebuild(built("g5")) is None and box.starts(5), f"cut {n}"
             continue
-        if what == "first":
-            if not (box.pki / "rekey").exists() or not tool.Machine(box.cfg).swapped():
-                assert box.main() == (0, ""), f"cut {n}"
-            box.firmware(key_sets / "new", sb=1)
-        if (box.pki / "rekey").exists():
-            assert box.main() == (0, ""), f"cut {n}"
+        if not killed:
+            box.start()
+        if (box.pki / "rekey").exists() or what == "first":
+            box.to_the_end()
         else:   # only the leftover rekey.done: the next run, here one that is refused, deletes it
             box.main(answer="no")
         assert not list(box.pki.glob("rekey*")) and not (box.root / "lab").exists(), f"cut {n}"
@@ -539,7 +683,7 @@ COLLECTED = "nix-env --profile {0}/system --delete-generations old"   # what nix
 @pytest.mark.parametrize("collected", [False, True])
 def test_the_way_back_after_a_refused_switch(box, collected):
     """nixos-rebuild leaves the refused system in the profile, and the generation that runs is not the current one."""
-    assert box.main() == (0, "")
+    box.refused_first_run()
     assert "Run phylactery-sb-rekey" in box.nixos_rebuild(box.built("g5")) and box.current() == 5
     if collected:
         box.sh(COLLECTED.format(box.profiles))
@@ -571,7 +715,7 @@ def test_a_first_run_after_a_refused_switch(box, finished, collected):
 
 
 def test_the_way_back_from_the_firstboot_entry(box):
-    assert box.main() == (0, "")
+    box.refused_first_run()
     assert box.nixos_rebuild(box.built("g5"))
     box.boot(os.path.realpath(box.built(f"g{NUMBER}") / "specialisation/firstboot"))
     assert box.main("--undo") == (0, "") and box.current() == NUMBER and box.starts()
@@ -580,7 +724,7 @@ def test_the_way_back_from_the_firstboot_entry(box):
 def test_the_way_back_with_secure_boot_off(box, capsys):
     """A firmware that reads one signature refuses the images, and it has no entry that deletes the keys: its
     owner switched Secure Boot off. It holds the old keys all the same."""
-    assert box.main() == (0, "")
+    box.refused_first_run()
     box.firmware(box.sets / "old", sb=0)
     rc, why = box.main()
     assert rc == 1 and "--firmware-setup" in why and "phylactery-sb-rekey --undo" in why and "switch Secure Boot on" in why
@@ -591,24 +735,13 @@ def test_the_way_back_with_secure_boot_off(box, capsys):
     assert box.starts()
 
 
-def test_the_way_back_in_setup_mode(box, capsys):
-    """Only the platform key was deleted, and the new keys did not go in."""
-    assert box.main() == (0, "")
-    box.firmware(box.sets / "old", sb=0, setup=1, names=["KEK", "db"])
-    capsys.readouterr()
-    assert box.main("--undo") == (0, "")
-    assert "systemctl restart secureboot-enroll" in capsys.readouterr().out
-    box.firmware(box.pki / "keys", sb=1)
-    assert box.starts()
-
-
 def test_a_switch_waits_for_the_firmware(box, capsys):
     """Refused while its image would not start, and no longer: a dead disk is taken out of the configuration by
     a switch, and the second run needs every disk of the configuration."""
     assert box.nixos_rebuild(box.built("g5")) is None
     assert box.main()[1].startswith("generation 5 is the current one") and box.main("--undo")[0] == 1
     box.boot(box.built("g5"))
-    assert box.main() == (0, "")
+    box.refused_first_run()
     for sb in (1, 0):   # 0: switched off, and the old keys are still in the firmware
         box.firmware(box.sets / "old", sb=sb)
         for action in ("switch", "boot"):
@@ -696,7 +829,8 @@ def test_from_lab_to_production_in_mid_re_key(box, capsys, left):
     (box.root / "lab").touch()
     assert box.nixos_rebuild(lab) is None
     box.boot(lab)
-    assert box.main() == (0, "")
+    box.refused_first_run()
+    (box.root / "reset-refused").unlink()
     for names, action in ((["old"], "switch"), (["old"], "test"), (["new"], "switch")):
         box.firmware(*(box.sets / n for n in names), sb=1)
         why = box.nixos_rebuild(production, action)

@@ -18,11 +18,31 @@ Deleting an image from the ESP does not end that: a copy can be put back. New Se
 
 ## The procedure
 
-As root. Two starts wait for the recovery passphrase; the comments say which.
+As root. One start waits at the console for the recovery passphrase, so somebody has to be there by then: also when
+the commands are typed from elsewhere, and when a power cut makes that start.
 
 ```bash
 systemctl status tpm-unlock-status     # `secured`; if not, first docs/key-slots.md, "States"
 phylactery-sb-rekey                    # shows what it deletes; type yes; asks for the recovery passphrase
+systemctl reboot                       # this start asks for the recovery passphrase
+phylactery-sb-rekey                    # tpm-enroll --force (asks for the passphrase), deletes the old private keys
+systemctl reboot                       # unattended
+systemctl status tpm-unlock-status     # `secured`
+```
+
+The first run makes the keys, signs the generation that runs with the new and the old one, and replaces the keys in the firmware: it deletes the
+platform key by a write that is signed with it, which puts the firmware into setup mode, and `secureboot-enroll` writes the new ones, with
+Microsoft's when the configuration has them (`secure-boot.enrollMicrosoftKeys`). From then on there is no way back to the old keys.
+The second run is refused in the same boot: the TPM would bind the volumes to the keys that this boot started with.
+
+`phylactery-sb-rekey` run at any time goes on where it stands, or says what is next.
+
+### When the firmware refuses
+
+The first run then ends with `the firmware keeps its platform key`, its answer, and the step below. Until somebody takes that step the machine starts
+unattended as before. Run again, the tool tries it from the running system once more. The way through the firmware setup has two starts that ask:
+
+```bash
 systemctl reboot --firmware-setup
 ```
 
@@ -30,23 +50,19 @@ In the firmware setup, under Secure Boot, delete the keys. The entry is called "
 Mode", "Clear Secure Boot keys", "Delete all Secure Boot variables" or "Delete PK". Not "Restore
 factory keys". If there is a "Factory Key Provision" or "Provision Factory Default Keys", disable it
 first: at the next start it would put in the maker's keys, and the machine would not start.
-Secure Boot itself has to be on. Save and exit. Microsoft's keys go in again with the new ones when
-the configuration has them (`secure-boot.enrollMicrosoftKeys`).
+Secure Boot itself has to be on. Save and exit.
 
 ```bash
                                        # this start asks; secureboot-enroll puts the new keys into the firmware
 systemctl reboot
                                        # this start asks too: the first one with the new keys
-phylactery-sb-rekey                    # tpm-enroll --force (asks for the passphrase), deletes the old private keys
+phylactery-sb-rekey                    # the second run, as above
 systemctl reboot                       # unattended
-systemctl status tpm-unlock-status     # `secured`
 ```
 
-A firmware may say "Security Violation" in place of the start after the first run: it looks at the first
+A firmware that refused may say "Security Violation" in place of the next start: it looks at the first
 of the two signatures only. Go into its setup and delete the keys as above. Where it offers no way to delete
 them: switch Secure Boot off, start with the recovery passphrase, `phylactery-sb-rekey --undo`, switch it on again.
-
-`phylactery-sb-rekey` run at any time in between says what is next and changes nothing until it can.
 
 **Volumes that are not in `tpm-unlock.devices`** and that the TPM opens, by a line in `/etc/crypttab` say, lose their TPM
 slot with the old keys, and `tpm-enroll` does not bind them. The first run looks for them. One that only
@@ -83,7 +99,7 @@ signature. A switch would sign all of them with the old key, and none would star
 made after the re-key, or put the set of the disk into the firmware again:
 
 ```bash
-systemctl reboot --firmware-setup      # delete the keys, as in the procedure
+systemctl reboot --firmware-setup      # delete the keys, as in "When the firmware refuses"
                                        # this start asks; secureboot-enroll puts the set of the disk into the firmware
 nixos-rebuild boot --flake <the configuration>    # before the next reboot: signs the images with this set
 systemctl reboot                       # asks
@@ -101,21 +117,21 @@ No state needs more than the recovery passphrase and the firmware setup.
 | It ended | The machine | Go on with |
 |---|---|---|
 | before `yes`, or refused | as before | `phylactery-sb-rekey` |
-| in the first run | starts unattended, as before; the older generations may be gone | `phylactery-sb-rekey` |
-| after the first run, before the firmware setup | starts unattended; `nixos-rebuild switch` and `boot` refuse | the firmware setup, or back: `phylactery-sb-rekey --undo` |
+| in the first run, the firmware not written to yet | starts unattended, as before; the older generations may be gone | `phylactery-sb-rekey` |
+| the firmware refused the new keys | starts unattended; `nixos-rebuild switch` and `boot` refuse | the firmware setup, or `phylactery-sb-rekey` again, or back: `phylactery-sb-rekey --undo` |
 | a switch was refused | as before; the refused system is the profile's current generation and not on the ESP | the same: `--undo` takes the profile back; before a first run the tool names the `nix-env` command that does |
-| the machine does not start after the firmware setup ("Security Violation") | the firmware holds the maker's keys, put in by "Factory Key Provision" or by "Restore factory keys" | in the firmware setup: disable "Factory Key Provision", delete the keys again |
-| the firmware is in setup mode, the new keys did not go in | asks at every start; Secure Boot is off | `journalctl -b -u secureboot-enroll`, `systemctl restart secureboot-enroll`, reboot |
-| the new keys are in, the second run is still to come | asks at every start; `nixos-rebuild` works again | `phylactery-sb-rekey` |
+| the machine does not start after the firmware setup, or after a power cut while the first run wrote to the firmware ("Security Violation") | the firmware holds the maker's keys, put in by "Factory Key Provision" or by "Restore factory keys" | in the firmware setup: disable "Factory Key Provision", delete the keys again |
+| the platform key is deleted, the new keys are not in | asks at every start; Secure Boot is off | `phylactery-sb-rekey`, which tries it again and shows the cause; each start tries it too |
+| the new keys are in, the second run is still to come | asks at every start; `nixos-rebuild` works | reboot, then `phylactery-sb-rekey` |
 | the same, and a disk is dead | asks at every start | replace the disk, or take it out of the configuration and switch ([add-mirror-disk.md](add-mirror-disk.md)); then `phylactery-sb-rekey` |
 | in the second run | asks, or starts unattended when `tpm-enroll` was through | `phylactery-sb-rekey` |
 
 `--undo` signs the generation that runs with the old keys alone, makes it the profile's current one again
-and deletes the new keys. It works while the firmware's db holds the old keys, with Secure Boot on or off: for
-a firmware that offers no way to delete them. When it is off, switch it on afterwards.
+and deletes the new keys. It works while the firmware's db holds the old keys, with Secure Boot on or off: after the firmware
+refused the new ones. When Secure Boot is off, switch it on afterwards.
 
 `THE OLD KEYS ARE NOT GONE`: the firmware holds old and new keys. The old images still start.
-Nothing was bound and the old private keys are kept: delete the keys in the firmware setup again.
+Nothing was bound and the old private keys are kept: delete the keys in the firmware setup.
 
 ## Lab and production
 

@@ -61,7 +61,14 @@ in
         if [ -e "$sb_var" ]; then
           sb="$(od -An -tu1 -j4 "$sb_var" | tr -d '[:space:]')"
         fi
-        if [ "$sb" = "1" ]; then
+        setup_var=$efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c
+        setup=""
+        if [ -e "$setup_var" ]; then
+          setup="$(od -An -tu1 -j4 "$setup_var" | tr -d '[:space:]')"
+        fi
+        # Both 1: phylactery-sb-rekey deleted the platform key in this boot. The firmware
+        # takes new keys then, and SecureBoot goes on reading 1 until the next start.
+        if [ "$sb" = "1" ] && [ "$setup" != "1" ]; then
           echo "Secure Boot already enabled, skipping enrollment"
           exit 0
         fi
@@ -74,7 +81,6 @@ in
 
         # UEFI boot without a readable SetupMode variable: efivarfs is missing
         # or broken, and sbctl could not write the keys either.
-        setup_var=$efivars/SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c
         if [ ! -r "$setup_var" ]; then
           echo "Cannot read $setup_var (efivarfs not mounted or not readable); keys not enrolled" >&2
           exit 1

@@ -497,17 +497,12 @@ for name, value in (("Boot0099", pack("<IH", 1, len(path)) + "saved\0".encode("u
 
 
 def rekey_phase(child: pexpect.spawn, passphrase: str) -> None:
-    """docs/sb-rekey.md, with one step in another way: the owner deletes the platform key at the firmware
-    screen, here sbctl does it with the old private key, and KEK and db keep the old certificates.
+    """docs/sb-rekey.md: the new keys go into the firmware from the running system, one start asks for the passphrase.
     Catches: the image saved before still starts; the box does not come back to `secured`."""
     began = time.time()
     ssh_checked(f"cp -r /boot/EFI /root/saved && printf %s {passphrase} > /run/recovery", "re-key: saving the images")
     tool = "echo yes | RECOVERY_KEY_FILE=/run/recovery phylactery-sb-rekey 2>&1"
     print(ssh_checked(tool, "re-key, first run", timeout=300))
-    ssh_checked("printf 'keydir: /var/lib/sbctl/rekey/keys\\nguid: /var/lib/sbctl/GUID\\n' > /run/sbctl.conf"
-                " && chattr -i /sys/firmware/efi/efivars/PK-* && sbctl --config /run/sbctl.conf reset", "re-key: deleting the platform key")
-    reboot_and_type_passphrase(child, "re-key, start in setup mode", passphrase)
-    ssh_checked("systemctl start secureboot-enroll", "re-key: secureboot-enroll")
     reboot_and_type_passphrase(child, "re-key, first start with the new keys", passphrase)
     print(ssh_checked(f"printf %s {passphrase} > /run/recovery; {tool}", "re-key, second run", timeout=300))
     # Whoever kept an image puts it back and lets the firmware start it.

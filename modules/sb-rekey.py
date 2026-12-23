@@ -1,26 +1,30 @@
 """phylactery-sb-rekey: new Secure Boot keys, so that the images signed with the old ones do not
 start any more (modules/sb-rekey.nix; docs/sb-rekey.md is the operator's side; #17).
 
-Two runs with the step at the firmware screen between them. Where a run stands is read
-from the disk and the firmware, never from memory:
+Two runs with a reboot between them. Where a run stands is read from the disk and the firmware,
+never from memory:
 
   <pki>/keys        what lanzaboote signs with and secureboot-enroll enrolls
   <pki>/rekey/keys  the other set: the new keys before the exchange, the old ones after it
   <pki>/rekey/new   SHA-256 of the new db certificate; it tells which set is which
+  <pki>/rekey/boot  the id of the boot in which this tool last wrote to the firmware
 
 First run, each step finished and synced before the next one starts:
-  1. ask     refuses, or shows the plan, asks, tries the recovery passphrase on every volume
-  2. keys    makes the new set in rekey/
-  3. delete  the other generations from the system profile: lanzaboote signs whatever is there
-  4. images  the current generation's, signed with the new key AND the old one, onto the ESP;
-             then every other image off it
-  5. swap    exchanges the two sets, in one rename: `keys` is never missing (the activation
-             script would make a third set)
-The owner clears the firmware's keys; secureboot-enroll enrolls `keys`; a reboot.
-Second run, when the firmware holds the new keys and none of the old ones:
-  6. bind    tpm-enroll --force: the volume list and the TPM slots under the new PCR 7, until every
-             volume has one TPM slot, the one that opens at the next start
-  7. forget  deletes the old set
+  1. ask       refuses, or shows the plan, asks, tries the recovery passphrase on every volume
+  2. keys      makes the new set in rekey/
+  3. delete    the other generations from the system profile: lanzaboote signs whatever is there
+  4. images    the current generation's, signed with the new key AND the old one, onto the ESP;
+               then every other image off it
+  5. swap      exchanges the two sets, in one rename: `keys` is never missing (the activation
+               script would make a third set)
+  6. firmware  deletes the platform key, by a write signed with it. Without one the firmware is in setup
+               mode, and secureboot-enroll writes db, KEK and PK whole, with the new keys.
+Refused in 6: the owner deletes the keys at the firmware screen, and secureboot-enroll enrolls `keys` at the
+start after it; a reboot.
+Second run, when the firmware holds the new keys and none of the old ones, and a boot has started with them:
+  7. bind      tpm-enroll --force: the volume list and the TPM slots under the new PCR 7, until every
+               volume has one TPM slot, the one that opens at the next start
+  8. forget    deletes the old set
 
 Interrupted, or power lost:
   in 2 or 3  the machine starts as before, less the generations that are gone. Run it again.
@@ -29,10 +33,13 @@ Interrupted, or power lost:
   after 5    the same: the firmware holds the old keys and the images their signature, PCR 7 has not
              changed, so the TPM still opens the volumes. No image may be signed in this state,
              it would carry the new signature alone: `--check-switch` refuses until the firmware
-             has the new keys or is in setup mode, where they go in.
-  after the firmware screen  every start asks for the recovery passphrase until 6 is done.
-  in 6       as tpm-enroll says: the passphrase opens everything. Run it again.
-  in 7       the leftover rekey.done is deleted by the next run.
+             has the new keys or is in setup mode, where they go in. Run again, it goes on with 6.
+  in 6       with the platform key gone the next start is one in setup mode: Secure Boot is off, and
+             secureboot-enroll finishes it. Run again, so does this tool.
+  after 6    every start asks for the recovery passphrase until 7 is done. PCR 7 is measured when the machine
+             starts: bound in the boot of 6, the volumes would be shut at the next one. So 7 waits for another boot.
+  in 7       as tpm-enroll says: the passphrase opens everything. Run it again.
+  in 8       the leftover rekey.done is deleted by the next run.
   in --undo  before its exchange of the sets: as after 5. After it, `keys` is the old set again and
              every image has the old signature: run again, it only deletes the new set.
 A switch that was refused stays in the system profile, as its current generation, without an image on
@@ -76,18 +83,25 @@ class Failure(Exception):
     """A message for the operator; ends the run with exit 1."""
 
 
+class CommandFailed(Exception):
+    """A command, its exit code and what it said."""
+
+
 # ---- what changes something goes through these ----
 
 def run(args, **kw):
     args = [str(a) for a in args]
-    r = subprocess.run(args, capture_output=True, text=True, timeout=900, **kw)
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=900, **kw)
+    except subprocess.TimeoutExpired as e:
+        raise CommandFailed(str(e)) from e
     if r.returncode:
-        raise Failure(f"{' '.join(args)}: exit {r.returncode}: {(r.stderr or r.stdout).strip()}\n{AGAIN}")
+        raise CommandFailed(f"{' '.join(args)}: exit {r.returncode}: {(r.stderr or r.stdout).strip()}")
     return r.stdout
 
 
 def put(source, target):
-    """Replaces a file on the ESP: written beside it, synced, renamed."""
+    """Replaces a file: written beside it, synced, renamed."""
     target.parent.mkdir(parents=True, exist_ok=True)
     new = target.with_name(target.name + ".new")
     with open(new, "wb") as f:
@@ -127,7 +141,7 @@ def certificates(data):
     while off < len(data):
         size, header, entry = (int.from_bytes(data[off + n:off + n + 4], "little") for n in (16, 20, 24))
         if size < 28 or entry < 17 or off + size > len(data):
-            raise Failure(f"a Secure Boot variable was not understood at byte {off}. Nothing was changed.")
+            raise Failure(f"a Secure Boot variable was not understood at byte {off}. {AGAIN}")
         if data[off:off + 16] == X509:
             for pos in range(off + 28 + header, off + size - entry + 1, entry):
                 found.add(data[pos + 16:pos + entry])
@@ -143,6 +157,7 @@ class Machine:
         self.db_cert = Path(cfg["db_cert"])
         self.marker = Path(cfg["marker"])   # on a machine whose keys signed a lab image
         self.efivars, self.run_dir = Path(cfg.get("efivars", "/sys/firmware/efi/efivars")), Path(cfg.get("run", "/run"))
+        self.boot_id = Path(cfg.get("boot_id", "/proc/sys/kernel/random/boot_id"))
         self.keys, self.rekey = self.pki / "keys", self.pki / "rekey"
         self.other = self.rekey / "keys"
 
@@ -152,15 +167,23 @@ class Machine:
             return None
         return fingerprint(self.keys) == (self.rekey / "new").read_text().strip()
 
+    def written_in_this_boot(self):
+        """Did this tool write to the firmware since the machine started? Then PCR 7 is not the one of the next start."""
+        note = self.rekey / "boot"
+        return note.exists() and note.read_bytes() == self.boot_id.read_bytes()
+
+    def variable_path(self, name):
+        return self.efivars / f"{name}-{HIERARCHY.get(name, HIERARCHY['PK'])}"
+
     def variable(self, name):
         """The value of a firmware variable; None: there is none of this name."""
-        path = self.efivars / f"{name}-{HIERARCHY.get(name, HIERARCHY['PK'])}"
+        path = self.variable_path(name)
         try:
             return path.read_bytes()[4:]   # after the attributes
         except FileNotFoundError:
             return None
         except OSError as e:
-            raise Failure(f"the firmware variable {path} was not read: {e}. Nothing was changed.") from e
+            raise Failure(f"the firmware variable {path} was not read: {e}. {AGAIN}") from e
 
     def boolean(self, name, absent=None):
         value = self.variable(name)
@@ -168,8 +191,13 @@ class Machine:
             return absent
         if value is None or len(value) != 1:
             raise Failure(f"the firmware variable {name} in {self.efivars} holds {value!r}, not one byte (None: it is not there; efivarfs is not "
-                          "mounted, or this is a BIOS boot). Nothing was changed.")
+                          f"mounted, or this is a BIOS boot). {AGAIN}")
         return value == b"\1"
+
+    def setup_mode(self):
+        """Does the firmware take keys, now or from the next start on? It does without a platform key. SecureBoot goes on reading 1
+        until that start (EDK2, UpdatePlatformMode), and SetupMode may go on reading 0."""
+        return self.boolean("SetupMode") or not certificates(self.variable("PK") or b"")
 
     def db_holds(self, pem):
         return der(pem) in certificates(self.variable("db") or b"")
@@ -303,7 +331,7 @@ def other_keys(m):
 def require_start(m):
     if m.db_key != str(m.keys / "db/db.key"):
         raise Failure(f"lanzaboote signs with {m.db_key}, not with {m.keys}/db/db.key: this tool does not replace such a key")
-    if not m.boolean("SecureBoot"):
+    if not m.boolean("SecureBoot") or m.setup_mode():
         raise Failure("Secure Boot is not enforcing. Finish the enrollment first (docs/install-enrollment-flow.md). Nothing was changed.")
     old = m.keys
     if "db" not in m.enrolled(old):
@@ -400,8 +428,8 @@ def write_esps(m, tree):
 def plan(m, number, others, by_hand):
     gone = [str(f) for f in images(m) if not f.name.startswith(f"nixos-generation-{number}-")]
     apart = f"""
-Not in tpm-unlock.devices, and the TPM opens it too: {', '.join(by_hand)}. From step 1 on
-only its passphrase opens it, until it is bound again by hand; step 3 names the command.
+Not in tpm-unlock.devices, and the TPM opens it too: {', '.join(by_hand)}. From the next start on
+only its passphrase opens it, until it is bound again by hand; step 2 names the command.
 """ if by_hand else ""
     return f"""\
 New Secure Boot keys for this machine: what was signed until now does not start here any more.
@@ -409,20 +437,19 @@ New Secure Boot keys for this machine: what was signed until now does not start 
 This run, without a reboot:
   - makes new keys and signs generation {number}, the running one, with them;
   - deletes the other generations, there is no way back to them: {', '.join(map(str, others)) or 'none'};
-  - deletes every other image from the ESP: {', '.join(gone) or 'none'}.
+  - deletes every other image from the ESP: {', '.join(gone) or 'none'};
+  - puts the new keys into the firmware, in the place of the old ones. No way back to those then.
 
-Then somebody has to be at this machine, with the recovery passphrase:
-  1. The firmware's keys have to be deleted by hand:
-{FIRMWARE_STEP}
-  2. The start after it asks for the recovery passphrase. The new keys go into the firmware
-     by themselves. Then: systemctl reboot
-  3. This start asks for the recovery passphrase too. Then: phylactery-sb-rekey
-     It binds the volumes to the TPM again and deletes the old keys.
-  4. systemctl reboot. From here on the machine starts unattended.
+THE NEXT START WAITS AT THE CONSOLE FOR THE RECOVERY PASSPHRASE, also one after a power cut:
+somebody has to be at this machine, with the passphrase.
+
+After this run:
+  1. systemctl reboot. This start asks for the recovery passphrase.
+  2. phylactery-sb-rekey. It binds the volumes to the TPM again and deletes the old keys.
+  3. systemctl reboot. From here on the machine starts unattended.
 {apart}
-Until step 1 it starts unattended as before: the images carry both signatures. A firmware that
-looks at the first signature only refuses them ("Security Violation"); step 1 is the way on
-then too. From step 1 to step 4 every start waits for the passphrase.
+A firmware can refuse the new keys from the running system. Then this run ends with the step for the
+firmware setup; until somebody takes it the machine starts unattended as before.
 Docs: docs/sb-rekey.md."""
 
 
@@ -461,8 +488,8 @@ def start(m):
     write_esps(m, tree)
     remove(tree)
     exchange(m)
-    print(f"\nOn the ESP now: {', '.join(names)}, signed with the new key and the old one.\nNext:\n{FIRMWARE_STEP}\n"
-          "     The start after it asks for the recovery passphrase.")
+    print(f"\nOn the ESP now: {', '.join(names)}, signed with the new key and the old one.", flush=True)
+    into_firmware(m)
 
 
 def exchange(m):
@@ -471,30 +498,72 @@ def exchange(m):
     run(["sync", "-f", m.pki])
 
 
-def go_on(m):
-    """After the exchange: what the firmware holds decides."""
+def into_firmware(m):
+    """The new set in the place of the old one, from the running system."""
+    # Before the firmware is touched: nothing is bound to the TPM in this boot any more (go_on).
+    put(m.boot_id, m.rekey / "boot")
+    run(["sync", "-f", m.pki])
+    if not m.setup_mode():
+        delete_platform_key(m)
+    try:
+        run(["systemctl", "restart", "secureboot-enroll"])
+    except CommandFailed as e:
+        print(e, file=sys.stderr)   # what it left in the firmware decides
+    require_new_keys(m)
+    print("""
+The firmware holds the new keys and none of the old ones. Next:
+  systemctl reboot                          THIS START WAITS AT THE CONSOLE FOR THE RECOVERY PASSPHRASE
+  phylactery-sb-rekey                       after it: binds the volumes to the TPM, deletes the old keys""")
+
+
+def delete_platform_key(m):
+    """The firmware takes this write when it is signed with the platform key itself, which is in the old set."""
+    config, answer = m.run_dir / "phylactery-sb-rekey.conf", "sbctl reset: exit 0"
+    config.write_text(f"keydir: {m.other}\nguid: {m.pki / 'GUID'}\n")
+    try:
+        run(["chattr", "-i", m.variable_path("PK")])    # the kernel's protection of these files
+        run(["sbctl", "--config", config, "reset"])
+    except CommandFailed as e:
+        answer = str(e)
+    if m.setup_mode():
+        print(f"The platform key is deleted ({answer}). Writing the new keys.", flush=True)
+        return
+    raise Failure(f"the firmware keeps its platform key ({answer}), so the new keys do not go in from here. The images are ready, and start with the "
+                  f"keys it has. Next:\n{FIRMWARE_STEP}\n"
+                  "     The start after it asks for the recovery passphrase; then phylactery-sb-rekey says what is next.\n"
+                  "     The same step when a start ends in \"Security Violation\": that firmware looks at the first signature of an image only.\n"
+                  "Or phylactery-sb-rekey, which tries it from here again. Or back to the old keys: phylactery-sb-rekey --undo" +
+                  ("" if m.boolean("SecureBoot") else ", then switch Secure Boot on in the firmware setup") + ".")
+
+
+def require_new_keys(m):
+    """Raises unless PK, KEK and db hold the new certificate, and none of them the old one."""
     old, new = m.enrolled(m.other), m.enrolled(m.keys)
+    if m.setup_mode():
+        log = subprocess.run("journalctl --sync; journalctl -b -n 6 -o cat --no-pager _SYSTEMD_UNIT=secureboot-enroll.service", shell=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60).stdout.strip()
+        raise Failure(f"the platform key is deleted, and the new keys are not in (in {', '.join(new) or 'none of PK, KEK and db'}). The last lines of "
+                      f"secureboot-enroll, which writes them:\n{log}\n"
+                      "The machine starts, with Secure Boot off, and asks for the recovery passphrase at every start until this is finished. "
+                      "When the cause is gone: phylactery-sb-rekey, which tries it again; a reboot does too. Before a reboot disable \"Factory Key Provision\" "
+                      "in the firmware setup, if it is there: it would put in the maker's keys, and the machine would not start.")
     if old and new:
         raise Failure(f"THE OLD KEYS ARE NOT GONE: the firmware holds them in {', '.join(old)}, beside the new ones in {', '.join(new)}. "
                       "While db has the old key, every image signed with it still starts here. "
                       f"Nothing was bound to the TPM, the old keys are kept. Next:\n{FIRMWARE_STEP}")
-    if not m.boolean("SecureBoot"):
-        if m.boolean("SetupMode"):
-            raise Failure("the firmware is in setup mode and has not taken the new keys. Its cause: journalctl -b -u secureboot-enroll. "
-                          "Then: systemctl restart secureboot-enroll, and reboot.")
-        if new == list(HIERARCHY):
-            raise Failure("the new keys are in the firmware, and this boot started before that. Reboot: that start asks for the recovery "
-                          "passphrase. Then run this again. If Secure Boot stays off, switch it on in the firmware setup.")
-        raise Failure("Secure Boot is off, and the firmware is not in setup mode, so the new keys cannot go in "
-                      f"(they are in {', '.join(new) or 'none of PK, KEK and db'}). Next:\n{FIRMWARE_STEP}" +
-                      ("\n     Or, where the firmware has no such entry, back to the old keys, which it still holds: phylactery-sb-rekey --undo, "
-                       "then switch Secure Boot on in the firmware setup." if old else ""))
-    if old:
-        raise Failure(f"the firmware still holds the old keys. The images are ready. Next:\n{FIRMWARE_STEP}\n"
-                      "     The start after it asks for the recovery passphrase. Or back to the old keys: phylactery-sb-rekey --undo")
     if new != list(HIERARCHY):
         raise Failure(f"the firmware holds the new keys in {', '.join(new) or 'none of PK, KEK and db'}, and they belong into all three. "
                       f"Nothing was bound to the TPM, the old keys are kept. Next:\n{FIRMWARE_STEP}")
+
+
+def go_on(m):
+    """After the exchange: what the firmware holds decides."""
+    if m.setup_mode() or (m.enrolled(m.other) and not m.enrolled(m.keys)):
+        return into_firmware(m)
+    require_new_keys(m)
+    if m.written_in_this_boot() or not m.boolean("SecureBoot"):
+        raise Failure("the new keys are in the firmware, and this boot started before that. Reboot: that start asks for the recovery "
+                      "passphrase. Then run this again. If Secure Boot stays off, switch it on in the firmware setup.")
     require_esps(m)
     by_hand = m.others()
     shut, why = m.unbound()
@@ -526,8 +595,8 @@ def go_on(m):
         print("Not in tpm-unlock.devices, so not bound again; its passphrase opens it. By hand (PCR 7: the Secure Boot keys):\n" +
               "\n".join(f"     systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 {device}" for device, _ in by_hand))
     print("""
-The firmware holds the new keys only, every volume of tpm-unlock.devices has one TPM slot, bound under them,
-and the old private keys are deleted. Next:
+The firmware holds the new keys and none of the old ones, every volume of tpm-unlock.devices has one TPM slot,
+bound under them, and the old private keys are deleted. Next:
   systemctl reboot                          unattended; that boot checks the volumes
   systemctl status tpm-unlock-status        after it
   new LUKS header backups; destroy the old ones (docs/sb-rekey.md, "After it")""")
@@ -553,7 +622,7 @@ def undo(m):
     swapped = m.swapped()
     if swapped is None:
         raise Failure("no re-key is under way; nothing to undo.")
-    enforcing, setup = m.boolean("SecureBoot"), m.boolean("SetupMode")
+    enforcing, setup = m.boolean("SecureBoot"), m.setup_mode()
     if swapped:
         # Secure Boot on or off: with the old certificate in db the old keys are what starts here once it is on.
         if "db" not in m.enrolled(m.other):
@@ -581,12 +650,12 @@ def check_switch(m, system, action):
       that machine's disks, for as long as the keys are in its firmware."""
     lab, swapped, signs = is_lab(system), m.swapped(), action in ("switch", "boot")
     # First: every text below ends in a switch. In setup mode the new keys go in at the next start.
-    if signs and swapped and not m.boolean("SetupMode") and not m.db_holds(m.db_cert):
+    if signs and swapped and not m.setup_mode() and not m.db_holds(m.db_cert):
         raise Failure(f"new Secure Boot keys are on their way into this machine ({m.rekey}). An image signed now would carry the new "
                       "signature alone, and not start while the firmware does not hold the new keys. Nothing was signed or activated. "
-                      "Run phylactery-sb-rekey: it says what is left to do, and how to go back. Then switch again.")
+                      "Run phylactery-sb-rekey: it goes on, and says what is left to do and how to go back. Then switch again.")
     # Not there: nixos-install in a chroot, or a BIOS machine.
-    if signs and m.boolean("SecureBoot", absent=False) and not m.db_holds(m.db_cert):
+    if signs and m.boolean("SecureBoot", absent=False) and not m.setup_mode() and not m.db_holds(m.db_cert):
         raise Failure(f"{other_keys(m)} Nothing was signed or activated.")
     if lab and not m.marker.exists():
         raise Failure("this is a lab configuration, a root shell in the initrd (phylactery.lab, or boot.initrd.systemd.emergencyAccess = true, in it or "
@@ -651,7 +720,7 @@ def main(cfg, argv):
         else:
             require_esps(m)
             start(m)
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except (OSError, subprocess.TimeoutExpired, CommandFailed) as e:
         raise Failure(f"{e}\n{AGAIN}") from e
     del held
     return 0

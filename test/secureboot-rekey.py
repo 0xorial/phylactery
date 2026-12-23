@@ -1,9 +1,10 @@
-# After volume-swap-target.py. The images of generation 1 are saved and generation 2 is the
-# current one when the keys are replaced. Wrong changes it catches: the old key left in the firmware
-# (the saved image starts); images with the new signature alone before the firmware has the new
-# key (the box does not start after an interruption); an older generation signed again by a later
-# switch; the volumes not bound again; an enrollment that keeps what the firmware had; no way back
-# after a switch that was refused.
+# After volume-swap-target.py. The keys are replaced twice: through the firmware screen, for a firmware that
+# refuses them from the running system, then from the running system. An image signed before is saved each time.
+# Wrong changes it catches: the old key left in the firmware (the saved image starts); images with the
+# new signature alone before the firmware has the new key (the box does not start after an interruption);
+# an older generation signed again by a later switch; the volumes not bound again, or bound in the boot that
+# wrote the keys, so that the next start asks; an enrollment that keeps what the firmware had, or that does
+# not run because SecureBoot reads 1 still; no way back after a switch that was refused.
 import gzip
 _ = shutil   # imported for volume-swap.py
 PKI = "/var/lib/sbctl"
@@ -57,10 +58,10 @@ def boot_entry(label, loader):
     return re.search(rf"^Boot([0-9A-F]{{4}})\*? {label}\b", out, re.M)[1]
 
 
-def put_back():
-    """Whoever kept the images of generation 1 writes them to the ESP again and starts one: the
+def put_back(generation):
+    """Whoever kept the images of this generation writes them to the ESP again and starts one: the
     firmware loads it directly, without a boot loader in between."""
-    machine.succeed("mkdir -p /boot/EFI/saved && cp /root/saved/Linux/nixos-generation-1-[!s]*.efi /boot/EFI/saved/one.efi"
+    machine.succeed(f"mkdir -p /boot/EFI/saved && cp /root/saved/Linux/nixos-generation-{generation}-[!s]*.efi /boot/EFI/saved/one.efi"
                     " && cp -n /root/saved/nixos/* /boot/EFI/nixos/ && sync -f /boot")
     machine.succeed(f"efibootmgr -q -n {boot_entry('saved', chr(92) + 'EFI' + chr(92) + 'saved' + chr(92) + 'one.efi')}")
 
@@ -69,7 +70,7 @@ def power_on(answer=None, saved=False):
     """Off and on into the target, or directly into the saved image; it has to reach the target's data.
     BootNext each time: OVMF puts the first disk back in front of the boot order."""
     if saved:
-        put_back()
+        put_back(1)
     else:
         next_boot_is_target()
     off()
@@ -89,6 +90,30 @@ def rekey(command="phylactery-sb-rekey", answer="yes"):
     rc, out = machine.execute(f"echo {answer} | RECOVERY_KEY_FILE=/run/recovery {command} 2>&1")
     print(out)
     return rc, out
+
+
+def changed(what):
+    """The tool with a change in its Python, as a command. For this boot: /run."""
+    machine.succeed(f"""cat > /run/changed.py <<'E'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("tool", sys.argv[1])
+tool = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tool)
+real = tool.run
+def run(args, **kw):
+{what}
+    return real(args, **kw)
+tool.run = run
+sys.exit(tool.main(tool.json.loads(open(sys.argv[2]).read()), sys.argv[3:]))
+E
+sed 's|python3 -I |python3 /run/changed.py |' "$(command -v phylactery-sb-rekey)" > /run/changed && grep -q /run/changed.py /run/changed""")
+    return "bash /run/changed"
+
+
+def refused_by_the_firmware():
+    """The deletion of the platform key comes signed with another key than the one the firmware holds."""
+    return changed("""    if args[0] == "sbctl" and args[-1] == "reset":
+        args[2].write_text(args[2].read_text().replace("/rekey/keys", "/keys"))""")
 
 
 def in_firmware(cert):
@@ -143,19 +168,11 @@ with subtest("interrupted when the images are signed and the keys not exchanged:
     t.assertEqual(booted(), SYSTEMS["second"])
     machine.succeed("systemctl is-active tpm-unlock-status")
     machine.succeed(f"cp {PKI}/keys/db/db.pem /root/old.pem && printf {RECOVERY} > /run/recovery")
-    machine.succeed("""cat > /run/cut.py <<'E'
-import importlib.util, os, sys
-spec = importlib.util.spec_from_file_location("tool", sys.argv[1])
-tool = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(tool)
-real = tool.run
-tool.run = lambda args, **kw: os._exit(9) if args[0] == "mv" else real(args, **kw)
-tool.main(tool.json.loads(open(sys.argv[2]).read()), sys.argv[3:])
-E
-sed 's|python3 -I |python3 /run/cut.py |' "$(command -v phylactery-sb-rekey)" > /run/cut && grep -q /run/cut.py /run/cut""")
+    cut = changed("""    if args[0] == "mv":
+        os._exit(9)""")
     next_boot_is_target()
     machine.succeed("sync")
-    t.assertEqual(rekey("bash /run/cut")[0], 9)
+    t.assertEqual(rekey(cut)[0], 9)
     machine.crash()   # no sync after the tool: what it did not write itself is lost
     machine.start()
     text = read_console(ENDS)
@@ -164,11 +181,12 @@ sed 's|python3 -I |python3 /run/cut.py |' "$(command -v phylactery-sb-rekey)" > 
     settled()
     t.assertEqual(booted(), SYSTEMS["second"])
 
-with subtest("run again: only the current generation is left, on the ESP and in the profile"):
+with subtest("run again, the firmware refuses the write: it is as before, and only the current generation is left"):
     machine.succeed(f"printf {RECOVERY} > /run/recovery")
-    rc, out = rekey()
-    t.assertEqual(rc, 0)
-    t.assertIn("systemctl reboot --firmware-setup", out)
+    refused = refused_by_the_firmware()
+    rc, out = rekey(refused)
+    t.assertEqual((rc, "the firmware keeps its platform key" in out, "systemctl reboot --firmware-setup" in out), (1, True, True))
+    t.assertEqual((in_firmware("/root/old.pem"), in_firmware(f"{PKI}/keys/db/db.pem")), (["db"], []))
     names = on_esp()
     t.assertEqual(sorted(re.sub(r"-[^-]*\.efi$", "", n) for n in names), ["nixos-generation-2", "nixos-generation-2-specialisation-firstboot"])
     t.assertEqual({machine.succeed(f"grep -aoE 'init=[^ ]+/init' /boot/EFI/Linux/{n}").strip() for n in names},
@@ -178,14 +196,13 @@ with subtest("run again: only the current generation is left, on the ESP and in 
     for cert in ("/root/old.pem", f"{PKI}/keys/db/db.pem"):
         t.assertEqual(signed_with(cert, images), images)
     t.assertEqual(machine.succeed(f"ls -d {PROFILE}-*-link").split(), [f"{PROFILE}-2-link"])
-    t.assertIn("still holds the old keys", rekey()[1])
     # what the texts of the tool name, for root's shell
     machine.succeed("for p in cryptsetup systemd-cryptenroll phylactery-luks-slots nix-env tpm-enroll; do command -v $p || exit 1; done")
 
 with subtest("a switch in between is refused and stays in the profile; the way back; then all from the start"):
     rc, out = nixos_rebuild(SYSTEMS["third"])
     t.assertEqual((rc != 0, "Run phylactery-sb-rekey" in out, current(), generations_on_esp()), (True, True, "3", {"2"}), out)
-    t.assertIn("phylactery-sb-rekey --undo", rekey()[1])
+    t.assertIn("phylactery-sb-rekey --undo", rekey(refused)[1])
     t.assertEqual(rekey("phylactery-sb-rekey --undo")[0], 0)
     t.assertEqual((current(), generations_on_esp(), machine.succeed(f"ls {PKI}").split()), ("2", {"2"}, ["GUID", "keys"]))
     images = [f"EFI/Linux/{n}" for n in on_esp()] + loaders
@@ -194,7 +211,7 @@ with subtest("a switch in between is refused and stays in the profile; the way b
     t.assertNotIn(PROMPT, power_on())
     t.assertEqual(booted(), SYSTEMS["second"])
     machine.succeed(f"systemctl is-active tpm-unlock-status && printf {RECOVERY} > /run/recovery")
-    t.assertEqual(rekey()[0], 0)
+    t.assertIn("the firmware keeps its platform key", rekey(refused_by_the_firmware())[1])
     t.assertEqual(machine.succeed(f"ls -d {PROFILE}-*-link").split(), [f"{PROFILE}-2-link"])
 
 with subtest("at the firmware screen the platform key is deleted, KEK and db stay; the start after it asks and enrolls"):
@@ -217,10 +234,30 @@ with subtest("the first start with the new keys asks; the second run binds the v
     t.assertEqual(sorted(machine.succeed(f"ls {PKI}").split()), ["GUID", "keys"])
     machine.succeed("systemctl is-active secureboot-enroll")
 
+with subtest("once more, from the running system: the firmware holds the new keys at the end of the first run, and nothing is bound in this boot"):
+    machine.succeed(f"rm -r /root/saved && cp -r /boot/EFI /root/saved && cp {PKI}/keys/db/db.pem /root/second.pem")
+    rc, out = rekey()
+    print(machine.succeed("journalctl -b -u secureboot-enroll -o cat --no-pager; od -An -tu1 -j4 /sys/firmware/efi/efivars/SecureBoot-*; od -An -tu1 -j4 /sys/firmware/efi/efivars/SetupMode-*"))
+    t.assertEqual((rc, "WAITS AT THE CONSOLE" in out.split("Type yes")[1]), (0, True))
+    for where, held in (("keys", True), ("rekey/keys", False)):
+        for name in ("PK", "KEK", "db"):
+            t.assertEqual(in_firmware(f"{PKI}/{where}/{name}/{name}.pem"), [name] if held else [])
+    rc, out = rekey()
+    t.assertEqual((rc, "Reboot: that start asks" in out), (1, True))
+    t.assertIn("does not hold the old keys any more", rekey("phylactery-sb-rekey --undo")[1])
+    t.assertEqual((nixos_rebuild(SYSTEMS["third"])[0], generations_on_esp()), (0, {"2", "3"}))
+    text = power_on(answer=RECOVERY)
+    t.assertIn(PROMPT, text)
+    t.assertEqual(booted(), SYSTEMS["third"])
+    t.assertIn("Secure Boot: enabled (user)", machine.succeed("bootctl status"))
+    machine.succeed(f"printf {RECOVERY} > /run/recovery")
+    t.assertEqual(rekey()[0], 0)
+    t.assertEqual(sorted(machine.succeed(f"ls {PKI}").split()), ["GUID", "keys"])
+
 with subtest("the saved image again: the firmware refuses it, and the same power-on ends secured, unattended"):
     # Behind the saved image: the first disk's system, signed with the old key too, then the target.
     entries = re.findall(r"^Boot([0-9A-F]{4})", machine.succeed("efibootmgr"), re.M)
-    put_back()
+    put_back(2)
     saved, target = boot_entry("saved", ""), boot_entry("target", "")
     machine.succeed(f"efibootmgr -q -o {','.join([target] + [e for e in entries if e not in (saved, target)])}")
     off()
@@ -230,18 +267,18 @@ with subtest("the saved image again: the firmware refuses it, and the same power
     assert re.search(REFUSED, text), "the firmware did not refuse the saved image:\n" + text[:3000]
     t.assertEqual(("DATA: REAL" in text, PROMPT in text), (True, False))
     settled()
-    t.assertEqual(booted(), SYSTEMS["second"])
+    t.assertEqual(booted(), SYSTEMS["third"])
     machine.succeed("systemctl is-active tpm-unlock-status")
     t.assertEqual(machine.succeed(STATE).strip(), "checked")
-    t.assertEqual((in_firmware("/root/old.pem"), in_firmware(f"{PKI}/keys/db/db.pem")), ([], ["db"]))
+    t.assertEqual([in_firmware(cert) for cert in ("/root/old.pem", "/root/second.pem", f"{PKI}/keys/db/db.pem")], [[], [], ["db"]])
     machine.succeed("rm -r /boot/EFI/saved")
 
 with subtest("a later switch signs with the new key, and generation 1 does not come back"):
-    t.assertEqual(nixos_rebuild(SYSTEMS["third"])[0], 0)
+    t.assertEqual(nixos_rebuild(SYSTEMS["second"])[0], 0)
     names = on_esp()
-    t.assertEqual(generations_on_esp(), {"2", "3"})
-    third = [f"EFI/Linux/{n}" for n in names if "generation-3-" in n]
-    t.assertEqual((signed_with(f"{PKI}/keys/db/db.pem", third), signed_with("/root/old.pem", third)), (third, []))
+    t.assertEqual(generations_on_esp(), {"2", "3", "4"})
+    last = [f"EFI/Linux/{n}" for n in names if "generation-4-" in n]
+    t.assertEqual((signed_with(f"{PKI}/keys/db/db.pem", last), signed_with("/root/second.pem", last)), (last, []))
     machine.succeed("systemctl start phylactery-status")
     said = json.loads(machine.succeed("jq -c '.unlock | [.secure_boot_keys, .signed_images]' /run/phylactery/status.json"))
     created = machine.succeed(f"date -u -d \"$(openssl x509 -noout -startdate -in {PKI}/keys/db/db.pem | cut -d= -f2)\" +%FT%TZ").strip()

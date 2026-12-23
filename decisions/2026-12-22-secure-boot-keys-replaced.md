@@ -1,7 +1,9 @@
-# The Secure Boot keys are replaced by a tool, with one step at the firmware screen
+# The Secure Boot keys are replaced by a tool, from the running system
 
 2026-12-22, ticket #17 (from the security review the user asked for on 2026-11-14; the user on
 2026-12-22, on #27, #13, #12 and #17: "Fix all four"). Changed on 2026-12-23 after a review of the tool; what moved is marked with that date.
+Changed once more on 2026-12-23: the keys in the firmware are replaced from the running system, and the firmware screen is the way when that is
+refused. The user on the step at that screen: "oh yes write code to make it easier".
 
 ## The finding
 
@@ -12,13 +14,20 @@ disks: those from before the volumes were checked, and lab images with an open s
 
 - `phylactery-sb-rekey` ([docs/sb-rekey.md](../docs/sb-rekey.md)), run on events: once on every install from before #12, and after an
   image was signed that must not stay valid. The TPM policy stays that of #12.
-- Two runs. The first makes the keys and the images, the second binds the volumes and deletes the old keys.
-  Between them the owner deletes the firmware's keys, and `secureboot-enroll`, the service of the
-  install, enrolls the new ones.
-- In between the images carry both signatures, the new one and the old one. The machine starts
-  unattended until the owner is at the firmware screen, on whichever day that is.
-  The new signature is the first one: a firmware that reads only one refuses the image before the step,
-  and the step is the way on. The other way round it would refuse after it, with no way on but
+- Two runs with a reboot between them. The first makes the keys and the images and replaces the keys in the firmware, the second binds the
+  volumes and deletes the old keys.
+- 2026-12-23: the first run deletes the platform key with a write signed by the old one (`sbctl reset`), which puts the firmware into setup mode at
+  once, and restarts `secureboot-enroll`, the service of the install, which writes db, KEK and PK whole. So there is one way in which keys go
+  into the firmware, and what the tool adds is the deletion. Before, the owner did that at the firmware screen in every case.
+- 2026-12-23: a firmware that refuses that write is as before, and the tool ends with the step at its screen. What was built for that way stays: after the
+  deletion, by whichever hand, a start in setup mode enrolls the keys by itself. That is also what a power cut in the middle leads to.
+- 2026-12-23: the second run is refused in the boot that wrote to the firmware, by the boot id that the first run notes before it. PCR 7 is measured when the
+  machine starts: bound in that boot, the slots would fit, the old keys be deleted, and the next start ask.
+- 2026-12-23: the plan before the question says that the next start waits at the console for the passphrase. Whoever types the command from elsewhere learns it there.
+- Until the firmware has the new keys the images carry both signatures, the new one and the old one. The machine starts
+  unattended until then, also when the firmware refused and the owner is at its screen on another day.
+  The new signature is the first one: a firmware that reads only one refuses the image before the keys are replaced,
+  and the step at its screen is the way on. The other way round it would refuse after it, with no way on but
   switching Secure Boot off.
 - The generation that runs only, when it checks its volumes. The others leave the profile as
   well: lanzaboote signs every generation it finds there at each switch.
@@ -42,19 +51,18 @@ disks: those from before the volumes were checked, and lab images with an open s
 
 ## Rejected
 
-- Signing with the new key alone: the machine would not start between the first run and the firmware
-  screen.
-- A rotation signed with the old keys from the running system (`sbctl rotate-keys`): no firmware screen, and one start
-  with the passphrase in place of two. Not taken here: the enrollment in setup mode exists and is
-  tested, a second way into the firmware would be a second thing to test. It rests on the old
-  private keys being there. Open to a later decision.
+- Signing with the new key alone: the machine would not start when the firmware refuses the keys, or when the power goes before they are in.
+- `sbctl rotate-keys`: it makes keys of its own, does not sign lanzaboote's images, and a second run after a cut can leave the old
+  certificate in the firmware (read in sbctl 0.18). Until 2026-12-23 this entry rejected every rotation from the running system, as a second way into the
+  firmware that would have to be tested. The user asked for it on that day; it is taken in the form above, which uses the existing enrollment.
+- An option that chooses the firmware screen: the tool tries, and the firmware's answer chooses.
 - Binding to PCR 11 so that each update shuts out the one before: see
   [the volume list](2026-12-22-volume-list-signed-on-the-esp.md).
 - Entries in the firmware's `dbx` for each old image: needs a list of all that were ever signed.
 
 ## Consequences
 
-- Two starts ask for the recovery passphrase: the one in setup mode, and the first with the new keys.
+- One start asks for the recovery passphrase, the first with the new keys. Through the firmware screen two do: the one in setup mode as well.
 - No older generation to go back to until the next update.
 - An old LUKS header has the old TPM slot: new backups, and the old ones destroyed (#6).
 - An install from before this change has no marker and counts as production; a lab VM from before it refuses its next switch
