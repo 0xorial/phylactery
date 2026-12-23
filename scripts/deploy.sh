@@ -36,8 +36,15 @@ ssh "$host" "
 "
 
 echo "==> nixos-rebuild $action --flake $dest#$host-$arch (on $host)"
-ssh "$host" "cd '$dest' && nixos-rebuild $action --flake '.#$host-$arch' 2>&1 | grep -vE '^(copying path|building )'" \
-  || { echo "deploy FAILED - the previous generation is still the boot default" >&2; exit 1; }
+# The filter runs here: at the end of a pipe on the host, its exit code would hide that of nixos-rebuild.
+# grep's own 1 means that every line was filtered.
+rc=0
+ssh "$host" "cd '$dest' && nixos-rebuild $action --flake '.#$host-$arch' 2>&1" \
+  | { grep --line-buffered -vE '^(copying path|building )' || [ $? = 1 ]; } || rc=$?
+if [ "$rc" != 0 ]; then
+  echo "deploy FAILED: nixos-rebuild $action exited $rc on $host (255: the ssh connection)" >&2
+  exit "$rc"
+fi
 
 echo "==> Now running:"
 ssh "$host" "nixos-version; readlink /run/current-system | sed 's#.*/##'"

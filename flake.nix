@@ -203,6 +203,12 @@
         touch $out
       '';
 
+      # scripts/deploy.sh: the exit code and the output of nixos-rebuild on the host.
+      deploy-script = pkgs.runCommand "phylactery-deploy-script-test" {} ''
+        bash ${./test/deploy-test.sh} ${./scripts/deploy.sh}
+        touch $out
+      '';
+
       # The tools that take volumes as arguments: a part of them, swapped answers.
       volume-tools = let
         tool = name: lib.getExe (lib.findFirst (p: lib.getName p == name) (throw "tpm-unlock.nix has no ${name}") unlock.environment.systemPackages);
