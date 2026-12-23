@@ -506,7 +506,7 @@ def rekey_phase(child: pexpect.spawn, passphrase: str) -> None:
     reboot_and_type_passphrase(child, "re-key, first start with the new keys", passphrase)
     print(ssh_checked(f"printf %s {passphrase} > /run/recovery; {tool}", "re-key, second run", timeout=300))
     # Whoever kept an image puts it back and lets the firmware start it.
-    ssh_checked("set -e; mkdir /boot/EFI/saved; cp /root/saved/Linux/nixos-generation-1-[!s]*.efi /boot/EFI/saved/one.efi; "
+    ssh_checked("set -e; mkdir /boot/EFI/saved; cp $(ls /root/saved/Linux/nixos-generation-1-*.efi | grep -v -e -specialisation-) /boot/EFI/saved/one.efi; "
                 "cp -n /root/saved/nixos/* /boot/EFI/nixos/; sync -f /boot; "
                 # The installed system has no efibootmgr and no python3 on its PATH; the tool brings one.
                 "py=$(grep -o '/nix/store/[^:\"]*-python3-3[^:\"]*/bin' \"$(command -v phylactery-sb-rekey)\" | head -n 1)\n"

@@ -61,7 +61,7 @@ def boot_entry(label, loader):
 def put_back(generation):
     """Whoever kept the images of this generation writes them to the ESP again and starts one: the
     firmware loads it directly, without a boot loader in between."""
-    machine.succeed(f"mkdir -p /boot/EFI/saved && cp /root/saved/Linux/nixos-generation-{generation}-[!s]*.efi /boot/EFI/saved/one.efi"
+    machine.succeed(f"mkdir -p /boot/EFI/saved && cp $(ls /root/saved/Linux/nixos-generation-{generation}-*.efi | grep -v -e -specialisation-) /boot/EFI/saved/one.efi"
                     " && cp -n /root/saved/nixos/* /boot/EFI/nixos/ && sync -f /boot")
     machine.succeed(f"efibootmgr -q -n {boot_entry('saved', chr(92) + 'EFI' + chr(92) + 'saved' + chr(92) + 'one.efi')}")
 
