@@ -226,7 +226,7 @@ with subtest("the platform key deleted, the new keys not in, and a switch, which
     t.assertEqual((nixos_rebuild(SYSTEMS["third"])[0], generations_on_esp()), (0, {"2", "3"}))
     rc, out = rekey("phylactery-sb-rekey --undo")
     t.assertEqual((rc, "systemctl restart secureboot-enroll" in out, current(), generations_on_esp()), (0, True, "2", {"2"}), out)
-    machine.execute("systemctl restart tpm-unlock-status; systemctl restart phylactery-console-status")
+    machine.execute("systemctl restart tpm-unlock-status phylactery-console-status")   # the first fails: not secured
     t.assertIn("NO PLATFORM KEY", machine.succeed("cat /etc/issue.d/phylactery.issue"))
     machine.succeed("systemctl start phylactery-status")
     t.assertEqual(machine.succeed("jq -r '.unlock | .stage, .secure_boot' /run/phylactery/status.json").split(), ["boot1_enroll_failed", "off_setup_mode"])
