@@ -118,14 +118,15 @@ No state needs more than the recovery passphrase and the firmware setup.
 | It ended | The machine | Go on with |
 |---|---|---|
 | before `yes`, or refused | as before | `phylactery-sb-rekey` |
-| in the first run, the firmware not written to yet | starts unattended, as before; the older generations may be gone | `phylactery-sb-rekey` |
-| the firmware refused the new keys | starts unattended; `nixos-rebuild switch` and `boot` refuse | the firmware setup, or `phylactery-sb-rekey` again, or back: `phylactery-sb-rekey --undo` |
+| in the first run, the firmware not written to yet | starts unattended, as before; the older generations may be gone. "Security Violation" on a firmware that looks at the first signature only: the last row | `phylactery-sb-rekey` |
+| the firmware refused the new keys | starts unattended, but for the same exception; `nixos-rebuild switch` and `boot` refuse | the firmware setup, or `phylactery-sb-rekey` again, or back: `phylactery-sb-rekey --undo` |
 | a switch was refused | as before; the refused system is the profile's current generation and not on the ESP | the same: `--undo` takes the profile back; before a first run the tool names the `nix-env` command that does |
 | the machine does not start after the firmware setup, or after a power cut while the first run wrote to the firmware ("Security Violation") | the firmware holds the maker's keys, put in by "Factory Key Provision" or by "Restore factory keys" | in the firmware setup: disable "Factory Key Provision", delete the keys again |
-| the platform key is deleted, the new keys are not in | asks at every start; Secure Boot is off | `phylactery-sb-rekey`, which tries it again and shows the cause; each start tries it too, unless "Factory Key Provision" is on: then the row above |
+| the platform key is deleted, the new keys are not in | asks at every start; Secure Boot is off | `phylactery-sb-rekey`, which tries it again and shows the cause, or says that this firmware takes keys at a start only; each start tries it too, unless "Factory Key Provision" is on: then the row above |
 | the new keys are in, the second run is still to come | asks at every start; `nixos-rebuild` works | `phylactery-sb-rekey`; it says when a reboot has to come first |
 | the same, and a disk is dead | asks at every start | replace the disk, or take it out of the configuration and switch ([add-mirror-disk.md](add-mirror-disk.md)); then `phylactery-sb-rekey` |
 | in the second run | asks, or starts unattended when `tpm-enroll` was through | `phylactery-sb-rekey` |
+| in the first run, and the firmware, which looks at the first signature of an image only, says "Security Violation" | the firmware holds the old keys still, and the images have the new signature first | switch Secure Boot off, start with the recovery passphrase, `phylactery-sb-rekey --undo`, switch it on again |
 
 `--undo` signs the generation that runs with the old keys alone, makes it the profile's current one again
 and deletes the new keys. It works while the firmware's db holds the old keys, with Secure Boot on or off: after the firmware

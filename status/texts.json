@@ -46,7 +46,7 @@
     "enroll_failure": {
       "efivars_immutable": { "glyph": "bad", "text": "The kernel marks the firmware variables PK, KEK, db and dbx immutable, so sbctl could not write the keys (first bare-metal install, 2026-09-17). Clear the flag and run the enrollment again, then reboot:", "next": "chattr -i /sys/firmware/efi/efivars/{PK,KEK}-8be4df61-93ca-11d2-aa0d-00e098032b8c /sys/firmware/efi/efivars/{db,dbx}-d719b2cb-3d3a-4596-a3bc-dad00e67656f\nsystemctl restart secureboot-enroll && reboot" },
       "not_setup_mode": { "glyph": "bad", "text": "The firmware is not in setup mode.", "next": "In the firmware setup, clear the Secure Boot keys (\"Reset to Setup Mode\"), save, and reboot. Enrollment runs again by itself." },
-      "unknown": { "glyph": "bad", "text": "Cause not classified. The last line of the unit's journal is shown.", "next": "journalctl -b -u secureboot-enroll\nsystemctl restart secureboot-enroll && reboot" }
+      "unknown": { "glyph": "bad", "text": "Cause not classified. The last line of the unit's journal is shown. If it says \"already enabled, skipping enrollment\", this firmware takes keys at a start only: reboot, that start waits for the recovery passphrase and puts them in; then reboot once more.", "next": "journalctl -b -u secureboot-enroll\nsystemctl restart secureboot-enroll && reboot" }
     },
     "bind_failure": {
       "unit_failed": { "glyph": "bad", "text": "tpm-auto-enroll failed. The last line of its journal is shown.", "next": "journalctl -b -u tpm-auto-enroll\nsystemctl restart tpm-auto-enroll" },

@@ -232,7 +232,8 @@ until then: `Next start` on the page says so, and the tool says which start asks
 `NO PLATFORM KEY` on the banner: a re-key was taken back with `--undo` after its first run had
 deleted the platform key. The next start has Secure Boot off and asks:
 `systemctl restart secureboot-enroll`, reboot. On a firmware that takes keys only at a start the restart
-does nothing, that start enrolls them, and one more reboot ends it.
+does nothing, that start enrolls them, and one more reboot ends it: the banner and `tpm-unlock-status` say which it is.
+Before that reboot: "Factory Key Provision" in [sb-rekey.md](sb-rekey.md#when-the-firmware-refuses).
 
 **No recovery slot.** The TPM opens the volume only while the machine starts, so no
 slot can be added to it later: copy the data off, then create the volume again (a half

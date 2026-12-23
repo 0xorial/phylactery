@@ -147,10 +147,11 @@ expect "BOOT 1 done: Secure Boot keys enrolled, Secure Boot not enforcing yet."
 # phylactery-sb-rekey --undo after its first run deleted the platform key: every slot fits this boot's PCR 7.
 while IFS='|' read -r name setup pk device; do
   run "no platform key: $name" 1 -- "sys1=$device"
+  case "$setup" in 1) step="systemctl restart secureboot-enroll, then reboot" ;; *) step="reboot; that start puts the keys in; then reboot once more" ;; esac
   expect "NO PLATFORM KEY in the firmware: the next start has Secure Boot off and waits for the recovery passphrase."
-  expect "NEXT: systemctl restart secureboot-enroll, then reboot."
+  expect "NEXT: $step."
   expect "Secure Boot: off from the next start on"
-  fails_with "the firmware has no platform key: the next start has Secure Boot off and waits for the recovery passphrase (systemctl restart secureboot-enroll, then reboot)."
+  fails_with "the firmware has no platform key: the next start has Secure Boot off and waits for the recovery passphrase ($step)."
 done <<'STATES'
 SetupMode reads 1 at once|1|none|/dev/x-bound
 SetupMode reads 0 until the next start|0|none|/dev/x-bound
@@ -289,7 +290,7 @@ while IFS='|' read -r name sb setup pk state device; do
   expect "SECURE BOOT KEYS ARE BEING REPLACED"
   expect "NEXT: phylactery-sb-rekey, which goes on with it"
   fails_with "the Secure Boot keys are being replaced: phylactery-sb-rekey"
-  if grep -E "(Run|run|NEXT:) tpm-enroll|secureboot-enroll|setup mode" "$work/issue" "$work/status"; then wrong "names another step than the tool"; fi
+  if grep -E "(Run|run|NEXT:) tpm-enroll|secureboot-enroll|setup mode|reboot once|not compared" "$work/issue" "$work/status"; then wrong "names another step than the tool"; fi
 done <<'STATES'
 the firmware refused, the old keys in it|1|0|there|checked|/dev/x-bound
 platform key deleted, new keys not in|1|1|none|checked|/dev/x-bound

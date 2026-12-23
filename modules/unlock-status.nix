@@ -24,6 +24,8 @@ pkgs.writeShellApplication {
     rekeydir="''${REKEY_DIR:-${rekeyDir}}"
     enroll="tpm-enroll, then reboot" enforce="put the firmware in setup mode so keys can enroll, then reboot"
     platform="systemctl restart secureboot-enroll, then reboot"
+    # The unit goes by SetupMode, which a firmware may change at the next start only.
+    if [ "$(efivar SetupMode)" = 0 ]; then platform="reboot; that start puts the keys in; then reboot once more"; fi
     if [ -e "$rekeydir" ]; then enroll="phylactery-sb-rekey" enforce="phylactery-sb-rekey goes on with it" platform="$enforce"; fi
 
     case "$(efivar SecureBoot)" in
@@ -60,8 +62,9 @@ pkgs.writeShellApplication {
     done
 
     # The slots are bound to places: to those of the list on the ESP? And did this
-    # boot check the volumes?
-    if [ "''${#missing[@]}" = 0 ]; then
+    # boot check the volumes? Not asked while the keys are being replaced: the list can be signed with
+    # a key that the firmware does not hold any more.
+    if [ "''${#missing[@]}" = 0 ] && [ ! -e "$rekeydir" ]; then
       if ! fits=$(phylactery-volume-list slots "$@"); then
         missing+=("the TPM slots were not compared with the volume list (error above). Run $enroll.")
       else

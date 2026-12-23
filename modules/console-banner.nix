@@ -142,7 +142,8 @@ pkgs.writeShellApplication {
     elif [ "$setup" = 1 ]; then
       # After phylactery-sb-rekey --undo, when its first run had deleted the platform key.
       stage="NO PLATFORM KEY in the firmware: the next start has Secure Boot off and waits for the recovery passphrase."
-      next="NEXT: systemctl restart secureboot-enroll, then reboot."
+      # The unit goes by SetupMode, which a firmware may change at the next start only.
+      if [ "$(efivar SetupMode)" = 1 ]; then next="NEXT: systemctl restart secureboot-enroll, then reboot."; else next="NEXT: reboot; that start puts the keys in; then reboot once more."; fi
     elif [ "''${#unbound[@]}" -gt 0 ] || [ "$keystate" = present ]; then
       if [ "''${#unbound[@]}" -gt 0 ]; then
         stage="BOOT 2 - INCOMPLETE: Secure Boot enforcing, but TPM binding did not finish (unbound: ''${unbound[*]}; key file $keystate)."

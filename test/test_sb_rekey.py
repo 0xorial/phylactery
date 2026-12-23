@@ -501,6 +501,7 @@ def test_the_platform_key_is_gone_and_the_new_keys_do_not_go_in(box, finished, c
             undone, said = box.everything(), capsys.readouterr().out
             rc, why = box.main()
             assert rc == 1 and "Secure Boot is not enforcing" in why and box.everything() == undone, why
+            assert "Factory Key Provision" in said.split("When the restart fails")[1], said
             box.sh(re.search(r"systemctl restart secureboot-enroll", said)[0])
             assert box.holds() == {"old": ALL} and not box.start()
             return
@@ -518,7 +519,7 @@ def test_a_firmware_whose_setup_mode_changes_at_the_next_start_only(box, finishe
     (box.root / "setup-late").touch()
     for _ in range(2):
         rc, why = box.main()
-        assert rc == 1 and "already enabled, skipping" in why and "a reboot does too" in why, why
+        assert rc == 1 and "already enabled, skipping" in why and "Next: systemctl reboot; that start puts them in" in why and "tries it again" not in why, why
     assert box.start() and box.holds() == {"new": ALL}
     before = box.everything()
     rc, why = box.main()
@@ -527,15 +528,24 @@ def test_a_firmware_whose_setup_mode_changes_at_the_next_start_only(box, finishe
     finished()
 
 
-def test_the_way_back_on_a_firmware_whose_setup_mode_changes_at_the_next_start_only(box, capsys):
-    """secureboot-enroll skips until then: a restart does nothing, and the start that enrolls asks."""
+@pytest.mark.parametrize("off", [False, True])
+def test_the_way_back_on_a_firmware_whose_setup_mode_changes_at_the_next_start_only(box, capsys, off):
+    """secureboot-enroll skips until then: a restart does nothing, and the start that enrolls asks. off: its owner has
+    switched Secure Boot off, and until it is on again every start asks."""
     (box.root / "setup-late").touch()
-    assert "a reboot does too" in box.main()[1]
+    if off:
+        box.refused_first_run()
+        (box.root / "reset-refused").unlink()
+        box.firmware(box.sets / "old", sb=0)
+        (box.root / "off").touch()
+    assert "takes keys from the next start on" in box.main()[1]
     capsys.readouterr()
     assert box.main("--undo") == (0, "")
     said = capsys.readouterr().out
     assert "THIS START WAITS AT THE CONSOLE" in said and "restart secureboot-enroll" not in said and "Factory Key Provision" in said, said
-    assert said.count("systemctl reboot  ") == 2 and box.start() and box.holds() == {"old": ALL}
+    assert re.findall(r"(?m)^  systemctl reboot( --firmware-setup, and switch Secure Boot on)?", said) == ["", " --firmware-setup, and switch Secure Boot on" * off], said
+    assert box.start() and box.holds() == {"old": ALL}
+    (box.root / "off").unlink(missing_ok=True)
     assert not box.start()
 
 
@@ -722,6 +732,47 @@ def test_the_way_back_interrupted_after_a_switch_in_setup_mode(tmp_path, key_set
             else:
                 box.to_the_end()
         assert not box.start() and not list(box.pki.glob("rekey")), f"cut {n}"
+
+
+def test_the_way_back_from_a_first_run_that_did_not_reach_the_firmware(tmp_path, key_sets, built, monkeypatch):
+    """A firmware that looks at the first signature only refuses what the first run has written. After --undo nothing on the ESP has the
+    new signature; where nothing had it before, the ESP is not touched, and the entries of the other generations stay."""
+    def make(n):
+        (tmp_path / str(n)).mkdir()
+        return Box(tmp_path / str(n), key_sets, built, monkeypatch)
+
+    def new(box):
+        return [f.name for f in box.esp.rglob("*.efi") if f.parent.name != "nixos" and signed_by(f, key_sets / "new")]
+    seen = set()
+    for n, box in points("first", monkeypatch, make):
+        if not (box.pki / "rekey").exists() or box.holds() != {"old": ALL}:
+            continue
+        written, before = bool(new(box)), sorted(box.images())
+        assert box.main("--undo") == (0, "") and not new(box) and not box.start(), f"cut {n}"
+        assert written or sorted(box.images()) == before, f"cut {n}"
+        seen.add((written, len(before) > 2))
+    assert seen >= {(False, True), (True, True), (True, False)}, seen
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_new_keys_in_two_runs_while_secure_boot_is_switched_off(box, finished, capsys, stop):
+    """stop: the enrollment fails once. The second run finds no platform key, and cannot tell a switch from a start in setup mode."""
+    box.refused_first_run()
+    box.firmware(box.sets / "old", sb=0)
+    (box.root / "reset-refused").unlink()
+    (box.root / "off").touch()
+    if stop:
+        (box.root / "keys-stop").write_text("0")
+        assert box.main()[0] == 1
+        (box.root / "keys-stop").unlink()
+    capsys.readouterr()
+    assert box.main() == (0, "")
+    said = capsys.readouterr().out
+    assert "systemctl reboot --firmware-setup" in said and ("switch it on there if it is off" in said) == stop, said
+    (box.root / "off").unlink()
+    assert box.start()
+    box.to_the_end()
+    finished()
 
 
 def test_refusals_change_nothing(box):

@@ -42,7 +42,8 @@ Interrupted, or power lost:
   in 8       the leftover rekey.done is deleted by the next run.
   in --undo  before its exchange of the sets: as after 5, or as in 6 when the platform key is gone. A switch in
              setup mode signs with the new key alone, so every image gets both signatures again first. After the
-             exchange `keys` is the old set and every image has the old signature: run again, it only deletes the new set.
+             exchange `keys` is the old set and every image has the old signature. Run again, it signs with the old keys alone
+             whatever has the new signature still, and deletes the new set.
 A switch that was refused stays in the system profile, as its current generation, without an image on
 the ESP: nixos-rebuild changes the profile before it asks here. So what is signed is the generation
 that runs (/run/booted-system), and the profile is taken back to it.
@@ -513,17 +514,18 @@ def into_firmware(m):
     # Before the firmware is touched: nothing is bound to the TPM in this boot any more (go_on).
     put(m.boot_id, m.rekey / "boot")
     run(["sync", "-f", m.pki])
-    off = False
-    if not m.setup_mode():
-        off = not m.boolean("SecureBoot")   # with a platform key: its owner switched it off, and new keys do not switch it on
+    enforcing, had_key = m.boolean("SecureBoot"), not m.setup_mode()
+    if had_key:
         delete_platform_key(m)
     try:
         run(["systemctl", "restart", "secureboot-enroll"])
     except CommandFailed as e:
         print(e, file=sys.stderr)   # what it left in the firmware decides
     require_new_keys(m)
-    reboot = """systemctl reboot --firmware-setup         Secure Boot is switched off: switch it on there.
-                                            THE START AFTER IT""" if off else "systemctl reboot                          THIS START"
+    reboot = "systemctl reboot                          THIS START"
+    if not enforcing:   # with a platform key its owner switched it off, and new keys do not switch it on; without one it reads 0 in any case
+        reboot = f"""systemctl reboot --firmware-setup         Secure Boot is {"switched off: switch it on there" if had_key else "not on in this boot: switch it on there if it is off"}.
+                                            THE START AFTER IT"""
     print(f"""
 The firmware holds the new keys and none of the old ones. Next:
   {reboot} WAITS AT THE CONSOLE FOR THE RECOVERY PASSPHRASE
@@ -562,7 +564,9 @@ def require_new_keys(m):
         raise Failure(f"the platform key is deleted, and the new keys are not in (in {', '.join(new) or 'none of PK, KEK and db'}). The last lines of "
                       f"secureboot-enroll, which writes them:\n{log}\n"
                       "The machine starts, with Secure Boot off, and asks for the recovery passphrase at every start until this is finished. "
-                      f"When the cause is gone: phylactery-sb-rekey, which tries it again; a reboot does too, {UNLESS_PROVISIONED}")
+                      + ("When the cause is gone: phylactery-sb-rekey, which tries it again; a reboot does too, " if m.boolean("SetupMode") else
+                         # secureboot-enroll goes by SetupMode
+                         "This firmware takes keys from the next start on. Next: systemctl reboot; that start puts them in. It is the way ") + UNLESS_PROVISIONED)
     if old and new:
         raise Failure(f"THE OLD KEYS ARE NOT GONE: the firmware holds them in {', '.join(old)}, beside the new ones in {', '.join(new)}. "
                       "While db has the old key, every image signed with it still starts here. "
@@ -643,30 +647,36 @@ def undo(m):
     if swapped is None:
         raise Failure("no re-key is under way; nothing to undo.")
     enforcing, setup = m.boolean("SecureBoot"), m.setup_mode()
-    if swapped:
-        # Secure Boot on or off: with the old certificate in db the old keys are what starts here once it is on.
-        if "db" not in m.enrolled(m.other):
-            raise Failure("the firmware does not hold the old keys any more, so an image signed with them alone would not start. "
-                          "Go on instead: phylactery-sb-rekey. Nothing was changed.")
-        require_esps(m)
+    # Secure Boot on or off: with the old certificate in db the old keys are what starts here once it is on.
+    if swapped and "db" not in m.enrolled(m.other):
+        raise Failure("the firmware does not hold the old keys any more, so an image signed with them alone would not start. "
+                      "Go on instead: phylactery-sb-rekey. Nothing was changed.")
+    require_esps(m)
+    # Not exchanged: `other` is the new set. Its signature is the first one of what the first run has written, and a firmware can look at that alone.
+    if swapped or any(der(m.other / "db/db.pem") in f.read_bytes() for esp in m.esps for f in signed(esp)):
         run(m.way_back())
         run(["sync", "-f", m.profile.parent])
         link = m.profile.parent / os.readlink(m.profile)
-        # Before the exchange, as in the first run: a switch in setup mode left an image, and maybe a boot loader, with the new signature alone.
-        write_esps(m, stage(m, link, m.other, also=m.keys))
-        exchange(m)
+        if swapped:
+            # Before the exchange, as in the first run: a switch in setup mode left an image, and maybe a boot loader, with the new signature alone.
+            write_esps(m, stage(m, link, m.other, also=m.keys))
+            exchange(m)
         write_esps(m, stage(m, link, m.keys))
-    # Not exchanged yet, or not any more: every image on the ESP has the old signature.
     forget(m)
     print("Back to the old keys; the new ones are deleted. The generation that runs starts with the old keys. "
           "The generations that were deleted do not come back.")
+    last = "systemctl reboot" if enforcing else "systemctl reboot --firmware-setup, and switch Secure Boot on there if it is off"
     if setup and m.boolean("SetupMode"):
-        print("The firmware is in setup mode. Next: systemctl restart secureboot-enroll, which puts the old keys in again, then reboot.")
+        print(f"""The firmware is in setup mode. Next:
+  systemctl restart secureboot-enroll       puts the old keys in again
+  {last}
+From here on the machine starts unattended. When the restart fails: journalctl -b -u secureboot-enroll has the cause. A reboot tries it too,
+and that start waits at the console for the recovery passphrase, {UNLESS_PROVISIONED}""")
     elif setup:     # secureboot-enroll goes by SetupMode
         print(f"""The platform key is deleted, and this firmware takes keys from the next start on. Next:
   systemctl reboot                          THIS START WAITS AT THE CONSOLE FOR THE RECOVERY PASSPHRASE; secureboot-enroll puts the old keys in
-  systemctl reboot                          once more: from here on the machine starts unattended
-That is the way {UNLESS_PROVISIONED}""")
+  {last}
+From here on the machine starts unattended. That is the way {UNLESS_PROVISIONED}""")
     elif not enforcing:
         print("Secure Boot is not on in this boot: systemctl reboot --firmware-setup, and switch it on there if it is off.")
 
