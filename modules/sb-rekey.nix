@@ -7,6 +7,7 @@
 let
   lz = config.boot.lanzaboote;
   volumeCheck = import ./volume-check.nix { inherit pkgs; };
+  luksSlots = import ./luks-slots.nix { inherit pkgs; };
 
   settings = pkgs.writeText "phylactery-sb-rekey.json" (builtins.toJSON {
     pki = lz.pkiBundle;
@@ -21,7 +22,7 @@ let
 
   rekey = pkgs.writeShellApplication {
     name = "phylactery-sb-rekey";
-    runtimeInputs = with pkgs; [ python3 sbctl sbsigntool coreutils util-linux cryptsetup config.systemd.package config.nix.package volumeCheck.list ];
+    runtimeInputs = with pkgs; [ python3 sbctl sbsigntool coreutils util-linux cryptsetup config.systemd.package config.nix.package volumeCheck.list luksSlots ];
     # tpm-enroll is the running system's.
     text = ''
       PATH="$PATH:/run/current-system/sw/bin"

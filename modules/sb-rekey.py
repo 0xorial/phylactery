@@ -18,7 +18,8 @@ First run, each step finished and synced before the next one starts:
              script would make a third set)
 The owner clears the firmware's keys; secureboot-enroll enrolls `keys`; a reboot.
 Second run, when the firmware holds the new keys and none of the old ones:
-  6. bind    tpm-enroll --force: the volume list and the TPM slots under the new PCR 7
+  6. bind    tpm-enroll --force: the volume list and the TPM slots under the new PCR 7, until every
+             volume has one TPM slot, the one that opens at the next start
   7. forget  deletes the old set
 
 Interrupted, or power lost:
@@ -211,6 +212,31 @@ class Machine:
         fits = {line.split()[0] for line in r.stdout.splitlines() if line.split()[1:] == ["fits"]}
         return [n for n, _ in self.volumes if n not in fits], ""
 
+    def unbound(self):
+        """Volumes whose one TPM slot is not the one of the next start, and why. A slot that fits can have an old one
+        beside it: systemd-cryptenroll writes the new one first and then removes the others."""
+        shut, why = self.slots()
+        if shut:
+            return shut, why
+        tpm = {n: run(["phylactery-luks-slots", d]).split()[1] for n, d in self.volumes}
+        shut = [n for n, slots in tpm.items() if "," in slots]
+        return shut, "; ".join(f"{n} has the TPM slots {tpm[n]}, one of them from before" for n in shut)
+
+    def others(self):
+        """[device, has it a slot besides the TPM's] of the LUKS volumes that the TPM opens and that are not in
+        tpm-unlock.devices: whatever binds them, tpm-enroll does not."""
+        ours, found = {os.path.realpath(d) for _, d in self.volumes}, []
+        for device in run(["blkid", "-c", "/dev/null", "-t", "TYPE=crypto_LUKS", "-o", "device"]).split():
+            if os.path.realpath(device) in ours:
+                continue
+            # 1: LUKS1, which has no tokens. Any other failure is the slot reader's to report.
+            if subprocess.run(["cryptsetup", "isLuks", "--type", "luks2", device], capture_output=True, timeout=60).returncode == 1:
+                continue
+            kind, tpm, _ = run(["phylactery-luks-slots", device]).split()
+            if tpm != "-":
+                found.append((device, kind != "no_recovery"))
+        return found
+
 
 def facts(system):
     """What modules/sb-rekey.nix wrote into a system about itself; {} for one from before."""
@@ -369,8 +395,12 @@ def write_esps(m, tree):
 
 # ---- the runs ----
 
-def plan(m, number, others):
+def plan(m, number, others, by_hand):
     gone = [str(f) for f in images(m) if not f.name.startswith(f"nixos-generation-{number}-")]
+    apart = f"""
+Not in tpm-unlock.devices, and the TPM opens it too: {', '.join(by_hand)}. From step 1 on
+only its passphrase opens it, until it is bound again by hand; step 3 names the command.
+""" if by_hand else ""
     return f"""\
 New Secure Boot keys for this machine: what was signed until now does not start here any more.
 
@@ -387,7 +417,7 @@ Then somebody has to be at this machine, with the recovery passphrase:
   3. This start asks for the recovery passphrase too. Then: phylactery-sb-rekey
      It binds the volumes to the TPM again and deletes the old keys.
   4. systemctl reboot. From here on the machine starts unattended.
-
+{apart}
 Until step 1 it starts unattended as before: the images carry both signatures. A firmware that
 looks at the first signature only refuses them ("Security Violation"); step 1 is the way on
 then too. From step 1 to step 4 every start waits for the passphrase.
@@ -397,7 +427,12 @@ Docs: docs/sb-rekey.md."""
 def start(m):
     require_start(m)
     number, link, others = current_generation(m)
-    print(plan(m, number, others))
+    by_hand = m.others()
+    if alone := [device for device, more in by_hand if not more]:
+        raise Failure(f"only the TPM opens {', '.join(alone)}, which is not in tpm-unlock.devices: with new keys nothing would open it any more. "
+                      "Give it a passphrase first:\n" + "\n".join(f"     systemd-cryptenroll --unlock-tpm2-device=auto --password {d}" for d in alone) +
+                      "\nThen run this again. Nothing was changed.")
+    print(plan(m, number, others, [device for device, _ in by_hand]))
     print("\nType yes to go on: ", end="", flush=True)
     if sys.stdin.readline().strip() != "yes":
         raise Failure("no yes: nothing was changed.")
@@ -459,17 +494,21 @@ def go_on(m):
         raise Failure(f"the firmware holds the new keys in {', '.join(new) or 'none of PK, KEK and db'}, and they belong into all three. "
                       f"Nothing was bound to the TPM, the old keys are kept. Next:\n{FIRMWARE_STEP}")
     require_esps(m)
-    shut, why = m.slots()
+    by_hand = m.others()
+    shut, why = m.unbound()
     if shut:
         print(f"Binding to the TPM: {', '.join(shut)}{' (' + why + ')' if why else ''}", flush=True)
         rc = subprocess.run(["tpm-enroll", "--force"]).returncode
         if rc:
             raise Failure(f"tpm-enroll --force: exit {rc}, its error is above. The recovery passphrase opens every volume; the old keys are "
-                          "kept. Run phylactery-sb-rekey again.")
-        shut, why = m.slots()
+                          "kept. Run phylactery-sb-rekey again. A disk is dead: replace it or take it out of the configuration first "
+                          "(docs/add-mirror-disk.md), a switch goes through again. A TPM slot cannot be removed: cryptsetup luksKillSlot <device> <slot>; "
+                          f"the slots: {', '.join(f'phylactery-luks-slots {d}' for n, d in m.volumes if n in shut)}")
+        shut, why = m.unbound()
         if shut:
-            raise Failure(f"after tpm-enroll the TPM still does not open {', '.join(shut)} at the next start{': ' + why if why else ''}. "
-                          "The old keys are kept. Run phylactery-sb-rekey again.")
+            raise Failure(f"tpm-enroll went through, and {', '.join(shut)} is not bound as it has to be: {why or 'its TPM slot does not open at the next start'}. "
+                          "The old keys are kept. Run phylactery-sb-rekey again. If that ends here too: cryptsetup luksKillSlot <device> <slot> "
+                          "for each TPM slot of it, which asks for the recovery passphrase, then once more.")
     # Before the old keys go: an interruption in between runs through here again.
     if m.marker.exists():
         if left := lab_left(m):
@@ -481,9 +520,12 @@ def go_on(m):
             run(["sync", "-f", m.marker.parent])
             print(f"No image of the lab configuration starts here any more: {m.marker} removed.")
     forget(m)
+    if by_hand:
+        print("Not in tpm-unlock.devices, so not bound again; its passphrase opens it. By hand (PCR 7: the Secure Boot keys):\n" +
+              "\n".join(f"     systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 {device}" for device, _ in by_hand))
     print("""
-The firmware holds the new keys only, every volume is bound to the TPM under them, and the
-old private keys are deleted. Next:
+The firmware holds the new keys only, every volume of tpm-unlock.devices has one TPM slot, bound under them,
+and the old private keys are deleted. Next:
   systemctl reboot                          unattended; that boot checks the volumes
   systemctl status tpm-unlock-status        after it
   new LUKS header backups; destroy the old ones (docs/sb-rekey.md, "After it")""")

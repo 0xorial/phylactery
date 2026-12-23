@@ -10,7 +10,8 @@ image, generation or private key left at the end; the old key left in the firmwa
 a finished re-key; the old keys deleted before the firmware has the new ones or before the volumes are
 bound; a switch let through while the images need both signatures, or with keys that the firmware does
 not hold; one refused that would start; no way back after a switch that was refused; a lab machine taken for
-a production one while a lab image with the new signature is there.
+a production one while a lab image with the new signature is there; a volume that only the TPM opens and nobody
+named; an old TPM slot left in a header when the old keys go.
 With real firmware, a TPM and lanzaboote: test/secureboot-rekey.py.
 Usage: pytest test_sb_rekey.py; env SB_REKEY (the tool), EFI_BINARY (any PE image to sign)
 """
@@ -358,6 +359,58 @@ def test_the_new_keys_in_a_part_of_the_variables_are_not_the_end(box):
     rc, why = box.main()
     assert rc == 1 and "holds the new keys in db, and they belong into all three" in why
     assert not (box.root / "tpm-enroll.calls").exists() and (box.pki / "rekey/keys/db/db.key").exists()
+
+
+def test_a_volume_that_is_not_in_the_configuration(box, capsys):
+    """Opened from the TPM by /etc/crypttab, say. New keys shut its slot, and the tool does not bind it again."""
+    now = (box.root / "list").read_text()
+    box.volume("journal", now, passphrase=False)
+    box.volume("usb")
+    box.volume("old-usb")
+    (box.root / "luks/old-usb/version-1").touch()       # LUKS1 has no tokens, and the slot reader refuses it
+    before = box.everything()
+    rc, why = box.main()
+    assert rc == 1 and "systemd-cryptenroll --unlock-tpm2-device=auto --password /dev/journal" in why and box.everything() == before, why
+    assert "Type yes" not in capsys.readouterr().out
+    (box.root / "luks/journal/0").write_text("passphrase")
+    assert box.main() == (0, "")
+    asked = capsys.readouterr().out.split("Type yes")[0]
+    assert "/dev/journal" in asked and "usb" not in asked and "/dev/sys" not in asked
+    box.firmware(box.sets / "new", sb=1)
+    assert box.main() == (0, "")
+    said = capsys.readouterr().out
+    assert re.search("systemd-cryptenroll .*--wipe-slot=tpm2 .*/dev/journal", said) and "usb" not in said, said
+
+
+def test_an_old_tpm_slot_that_stays(box):
+    """systemd-cryptenroll writes the new slot first. When the old one cannot be removed the volume opens at the next
+    start, and with the old certificates back in the firmware a saved image opens it too."""
+    assert box.main() == (0, "")
+    box.firmware(box.sets / "new", sb=1)
+    (box.root / "no-wipe").touch()
+    for _ in range(2):      # the second time every volume `fits`
+        rc, why = box.main()
+        assert rc == 1 and "old keys are kept" in why and (box.pki / "rekey/keys/db/db.key").exists()
+    assert box.tpm_slots()["sys"] != ["2"] and "sys" in why and "cryptsetup luksKillSlot" in why, why
+    (box.root / "no-wipe").unlink()
+    assert box.main() == (0, "")
+    assert {len(slots) for slots in box.tpm_slots().values()} == {1}
+
+
+def test_the_enrollment_ends_at_any_step(tmp_path, key_sets, built, monkeypatch):
+    for n in range(20):
+        (tmp_path / str(n)).mkdir()
+        box = Box(tmp_path / str(n), key_sets, built, monkeypatch)
+        assert box.main() == (0, "")
+        box.firmware(key_sets / "new", sb=1)
+        (box.root / "enroll-stops").write_text(str(n))
+        if box.main() == (0, ""):
+            break
+        assert (box.pki / "rekey/keys/db/db.key").exists() and box.starts(), f"after {n} steps"
+        (box.root / "enroll-stops").unlink()
+        assert box.main() == (0, ""), f"after {n} steps"
+        assert {len(slots) for slots in box.tpm_slots().values()} == {1}, f"after {n} steps: {box.tpm_slots()}"
+    assert n == 5, f"{n} steps"
 
 
 def cut_at(box, monkeypatch, n, call):

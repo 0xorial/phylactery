@@ -46,6 +46,12 @@ them: switch Secure Boot off, start with the recovery passphrase, `phylactery-sb
 
 `phylactery-sb-rekey` run at any time in between says what is next and changes nothing until it can.
 
+**Volumes that are not in `tpm-unlock.devices`** and that the TPM opens, by a line in `/etc/crypttab` say, lose their TPM
+slot with the old keys, and `tpm-enroll` does not bind them. The first run looks for them. One that only
+the TPM opens would be lost: it refuses and names the command that adds a passphrase. The others are named before
+the question, and with the command that binds them (`systemd-cryptenroll`) at the end of the second run. A disk that is not
+attached is not seen.
+
 The first run deletes the other generations of the system, on the ESP and in the profile: there is
 no older entry in the boot menu until the next update. A generation that stayed in the profile
 would be signed with the new key by the next `nixos-rebuild`.
