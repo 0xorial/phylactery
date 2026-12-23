@@ -31,8 +31,13 @@ Interrupted, or power lost:
   after the firmware screen  every start asks for the recovery passphrase until 6 is done.
   in 6       as tpm-enroll says: the passphrase opens everything. Run it again.
   in 7       the leftover rekey.done is deleted by the next run.
+  in --undo  before its exchange of the sets: as after 5. After it, `keys` is the old set again and
+             every image has the old signature: run again, it only deletes the new set.
+A switch that was refused stays in the system profile, as its current generation, without an image on
+the ESP: nixos-rebuild changes the profile before it asks here. So what is signed is the generation
+that runs (/run/booted-system), and the profile is taken back to it.
 Usage: phylactery-sb-rekey [--undo]
-         --undo: back to the old keys, while the firmware still holds them
+         --undo: back to the old keys, while the firmware's db still holds them
        phylactery-sb-rekey --check-switch SYSTEM ACTION   (NixOS's pre-switch check)
   env: RECOVERY_KEY_FILE (instead of the prompts)
 Exit 0: this run did its part and says what comes next. 1: it did not, and says why.
@@ -55,6 +60,7 @@ HIERARCHY = {"PK": "8be4df61-93ca-11d2-aa0d-00e098032b8c",
 X509 = bytes.fromhex("a159c0a5e494a74a87b5ab155c2bf072")   # EFI_CERT_X509_GUID
 IMAGES = ("EFI/Linux", "EFI/nixos")    # what lanzaboote puts there it also removes
 
+AGAIN = "The machine still starts. When the cause is gone, run the same command again (docs/sb-rekey.md, \"Interrupted\")."
 FIRMWARE_STEP = """\
      systemctl reboot --firmware-setup
      In the firmware setup, under Secure Boot: delete the keys. The entry is called "Reset to
@@ -72,7 +78,7 @@ def run(args, **kw):
     args = [str(a) for a in args]
     r = subprocess.run(args, capture_output=True, text=True, timeout=900, **kw)
     if r.returncode:
-        raise Failure(f"{' '.join(args)}: exit {r.returncode}: {(r.stderr or r.stdout).strip()}")
+        raise Failure(f"{' '.join(args)}: exit {r.returncode}: {(r.stderr or r.stdout).strip()}\n{AGAIN}")
     return r.stdout
 
 
@@ -170,13 +176,24 @@ class Machine:
                 links[int(m[1])] = link
         return links
 
-    def generations(self):
-        """These, and the number the profile points to."""
-        links = self.links()
-        at = re.fullmatch(re.escape(self.profile.name) + r"-(\d+)-link", os.path.basename(os.readlink(self.profile)))
-        if not at or int(at[1]) not in links:
-            raise Failure(f"{self.profile} points to {os.readlink(self.profile)}, which is no generation of it")
-        return links, int(at[1])
+    def booted(self):
+        """The system of this boot; the entry ending in -firstboot is a system of its own."""
+        return Path(os.path.realpath(self.run_dir / "booted-system"))
+
+    def nix_env(self, *args):
+        return ["nix-env", "--profile", str(self.profile), *map(str, args)]
+
+    def way_back(self):
+        """The nix-env command that takes the profile to the system of this boot."""
+        booted = self.booted()
+        for number, link in sorted(self.links().items(), reverse=True):
+            if str(booted) in (os.path.realpath(link), os.path.realpath(link / "specialisation/firstboot")):
+                return self.nix_env("--switch-generation", number)
+        # Its link was collected while the profile pointed to another one.
+        if not (booted / "specialisation/firstboot").exists():
+            raise Failure(f"this boot runs {booted}, an entry that ends in -firstboot. Reboot into the one without it, then run this again. "
+                          "Nothing was changed.")
+        return self.nix_env("--set", booted)
 
     def slots(self):
         """Volumes whose TPM slot does not open at the next start, and why it is not known."""
@@ -197,28 +214,42 @@ def facts(system):
     return dict(line.split("=", 1) for line in text.splitlines())
 
 
+def system_of(image):
+    """The system that an image starts, from the command line in it; None for a file that is no image."""
+    found = re.search(rb"init=(/[^\s\0]+)/init", image.read_bytes())
+    return Path(os.fsdecode(found[1])) if found else None
+
+
 # ---- the checks before anything is changed ----
 
 def require_esps(m):
     for esp in m.esps:
-        os.listdir(esp)   # an automount mounts here
         try:
-            run(["findmnt", "-n", "-t", "vfat", "--mountpoint", esp])
-        except Failure as e:
-            raise Failure(f"the ESP is not mounted at {esp} ({e}). Mount it, then run this again. Nothing was changed.") from e
+            os.listdir(esp)   # an automount mounts here
+            why = subprocess.run(["findmnt", "-n", "-t", "vfat", "--mountpoint", esp], capture_output=True, timeout=60).returncode and "no vfat there"
+        except OSError as e:
+            why = e
+        if why:
+            raise Failure(f"the ESP is not mounted at {esp} ({why}). Mount it, then run this again. Its disk is dead: docs/add-mirror-disk.md. Nothing was changed.")
 
 
 def current_generation(m):
-    """(number, link, the numbers of the others) of the generation that is signed again."""
-    links, number = m.generations()
-    system, booted = (Path(os.path.realpath(p)) for p in (links[number], m.run_dir / "booted-system"))
-    if system != booted:
-        raise Failure(f"generation {number} is the current one, and this boot runs {booted}. Reboot into generation "
-                      f"{number}, its entry without -firstboot, then run this again: only a system that has started here is "
-                      "kept. Nothing was changed.")
-    if facts(system).get("volume-check") != "1":
+    """(number, link, the numbers of the others) of the generation that is signed again: the profile's current
+    one, when it is the one that runs."""
+    links, booted, at = m.links(), m.booted(), os.path.basename(os.readlink(m.profile))
+    number = next((n for n, link in links.items() if link.name == at), None)
+    current = Path(os.path.realpath(m.profile))
+    if number is None or current != booted:
+        if current in map(system_of, images(m)):
+            raise Failure(f"generation {number} is the current one, and this boot runs {booted}. Reboot into generation "
+                          f"{number}, its entry without -firstboot, then run this again: only a system that has started here is "
+                          "kept. Nothing was changed.")
+        raise Failure(f"the current generation of {m.profile} is {at}, and it is not on the ESP: a switch to it was refused or broke off, so it "
+                      f"cannot be started. This boot runs {booted}. Take the profile back to that:\n     {' '.join(m.way_back())}\n"
+                      "Then run this again. Nothing was changed.")
+    if facts(booted).get("volume-check") != "1":
         raise Failure(f"generation {number} does not check its volumes (#12): signed again it would open the disks for "
-                      "whoever swaps one. Update the system first. Nothing was changed.")
+                      "whoever swaps one. Update the system first: nixos-rebuild switch, reboot. Nothing was changed.")
     return number, links[number], sorted(set(links) - {number})
 
 
@@ -291,6 +322,10 @@ def leftovers(esp, keep):
     return [f for d in IMAGES if (esp / d).is_dir() for f in sorted((esp / d).iterdir()) if f"{d}/{f.name}" not in keep]
 
 
+def images(m):
+    return [f for esp in m.esps for f in leftovers(esp, set()) if f.parent.name == "Linux"]
+
+
 def write_esps(m, tree):
     """Onto every ESP: first all that the images load, then the images, then the boot loader; when
     everything is there, the rest of the images goes."""
@@ -317,8 +352,7 @@ def write_esps(m, tree):
 # ---- the runs ----
 
 def plan(m, number, others):
-    gone = [str(f.relative_to(esp)) for esp in m.esps for f in leftovers(esp, set())
-            if f.parent.name == "Linux" and not f.name.startswith(f"nixos-generation-{number}-")]
+    gone = [str(f) for f in images(m) if not f.name.startswith(f"nixos-generation-{number}-")]
     return f"""\
 New Secure Boot keys for this machine: what was signed until now does not start here any more.
 
@@ -362,7 +396,7 @@ def start(m):
         rename(fresh, m.rekey)
         run(["sync", "-f", m.pki])
     if others:
-        run(["nix-env", "--profile", m.profile, "--delete-generations", *others])
+        run(m.nix_env("--delete-generations", *others))
         left = [n for n in m.links() if n != number]
         if left:
             raise Failure(f"nix-env left the generations {left} in {m.profile}: the next switch would sign them again. Run this again.")
@@ -371,11 +405,15 @@ def start(m):
     names = [f.name for f in sorted((tree / "EFI/Linux").iterdir())]
     write_esps(m, tree)
     remove(tree)
-    # One step for the file system (renameat2, RENAME_EXCHANGE).
-    run(["mv", "--exchange", "--no-target-directory", m.other, m.keys])
-    run(["sync", "-f", m.pki])
+    exchange(m)
     print(f"\nOn the ESP now: {', '.join(names)}, signed with the new key and the old one.\nNext:\n{FIRMWARE_STEP}\n"
           "     The start after it asks for the recovery passphrase.")
+
+
+def exchange(m):
+    """The two key sets, in one step for the file system (renameat2, RENAME_EXCHANGE)."""
+    run(["mv", "--exchange", "--no-target-directory", m.other, m.keys])
+    run(["sync", "-f", m.pki])
 
 
 def go_on(m):
@@ -393,7 +431,9 @@ def go_on(m):
             raise Failure("the new keys are in the firmware, and this boot started before that. Reboot: that start asks for the recovery "
                           "passphrase. Then run this again. If Secure Boot stays off, switch it on in the firmware setup.")
         raise Failure("Secure Boot is off, and the firmware is not in setup mode, so the new keys cannot go in "
-                      f"(they are in {', '.join(new) or 'none of PK, KEK and db'}). Next:\n{FIRMWARE_STEP}")
+                      f"(they are in {', '.join(new) or 'none of PK, KEK and db'}). Next:\n{FIRMWARE_STEP}" +
+                      ("\n     Or, where the firmware has no such entry, back to the old keys, which it still holds: phylactery-sb-rekey --undo, "
+                       "then switch Secure Boot on in the firmware setup." if old else ""))
     if old:
         raise Failure(f"the firmware still holds the old keys. The images are ready. Next:\n{FIRMWARE_STEP}\n"
                       "     The start after it asks for the recovery passphrase. Or back to the old keys: phylactery-sb-rekey --undo")
@@ -439,20 +479,25 @@ def undo(m):
     swapped = m.swapped()
     if swapped is None:
         raise Failure("no re-key is under way; nothing to undo.")
-    old = m.other if swapped else m.keys
-    if not m.boolean("SecureBoot") or "db" not in m.enrolled(old):
-        raise Failure("the firmware does not hold the old keys any more, so an image signed with them alone would not start. "
-                      "Go on instead: phylactery-sb-rekey says what is next. Nothing was changed.")
-    require_esps(m)
-    _, link, _ = current_generation(m)
+    enforcing, setup = m.boolean("SecureBoot"), m.boolean("SetupMode")
     if swapped:
-        run(["mv", "--exchange", "--no-target-directory", m.other, m.keys])
-        run(["sync", "-f", m.pki])
-    tree = stage(m, link, m.keys)
-    write_esps(m, tree)
+        # Secure Boot on or off: with the old certificate in db the old keys are what starts here once it is on.
+        if "db" not in m.enrolled(m.other):
+            raise Failure("the firmware does not hold the old keys any more, so an image signed with them alone would not start. "
+                          "Go on instead: phylactery-sb-rekey says what is next. Nothing was changed.")
+        require_esps(m)
+        run(m.way_back())
+        run(["sync", "-f", m.profile.parent])
+        exchange(m)
+        write_esps(m, stage(m, m.profile.parent / os.readlink(m.profile), m.keys))
+    # Not exchanged yet, or not any more: every image on the ESP has the old signature.
     forget(m)
-    print("Back to the old keys; the new ones are deleted. The images signed until now start here as before. "
+    print("Back to the old keys; the new ones are deleted. The generation that runs starts with the old keys. "
           "The generations that were deleted do not come back.")
+    if setup:
+        print("The firmware is in setup mode. Next: systemctl restart secureboot-enroll, which puts the old keys in again, then reboot.")
+    elif not enforcing:
+        print("Secure Boot is off: switch it on in the firmware setup, systemctl reboot --firmware-setup.")
 
 
 def check_switch(m, system, action):
@@ -472,10 +517,13 @@ def check_switch(m, system, action):
                       "phylactery-sb-rekey, which removes the marker at its end (docs/sb-rekey.md).")
     if action in ("switch", "boot") and not lab:
         # nixos-rebuild puts a system into the profile before it asks here, and leaves it there.
-        refused = [str(n) for n, link in sorted(m.links().items()) if facts(link).get("lab") == "1"]
+        refused = {n: link for n, link in sorted(m.links().items()) if facts(link).get("lab") == "1"}
         if refused:
-            raise Failure(f"generation {', '.join(refused)} of the system profile is a lab configuration; this switch would sign it. "
-                          f"Nothing was signed or activated. Delete it: nix-env -p {m.profile} --delete-generations {' '.join(refused)}")
+            raise Failure(f"generation {', '.join(map(str, refused))} of the system profile is a lab configuration; this switch would sign it. "
+                          "Nothing was signed or activated. Delete it, then switch again:\n     "
+                          # nix-env does not delete the current one.
+                          + (f"{' '.join(m.nix_env('--set', system))} && " if os.path.realpath(m.profile) in map(os.path.realpath, refused.values()) else "")
+                          + " ".join(m.nix_env("--delete-generations", *refused)))
     if action in ("switch", "boot") and m.swapped():
         raise Failure(f"new Secure Boot keys are on their way into this machine ({m.rekey}). An image signed now would carry the new "
                       "signature alone, and not start while the firmware holds the old keys. Nothing was signed or activated. "
@@ -489,14 +537,17 @@ def lock(path, why):
     try:
         fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise Failure(f"{why} ({path} is locked). Nothing was changed.") from None
+        raise Failure(f"{why} ({path} is locked). Run this again when it is done. Nothing was changed.") from None
     return f
 
 
 def main(cfg, argv):
     m = Machine(cfg)
     if len(argv) == 3 and argv[0] == "--check-switch":
-        check_switch(m, argv[1], argv[2])
+        try:
+            check_switch(m, argv[1], argv[2])
+        except OSError as e:
+            raise Failure(f"the Secure Boot keys were not checked: {e}. Nothing was signed or activated.") from e
         return 0
     if argv not in ([], ["--undo"]):
         print("usage: phylactery-sb-rekey [--undo]", file=sys.stderr)
@@ -506,16 +557,18 @@ def main(cfg, argv):
     # The second is switch-to-configuration's: it signs with the same keys onto the same ESP.
     held = [lock(m.run_dir / "lock/phylactery-sb-rekey.lock", "another phylactery-sb-rekey is at work"),
             lock(m.run_dir / "nixos/switch-to-configuration.lock", "a switch of the system is at work")]
-    done = m.pki / "rekey.done"
-    if done.exists():
-        remove(done)
-    if argv:
-        undo(m)
-    elif m.swapped():
-        go_on(m)
-    else:
-        require_esps(m)
-        start(m)
+    try:
+        if (m.pki / "rekey.done").exists():
+            remove(m.pki / "rekey.done")
+        if argv:
+            undo(m)
+        elif m.swapped():
+            go_on(m)
+        else:
+            require_esps(m)
+            start(m)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Failure(f"{e}\n{AGAIN}") from e
     del held
     return 0
 
@@ -523,6 +576,6 @@ def main(cfg, argv):
 if __name__ == "__main__":
     try:
         sys.exit(main(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2:]))
-    except (Failure, OSError, subprocess.TimeoutExpired) as e:
+    except (Failure, OSError) as e:
         print(f"phylactery-sb-rekey: {e}", file=sys.stderr)
         sys.exit(1)

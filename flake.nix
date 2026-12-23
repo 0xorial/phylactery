@@ -235,11 +235,11 @@
 
       # phylactery-sb-rekey (#17): its order, cut at every step, with stubs around it.
       sb-rekey = pkgs.runCommand "phylactery-sb-rekey-test" {
-        nativeBuildInputs = with pkgs; [ (python3.withPackages (p: [ p.pytest ])) openssl sbsigntool util-linux ];
+        nativeBuildInputs = with pkgs; [ (python3.withPackages (p: [ p.pytest p.pytest-xdist ])) openssl sbsigntool util-linux binutils-unwrapped nix ];
       } ''
         export SB_REKEY=${./modules/sb-rekey.py} EFI_BINARY="$(echo ${pkgs.systemd}/lib/systemd/boot/efi/systemd-boot*.efi)"
         cp ${./test/test_sb_rekey.py} test_sb_rekey.py
-        PYTHONDONTWRITEBYTECODE=1 pytest -q -p no:cacheprovider --durations=3 test_sb_rekey.py
+        PYTHONDONTWRITEBYTECODE=1 pytest -q -p no:cacheprovider -n 4 --durations=3 test_sb_rekey.py
         touch $out
       '';
 

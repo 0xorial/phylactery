@@ -2,18 +2,39 @@
 # current one when the keys are replaced. Wrong changes it catches: the old key left in the firmware
 # (the saved image starts); images with the new signature alone before the firmware has the new
 # key (the box does not start after an interruption); an older generation signed again by a later
-# switch; the volumes not bound again; an enrollment that keeps what the firmware had.
-_ = base64, shutil, Path   # imported for volume-swap.py
+# switch; the volumes not bound again; an enrollment that keeps what the firmware had; no way back
+# after a switch that was refused.
+import gzip
+_ = shutil   # imported for volume-swap.py
 PKI = "/var/lib/sbctl"
 ENDS = [r"DATA: \w+", STOP]
 PROFILE = "/nix/var/nix/profiles/system"
 REFUSED = r'failed to load Boot[0-9A-F]{4} "saved"[^\n]*(Access Denied|Security Violation)'
 
 
-def add_generation(n, system):
-    """nixos-rebuild boot, from the point where the system is built. (exit code, output)"""
-    machine.succeed(f"ln -s {system} {PROFILE}-{n}-link && ln -sfn system-{n}-link {PROFILE}")
-    return machine.execute(f"{system}/bin/switch-to-configuration boot 2>&1")
+def nixos_rebuild(system):
+    """nixos-rebuild boot, from the point where the system is built, in its order: the profile, then the
+    switch, whose refusal leaves the system in the profile. (exit code, output)"""
+    machine.succeed(f"nix-env -p {PROFILE} --set {system}")
+    rc, out = machine.execute(f"{system}/bin/switch-to-configuration boot 2>&1")
+    print(out)
+    return rc, out
+
+
+def current():
+    """The number the profile points to."""
+    return machine.succeed(f"readlink {PROFILE}").split("-")[1]
+
+
+def do_as_told(text):
+    """The nix-env command in a text of the tool."""
+    command = re.search(r"nix-env .*", text)
+    assert command, text
+    machine.succeed(command[0].strip())
+
+
+def generations_on_esp():
+    return {re.match(r"nixos-generation-(\d+)-", n)[1] for n in on_esp()}
 
 
 def on_esp():
@@ -83,24 +104,30 @@ E""").split()
 with subtest("generation 1 installed and enrolled; generation 2 beside it, both signed"):
     install()
     unattended("first boot")
-    rc, out = add_generation(2, SYSTEMS["second"])
-    print(out)
-    t.assertEqual(rc, 0)
+    # What nix-env --set asks for: the store paths of the disk as the target's nix knows them. In parts, as a
+    # command line has an upper limit.
+    registration = base64.b64encode(gzip.compress(Path(f"{TARGET_CLOSURE}/registration").read_bytes())).decode()
+    for i in range(0, len(registration), 60000):
+        machine.succeed(f"printf %s {registration[i:i + 60000]} >> /root/registration")
+    machine.succeed("base64 -d /root/registration | gzip -d | nix-store --load-db")
+    t.assertEqual((nixos_rebuild(SYSTEMS["second"])[0], current()), (0, "2"))
     t.assertEqual(len(on_esp()), 4)
     machine.succeed("cp -r /boot/EFI /root/saved")
 
 with subtest("a lab configuration on this machine, a production one on a lab machine: refused before an image is signed"):
     before = machine.succeed("cd /boot && find EFI loader -type f | sort | xargs sha256sum")
-    rc, out = add_generation(9, SYSTEMS["lab"])
-    t.assertEqual((rc != 0, "not marked as a lab machine" in out, "replace the keys: phylactery-sb-rekey" in out), (True, True, True), out)
-    # nixos-rebuild leaves the refused system in the profile: the next switch would sign it.
-    machine.succeed(f"ln -sfn system-2-link {PROFILE}")
-    rc, out = machine.execute(f"{SYSTEMS['second']}/bin/switch-to-configuration boot 2>&1")
-    t.assertEqual((rc != 0, "--delete-generations 9" in out), (True, True), out)
-    machine.succeed(f"rm {PROFILE}-9-link && touch /etc/phylactery/lab")
+    rc, out = nixos_rebuild(SYSTEMS["lab"])
+    t.assertEqual((rc != 0, "not marked as a lab machine" in out, "replace the keys: phylactery-sb-rekey" in out, current()), (True, True, True, "3"), out)
+    machine.succeed(f"printf {RECOVERY} > /run/recovery")
+    do_as_told(rekey()[1])          # this boot runs generation 1
+    t.assertEqual(current(), "1")
+    rc, out = nixos_rebuild(SYSTEMS["second"])   # would sign the lab system, which is still there
+    t.assertEqual((rc != 0, "--delete-generations 3" in out), (True, True), out)
+    do_as_told(out)
+    machine.succeed("touch /etc/phylactery/lab")
     rc, out = machine.execute(f"{SYSTEMS['second']}/bin/switch-to-configuration boot 2>&1")
     t.assertEqual((rc != 0, "marked as a lab machine" in out, "then phylactery-sb-rekey" in out), (True, True, True), out)
-    machine.succeed("rm /etc/phylactery/lab")
+    machine.succeed(f"rm /etc/phylactery/lab && nix-env -p {PROFILE} --switch-generation 2")
     t.assertEqual(machine.succeed("cd /boot && find EFI loader -type f | sort | xargs sha256sum"), before)
 
 with subtest("before: the saved image of generation 1 starts and gets the keys from the TPM"):
@@ -144,14 +171,31 @@ with subtest("run again: only the current generation is left, on the ESP and in 
     t.assertIn("systemctl reboot --firmware-setup", out)
     names = on_esp()
     t.assertEqual(sorted(re.sub(r"-[^-]*\.efi$", "", n) for n in names), ["nixos-generation-2", "nixos-generation-2-specialisation-firstboot"])
+    t.assertEqual({machine.succeed(f"grep -aoE 'init=[^ ]+/init' /boot/EFI/Linux/{n}").strip() for n in names},
+                  {f"init={machine.succeed(f'readlink -f {PROFILE}{at}').strip()}/init" for at in ("", "/specialisation/firstboot")})
     loaders = ["EFI/BOOT/BOOTX64.EFI", "EFI/systemd/systemd-bootx64.efi"]
     images = [f"EFI/Linux/{n}" for n in names] + loaders
     for cert in ("/root/old.pem", f"{PKI}/keys/db/db.pem"):
         t.assertEqual(signed_with(cert, images), images)
     t.assertEqual(machine.succeed(f"ls -d {PROFILE}-*-link").split(), [f"{PROFILE}-2-link"])
     t.assertIn("still holds the old keys", rekey()[1])
-    rc, out = machine.execute(f"{SYSTEMS['second']}/bin/switch-to-configuration boot 2>&1")
-    t.assertEqual((rc != 0, "Run phylactery-sb-rekey" in out), (True, True), out)
+    # what the texts of the tool name, for root's shell
+    machine.succeed("for p in cryptsetup systemd-cryptenroll phylactery-luks-slots nix-env tpm-enroll; do command -v $p || exit 1; done")
+
+with subtest("a switch in between is refused and stays in the profile; the way back; then all from the start"):
+    rc, out = nixos_rebuild(SYSTEMS["third"])
+    t.assertEqual((rc != 0, "Run phylactery-sb-rekey" in out, current(), generations_on_esp()), (True, True, "3", {"2"}), out)
+    t.assertIn("phylactery-sb-rekey --undo", rekey()[1])
+    t.assertEqual(rekey("phylactery-sb-rekey --undo")[0], 0)
+    t.assertEqual((current(), generations_on_esp(), machine.succeed(f"ls {PKI}").split()), ("2", {"2"}, ["GUID", "keys"]))
+    images = [f"EFI/Linux/{n}" for n in on_esp()] + loaders
+    machine.succeed(f"cmp /root/old.pem {PKI}/keys/db/db.pem")
+    t.assertEqual(signed_with("/root/old.pem", images), images)
+    t.assertNotIn(PROMPT, power_on())
+    t.assertEqual(booted(), SYSTEMS["second"])
+    machine.succeed(f"systemctl is-active tpm-unlock-status && printf {RECOVERY} > /run/recovery")
+    t.assertEqual(rekey()[0], 0)
+    t.assertEqual(machine.succeed(f"ls -d {PROFILE}-*-link").split(), [f"{PROFILE}-2-link"])
 
 with subtest("at the firmware screen the platform key is deleted, KEK and db stay; the start after it asks and enrolls"):
     machine.succeed(f"printf 'keydir: {PKI}/rekey/keys\\nguid: {PKI}/GUID\\n' > /run/sbctl.conf && chattr -i /sys/firmware/efi/efivars/PK-*"
@@ -193,11 +237,9 @@ with subtest("the saved image again: the firmware refuses it, and the same power
     machine.succeed("rm -r /boot/EFI/saved")
 
 with subtest("a later switch signs with the new key, and generation 1 does not come back"):
-    rc, out = add_generation(3, SYSTEMS["third"])
-    print(out)
-    t.assertEqual(rc, 0)
+    t.assertEqual(nixos_rebuild(SYSTEMS["third"])[0], 0)
     names = on_esp()
-    t.assertEqual(sorted({re.match(r"nixos-generation-(\d+)-", n)[1] for n in names}), ["2", "3"])
+    t.assertEqual(generations_on_esp(), {"2", "3"})
     third = [f"EFI/Linux/{n}" for n in names if "generation-3-" in n]
     t.assertEqual((signed_with(f"{PKI}/keys/db/db.pem", third), signed_with("/root/old.pem", third)), (third, []))
     machine.succeed("systemctl start phylactery-status")

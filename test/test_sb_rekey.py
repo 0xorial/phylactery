@@ -1,13 +1,15 @@
-"""phylactery-sb-rekey without a VM: real certificates, signatures and rename-exchange; stubs for the
-machine around it. Every command and every file it changes is a place where the power can go:
-the run is cut before each of them, once, and run again.
+"""phylactery-sb-rekey without a VM: real certificates, signatures, rename-exchange and nix-env (a store
+of its own); stubs for the machine around it, which do what the real tools do as far as the tool sees it.
+Every command and every file it changes is a place where the power can go: the run is cut before each of
+them, once, and run again.
 
 Wrong changes it catches: an order in which some cut leaves an ESP whose images the firmware of
 that moment refuses, or no key set in <pki>/keys; a run that does not finish what a cut one
 began; anything changed after a refusal, a wrong passphrase or an answer that is not yes; an old
 image, generation or private key left at the end; the old key left in the firmware taken for
 a finished re-key; the old keys deleted before the firmware has the new ones or before the volumes are
-bound; a switch let through while the images need both signatures.
+bound; a switch let through while the images need both signatures; no way back after a switch that was
+refused.
 With real firmware, a TPM and lanzaboote: test/secureboot-rekey.py.
 Usage: pytest test_sb_rekey.py; env SB_REKEY (the tool), EFI_BINARY (any PE image to sign)
 """
@@ -15,6 +17,7 @@ import base64
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import textwrap
@@ -26,7 +29,7 @@ spec = importlib.util.spec_from_file_location("sb_rekey", os.environ["SB_REKEY"]
 tool = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tool)
 GUID = tool.HIERARCHY
-NUMBER = 4   # the current generation
+NUMBER = 4   # the generation that runs
 
 
 class Cut(BaseException):
@@ -48,6 +51,34 @@ def key_sets(tmp_path_factory):
     return d
 
 
+@pytest.fixture(scope="session")
+def built(tmp_path_factory):
+    """nix build of a system, as a function of what it says about itself (None: from before it did), in a
+    store of its own: the system and its first-boot specialisation, each a store path."""
+    d = tmp_path_factory.mktemp("nix")
+    os.environ.update({f"NIX_{k}_DIR": str(d / k.lower()) for k in ("STORE", "STATE", "LOG", "CONF", "DATA")}, NIX_REMOTE="", CACHE=str(d))
+    done = {}
+
+    def add(name, build, specialisation=None):
+        tree = d / "trees" / f"nixos-system-{name}-{len(done)}-{'child' if specialisation is None else 'parent'}"
+        (tree / "specialisation").mkdir(parents=True)
+        (tree / "init").write_text(name)
+        if specialisation:
+            (tree / "specialisation/firstboot").symlink_to(specialisation)
+        if build is not None:
+            (tree / "phylactery-build").write_text(build)
+        return Path(subprocess.run(["nix-store", "--add", tree], check=True, capture_output=True, text=True).stdout.strip())
+
+    def system(name, build="volume-check=1\nlab=0\n", firstboot=None):
+        if (name, build, firstboot) not in done:
+            done[name, build, firstboot] = add(name, build, add(name, firstboot or build))
+        return done[name, build, firstboot]
+    return system
+
+
+LAB = "volume-check=1\nlab=1\n"
+
+
 def signed_by(image, keys):
     return subprocess.run(["sbverify", "--cert", keys / "db/db.pem", image], capture_output=True).returncode == 0
 
@@ -56,31 +87,89 @@ STUBS = {
     # The new set comes ready-made: three RSA keys take seconds.
     "sbctl": 'mkdir -p "$(dirname "$3")"; cp -r "$SETS/new" "$3"',
     "findmnt": '[ ! -e "$ROOT/no-esp" ]',
-    # lzbt install --public-key P --private-key K TREE LINK
+    # lzbt install --public-key P --private-key K TREE LINK...: the entries of these generations, and no
+    # other file of lanzaboote's stays. An entry's name depends on the system and the key: one
+    # that is there is not signed again. The boot loader is replaced when this key did not sign it.
     "lzbt": """
-        tree="$5" n="$(basename "$6")"; n="${n#system-}"; n="${n%-link}"; h="$(sha256sum < "$2" | cut -c1-8)"
+        cert="$2" key="$4" tree="$5" keep=" "; shift 5
+        signed() { # NAME INIT: the image of NAME signed with this key; made once, signing takes time
+          local f; f="$CACHE/$(cat "$cert" - <<<"$2" | sha256sum | cut -c1-16).efi"
+          if [ ! -e "$f" ]; then
+            printf 'init=%s loglevel=4' "$2" > "$f.cmdline"
+            objcopy --add-section .cmdline="$f.cmdline" --set-section-flags .cmdline=data,readonly --change-section-vma .cmdline=0x30000000 "$EFI_BINARY" "$f.unsigned"
+            sbsign --key "$key" --cert "$cert" --output "$f" "$f.unsigned"
+          fi
+          cp "$f" "$tree/EFI/$1"
+        }
         mkdir -p "$tree"/EFI/{Linux,nixos,systemd,BOOT} "$tree/loader"
         echo kernel > "$tree/EFI/nixos/kernel.efi"; echo timeout > "$tree/loader/loader.conf"
-        for f in "Linux/nixos-generation-$n-$h.efi" "Linux/nixos-generation-$n-specialisation-firstboot-$h.efi" systemd/systemd-bootx64.efi BOOT/BOOTX64.EFI; do
-          sbsign --key "$4" --cert "$2" --output "$tree/EFI/$f" "$EFI_BINARY"
+        for link in "$@"; do
+          n="$(basename "$link")"; n="${n#system-}"; n="${n%-link}"
+          for at in "" /specialisation/firstboot; do
+            s="$(readlink -f "$link$at")"
+            name="nixos-generation-$n${at:+-specialisation-firstboot}-$(cat "$cert" - <<<"$s" | sha256sum | cut -c1-8).efi"
+            [ -e "$tree/EFI/Linux/$name" ] || signed "Linux/$name" "$s/init"
+            keep+="$name "
+          done
+        done
+        for f in "$tree"/EFI/Linux/nixos-*; do case "$keep" in *" $(basename "$f") "*) ;; *) unlink "$f" ;; esac; done
+        for f in "$tree"/EFI/nixos/*; do [ "$(basename "$f")" = kernel.efi ] || unlink "$f"; done
+        for f in systemd/systemd-bootx64.efi BOOT/BOOTX64.EFI; do
+          [ -e "$tree/EFI/$f" ] && sbverify --cert "$cert" "$tree/EFI/$f" || signed "$f" loader
         done""",
-    "nix-env": 'shift 3; for n in "$@"; do rm "$ROOT/profiles/system-$n-link"; done',
-    "cryptsetup": '[ "$(cat "$4")" = recovery ] || { echo "No key available with this passphrase." >&2; exit 2; }',
-    # The TPM: bound to the firmware's db, and to the key that signed the volume list.
-    "phylactery-volume-list": 'cmp -s "$ROOT/bound" "$ROOT"/efi/db-* || { echo "the list was refused" >&2; exit 1; }; echo "sys fits"; echo "data fits"',
-    "tpm-enroll": '[ ! -e "$ROOT/no-tpm" ] || exit 1; echo "$*" >> "$ROOT/tpm-enroll.calls"; cat "$ROOT"/efi/db-* > "$ROOT/bound"',
+    "cryptsetup": """
+        case "$1 $2" in
+          "open --test-passphrase") [ "$(cat "$4")" = recovery ] || { echo "No key available with this passphrase." >&2; exit 2; } ;;
+          "isLuks --type") [ -d "$ROOT/luks/$(basename "$4")" ] && [ ! -e "$ROOT/luks/$(basename "$4")/version-1" ] ;;
+          *) echo "stub cryptsetup: unexpected call: $*" >&2; exit 1 ;;
+        esac""",
+    "blkid": 'for d in "$ROOT"/luks/*; do echo "/dev/$(basename "$d")"; done',
+    # A header is a directory luks/VOLUME: slot 0 the passphrase's, the others the TPM's, each with what it is bound to.
+    "phylactery-luks-slots": """
+        cd "$ROOT/luks/$(basename "$1")"; [ ! -e version-1 ]
+        tpm="$(ls | grep -v '^0$' | paste -sd,)" other="$(ls | grep -x 0 || true)"
+        case "$tpm|$other" in "|0") c=no_tpm ;; *"|") c=no_recovery ;; *,*) c=extra_slot ;; *) c=recovery_and_tpm ;; esac
+        echo "$c ${tpm:--} ${other:--}" """,
+    # The volume list is good when the firmware's db is the one it was signed under.
+    "phylactery-volume-list": """
+        [ "$1" = slots ]; shift; now="$(cat "$ROOT"/efi/db-* | sha256sum)"
+        [ "$(cat "$ROOT/list")" = "$now" ] || { echo "the list was refused" >&2; exit 1; }
+        for v in "$@"; do
+          state=none
+          for f in "$ROOT/luks/$(basename "${v#*=}")"/[1-9]*; do
+            if [ "$(cat "$f")" = "$now" ]; then state=fits; elif [ "$state" = none ]; then state=other; fi
+          done
+          echo "${v%%=*} $state"
+        done""",
+    # As systemd-cryptenroll --wipe-slot=tpm2 for one volume after the other: the new slot, then the old ones go.
+    # enroll-stops: the power goes after so many of these steps; no-wipe: an old slot cannot be removed.
+    "tpm-enroll": """
+        [ ! -e "$ROOT/no-tpm" ] || exit 1
+        [ "$(cat "$RECOVERY_KEY_FILE")" = recovery ]
+        echo "$*" >> "$ROOT/tpm-enroll.calls"; left=99 rc=0
+        [ ! -e "$ROOT/enroll-stops" ] || left="$(cat "$ROOT/enroll-stops")"
+        step() { [ "$left" -gt 0 ] || exit 137; left=$((left - 1)); }
+        step; cat "$ROOT"/efi/db-* | sha256sum > "$ROOT/list"
+        for v in sys data; do
+          d="$ROOT/luks/$v"; old="$(ls "$d" | grep -v '^0$' || true)"; new=$(($(ls "$d" | sort -n | tail -1) + 1))
+          step; cp "$ROOT/list" "$d/$new"
+          for s in $old; do
+            step; if [ -e "$ROOT/no-wipe" ]; then echo "Failed to wipe slot $s, continuing" >&2; rc=1; else unlink "${d:?}/${s:?}"; fi
+          done
+        done
+        exit $rc""",
 }
 
 
 class Box:
-    def __init__(self, root, sets, monkeypatch):
-        self.root, self.sets = root, sets
+    def __init__(self, root, sets, built, monkeypatch):
+        self.root, self.sets, self.built = root, sets, built
         self.esp, self.pki, self.efi, self.profiles = root / "esp", root / "pki", root / "efi", root / "profiles"
-        for d in (self.esp, self.pki, self.efi, self.profiles, root / "bin", root / "run"):
+        for d in (self.esp, self.pki, self.efi, self.profiles, root / "bin", root / "run", root / "luks"):
             d.mkdir()
         for name, text in STUBS.items():
             p = root / "bin" / name
-            p.write_text(f"#!{shutil.which('bash')}\nset -eu\n" + textwrap.dedent(text) + "\n")
+            p.write_text(f"#!{shutil.which('bash')}\nset -eu\nshopt -s nullglob\n" + textwrap.dedent(text) + "\n")
             p.chmod(0o755)
         monkeypatch.setenv("PATH", f"{root}/bin:{os.environ['PATH']}")
         monkeypatch.setenv("ROOT", str(root))
@@ -90,27 +179,61 @@ class Box:
         (root / "passphrase").write_text("recovery")
         shutil.copytree(sets / "old", self.pki / "keys")
         for n in (2, 3, NUMBER):
-            self.generation(n)
+            (self.profiles / f"system-{n}-link").symlink_to(built(f"g{n}"))
         (self.profiles / "system").symlink_to(f"system-{NUMBER}-link")
-        (root / "run/booted-system").symlink_to(root / f"system-{NUMBER}")
+        self.boot(built(f"g{NUMBER}"))
         self.firmware(sets / "old", sb=1)
-        self.cfg = {"pki": str(self.pki), "db_key": str(self.pki / "keys/db/db.key"), "profile": str(self.profiles / "system"), "marker": str(root / "lab"),
-                    "esps": [str(self.esp)],
+        self.cfg = {"pki": str(self.pki), "db_key": str(self.pki / "keys/db/db.key"), "db_cert": str(self.pki / "keys/db/db.pem"),
+                    "profile": str(self.profiles / "system"), "marker": str(root / "lab"), "esps": [str(self.esp)],
                     "install": str(root / "bin/lzbt"), "volumes": [["sys", "/dev/sys"], ["data", "/dev/data"]], "efivars": str(self.efi), "run": str(root / "run")}
-        for n in (2, 3, NUMBER):
-            subprocess.run([root / "bin/lzbt", "--public-key", sets / "old/db/db.pem", "--private-key", sets / "old/db/db.key", self.esp,
-                            self.profiles / f"system-{n}-link"], check=True, capture_output=True)
+        self.lanzaboote()
         (self.esp / "EFI/nixos/initrd-of-2.efi").write_text("initrd")
-        shutil.copy(next(self.efi.glob("db-*")), root / "bound")
+        now = self.sh(f"cat {self.efi}/db-* | sha256sum")
+        (root / "list").write_text(now)
+        for name in ("sys", "data"):
+            self.volume(name, now)
         self.saved = root / "saved.efi"
         shutil.copy(next((self.esp / "EFI/Linux").glob("nixos-generation-2-*")), self.saved)
 
-    def generation(self, n, volume_check="1", lab="0"):
-        system = self.root / f"system-{n}"
-        system.mkdir(exist_ok=True)
-        (system / "phylactery-build").write_text(f"volume-check={volume_check}\nlab={lab}\n")
-        if not (self.profiles / f"system-{n}-link").is_symlink():
-            (self.profiles / f"system-{n}-link").symlink_to(system)
+    def volume(self, name, *tpm, passphrase=True):
+        """A LUKS volume with these TPM slots."""
+        d = self.root / "luks" / name
+        d.mkdir()
+        for n, text in enumerate(("passphrase",) * passphrase + tpm, 0 if passphrase else 1):
+            (d / str(n)).write_text(text)
+
+    def tpm_slots(self):
+        return {d.name: sorted(p.name for p in d.iterdir() if p.name != "0") for d in (self.root / "luks").iterdir()}
+
+    def boot(self, system):
+        """This boot runs that system."""
+        (self.root / "run/booted-system").unlink(missing_ok=True)
+        (self.root / "run/booted-system").symlink_to(system)
+
+    def lanzaboote(self):
+        """What a switch does to the ESP: every generation of the profile, signed with <pki>/keys."""
+        subprocess.run([self.root / "bin/lzbt", "--public-key", self.pki / "keys/db/db.pem", "--private-key", self.pki / "keys/db/db.key", self.esp,
+                        *sorted(self.profiles.glob("system-*-link"))], check=True, capture_output=True)
+
+    def nixos_rebuild(self, system, action="switch", check=True):
+        """`nixos-rebuild switch` or `boot` once the system is built, in its order: the profile, the check
+        (left out: NIXOS_NO_CHECK=1), the ESP. What the check refuses stays in the profile. The refusal, or None."""
+        subprocess.run(["nix-env", "--profile", self.profiles / "system", "--set", system], check=True, capture_output=True)
+        if check:
+            rc, why = self.main("--check-switch", str(system), action)
+            if rc:
+                return why
+        self.lanzaboote()
+
+    def current(self):
+        """The number the profile points to."""
+        return int(os.readlink(self.profiles / "system").split("-")[1])
+
+    def sh(self, command):
+        """A command as the owner types it."""
+        r = subprocess.run(command, shell=True, capture_output=True, text=True)
+        assert r.returncode == 0, f"{command}: exit {r.returncode}: {r.stderr}"
+        return r.stdout
 
     def firmware(self, *sets, sb, setup=0, names=GUID):
         """PK, KEK and db hold the certificates of these sets, one signature list each."""
@@ -142,24 +265,24 @@ class Box:
     def everything(self):
         """All that a refused run must leave alone."""
         return {str(p.relative_to(self.root)): (os.readlink(p) if p.is_symlink() else p.read_bytes())
-                for top in (self.esp, self.pki, self.profiles, self.efi) for p in sorted(top.rglob("*")) if p.is_file() or p.is_symlink()}
+                for top in (self.esp, self.pki, self.profiles, self.efi, self.root / "luks") for p in sorted(top.rglob("*")) if p.is_file() or p.is_symlink()}
 
     def images(self):
         return sorted(p.name for p in (self.esp / "EFI/Linux").iterdir())
 
-    def starts(self):
-        """Would the firmware, as it is, start this box into the current generation?"""
+    def starts(self, number=NUMBER):
+        """Would the firmware, as it is, start this box into this generation?"""
         path = self.efi / f"db-{GUID['db']}"
         off = not (self.efi / f"SecureBoot-{GUID['PK']}").read_bytes()[4]
         db = tool.certificates(path.read_bytes()[4:]) if path.exists() else set()
         ok = lambda f: off or any(signed_by(f, self.sets / s) for s in ("old", "new") if tool.der(self.sets / s / "db/db.pem") in db)  # noqa: E731
         return all(ok(self.esp / "EFI" / f) for f in ("BOOT/BOOTX64.EFI", "systemd/systemd-bootx64.efi")) \
-            and any(ok(p) for p in (self.esp / "EFI/Linux").glob(f"nixos-generation-{NUMBER}-*.efi"))
+            and any(ok(p) for p in (self.esp / "EFI/Linux").glob(f"nixos-generation-{number}-*.efi"))
 
 
 @pytest.fixture
-def box(tmp_path, key_sets, monkeypatch):
-    return Box(tmp_path, key_sets, monkeypatch)
+def box(tmp_path, key_sets, built, monkeypatch):
+    return Box(tmp_path, key_sets, built, monkeypatch)
 
 
 @pytest.fixture
@@ -269,6 +392,8 @@ def points(what, monkeypatch, make):
         (box.root / "lab").touch()
         if what == "second":
             box.firmware(box.sets / "new", sb=1)
+        if what == "undo":
+            assert box.nixos_rebuild(box.built("g5")) and box.current() == 5
         if not cut_at(box, monkeypatch, n, lambda: box.main(*(["--undo"] if what == "undo" else []))):
             break
         yield n, box
@@ -276,10 +401,10 @@ def points(what, monkeypatch, make):
 
 
 @pytest.mark.parametrize("what", ["first", "second", "undo"])
-def test_power_lost_at_every_step(tmp_path, key_sets, monkeypatch, what):
+def test_power_lost_at_every_step(tmp_path, key_sets, built, monkeypatch, what):
     def make(n):
         (tmp_path / str(n)).mkdir()
-        return Box(tmp_path / str(n), key_sets, monkeypatch)
+        return Box(tmp_path / str(n), key_sets, built, monkeypatch)
     for n, box in points(what, monkeypatch, make):
         assert (box.pki / "keys/db/db.key").exists(), f"cut {n}: no key set"
         assert box.starts(), f"cut {n}: the firmware refuses what is on the ESP"
@@ -287,7 +412,7 @@ def test_power_lost_at_every_step(tmp_path, key_sets, monkeypatch, what):
         marked = (box.root / "lab").exists()
         (box.root / "lab").unlink(missing_ok=True)
         db = tool.certificates((box.efi / f"db-{GUID['db']}").read_bytes()[4:])
-        refused = box.main("--check-switch", str(box.root / f"system-{NUMBER}"), "boot")[0] == 1
+        refused = box.main("--check-switch", str(built("g5")), "boot")[0] == 1
         assert refused or tool.der(box.pki / "keys/db/db.pem") in db, f"cut {n}: a switch would sign with a key that is not enrolled"
         if marked:
             (box.root / "lab").touch()
@@ -295,8 +420,10 @@ def test_power_lost_at_every_step(tmp_path, key_sets, monkeypatch, what):
         if what == "undo":
             if (box.pki / "rekey").exists():
                 assert box.main("--undo") == (0, ""), f"cut {n}"
-            assert not signed_by(box.esp / "EFI/BOOT/BOOTX64.EFI", key_sets / "new") and box.starts()
+            assert box.starts() and box.current() == NUMBER, f"cut {n}"
             assert tool.fingerprint(box.pki / "keys") == tool.fingerprint(key_sets / "old")
+            (box.root / "lab").unlink()
+            assert box.nixos_rebuild(built("g5")) is None and box.starts(5), f"cut {n}"
             continue
         if what == "first":
             if not (box.pki / "rekey").exists() or not tool.Machine(box.cfg).swapped():
@@ -323,20 +450,21 @@ def test_refusals_change_nothing(box):
     (box.root / "no-esp").touch()
     refused("the ESP is not mounted")
     (box.root / "no-esp").unlink()
-    (box.root / "run/booted-system").unlink()
-    (box.root / "run/booted-system").symlink_to(box.root / "system-3")
+    box.boot(box.built("g3"))
     refused(f"Reboot into generation {NUMBER}")
-    (box.root / "run/booted-system").unlink()
-    (box.root / "run/booted-system").symlink_to(box.root / f"system-{NUMBER}")
-    box.generation(NUMBER, volume_check="0")
-    refused("does not check its volumes (#12)")
-    (box.root / f"system-{NUMBER}/phylactery-build").unlink()   # built before the file existed
-    refused("does not check its volumes (#12)")
-    box.generation(NUMBER)
-    bound = (box.root / "bound").read_bytes()
-    (box.root / "bound").write_bytes(b"other")
+    box.boot(os.path.realpath(box.built(f"g{NUMBER}") / "specialisation/firstboot"))
+    refused(f"Reboot into generation {NUMBER}, its entry without -firstboot")
+    for n, build in ((5, "volume-check=0\nlab=0\n"), (6, None)):   # None: built before the file existed
+        old = box.built("unchecked", build)
+        assert box.nixos_rebuild(old) is None
+        box.boot(old)
+        refused(f"generation {n} does not check its volumes (#12)")
+    box.sh(f"nix-env --profile {box.profiles}/system --switch-generation {NUMBER}")
+    box.boot(box.built(f"g{NUMBER}"))
+    signed = (box.root / "list").read_bytes()
+    (box.root / "list").write_bytes(b"other")
     refused("the TPM does not open sys, data at the next start: the list was refused")
-    (box.root / "bound").write_bytes(bound)
+    (box.root / "list").write_bytes(signed)
     box.firmware(box.sets / "old", sb=0)
     refused("Secure Boot is not enforcing")
     box.firmware(box.sets / "new", sb=1)
@@ -347,47 +475,118 @@ def test_refusals_change_nothing(box):
     refused("does not hold the old keys any more", "--undo")
 
 
+COLLECTED = "nix-env --profile {0}/system --delete-generations old"   # what nix-collect-garbage -d does to the profile
+
+
+@pytest.mark.parametrize("collected", [False, True])
+def test_the_way_back_after_a_refused_switch(box, collected):
+    """nixos-rebuild leaves the refused system in the profile, and the generation that runs is not the current one."""
+    assert box.main() == (0, "")
+    assert "Run phylactery-sb-rekey" in box.nixos_rebuild(box.built("g5")) and box.current() == 5
+    if collected:
+        box.sh(COLLECTED.format(box.profiles))
+        assert [p.name for p in box.profiles.glob("*-link")] == ["system-5-link"]
+    assert "phylactery-sb-rekey --undo" in box.main()[1]
+    assert box.main("--undo") == (0, "")
+    n = box.current()
+    assert n == (6 if collected else NUMBER) and os.path.realpath(box.profiles / "system") == str(box.built(f"g{NUMBER}"))
+    assert len(box.images()) == 2 and all(i.startswith(f"nixos-generation-{n}-") for i in box.images()) and box.starts(n)
+    assert not any(signed_by(f, box.sets / "new") for f in box.esp.rglob("*.efi") if f.parent.name != "nixos")
+    assert box.nixos_rebuild(box.built("g6")) is None and box.starts(box.current())
+
+
+@pytest.mark.parametrize("collected", [False, True])
+def test_a_first_run_after_a_refused_switch(box, finished, collected):
+    """The refusal of a lab configuration names the tool. The refused generation is not on the ESP."""
+    assert "phylactery-sb-rekey" in box.nixos_rebuild(box.built("lab", LAB)) and box.current() == 5
+    if collected:
+        box.sh(COLLECTED.format(box.profiles))
+    before = box.everything()
+    rc, why = box.main()
+    assert rc == 1 and "Reboot" not in why and box.everything() == before, why
+    box.sh(re.search(r"nix-env .*", why)[0])
+    assert box.main() == (0, "")
+    n = box.current()
+    assert [p.name for p in box.profiles.glob("*-link")] == [f"system-{n}-link"] and box.starts(n)
+    box.firmware(box.sets / "new", sb=1)
+    assert box.main() == (0, "") and box.starts(n) and not signed_by(box.saved, box.pki / "keys")
+
+
+def test_the_way_back_from_the_firstboot_entry(box):
+    assert box.main() == (0, "")
+    assert box.nixos_rebuild(box.built("g5"))
+    box.boot(os.path.realpath(box.built(f"g{NUMBER}") / "specialisation/firstboot"))
+    assert box.main("--undo") == (0, "") and box.current() == NUMBER and box.starts()
+
+
+def test_the_way_back_with_secure_boot_off(box, capsys):
+    """A firmware that reads one signature refuses the images, and it has no entry that deletes the keys: its
+    owner switched Secure Boot off. It holds the old keys all the same."""
+    assert box.main() == (0, "")
+    box.firmware(box.sets / "old", sb=0)
+    rc, why = box.main()
+    assert rc == 1 and "--firmware-setup" in why and "phylactery-sb-rekey --undo" in why and "switch Secure Boot on" in why
+    capsys.readouterr()
+    assert box.main("--undo") == (0, "")
+    assert "Secure Boot is off: switch it on" in capsys.readouterr().out
+    box.firmware(box.sets / "old", sb=1)
+    assert box.starts()
+
+
+def test_the_way_back_in_setup_mode(box, capsys):
+    """Only the platform key was deleted, and the new keys did not go in."""
+    assert box.main() == (0, "")
+    box.firmware(box.sets / "old", sb=0, setup=1, names=["KEK", "db"])
+    capsys.readouterr()
+    assert box.main("--undo") == (0, "")
+    assert "systemctl restart secureboot-enroll" in capsys.readouterr().out
+    box.firmware(box.pki / "keys", sb=1)
+    assert box.starts()
+
+
 def test_a_switch_waits_for_the_end(box):
-    assert box.main("--check-switch", str(box.root / f"system-{NUMBER}"), "switch") == (0, "")
+    assert box.nixos_rebuild(box.built("g5")) is None
+    box.boot(box.built("g5"))
     assert box.main() == (0, "")
     for action in ("switch", "boot"):
-        rc, why = box.main("--check-switch", str(box.root / f"system-{NUMBER}"), action)
-        assert rc == 1 and "Run phylactery-sb-rekey" in why
-    assert box.main("--check-switch", str(box.root / f"system-{NUMBER}"), "test") == (0, "")   # signs nothing
+        assert "Run phylactery-sb-rekey" in box.nixos_rebuild(box.built("g6"), action)
+    assert box.main("--check-switch", str(box.built("g6")), "test") == (0, "")   # signs nothing
     box.firmware(box.sets / "new", sb=1)
-    assert box.main("--check-switch", str(box.root / f"system-{NUMBER}"), "boot")[0] == 1
+    assert "Run phylactery-sb-rekey" in box.nixos_rebuild(box.built("g6"))
     assert box.main() == (0, "")
-    assert box.main("--check-switch", str(box.root / f"system-{NUMBER}"), "boot") == (0, "")
+    assert box.nixos_rebuild(box.built("g6")) is None and box.starts(6)
 
 
 def test_lab_and_production_do_not_share_keys(box):
     """Lab or production, marker or none, as docs/sb-rekey.md has the table."""
-    def switch(n, action="switch"):
+    lab, production = box.built("lab", LAB), box.built(f"g{NUMBER}")
+
+    def switch(system, action="switch"):
         before = box.everything()
-        rc, why = box.main("--check-switch", str(box.root / f"system-{n}"), action)
+        rc, why = box.main("--check-switch", str(system), action)
         assert box.everything() == before
         return why if rc else "passed"
-    box.generation(9, lab="1")
-    (box.profiles / "system-9-link").unlink()
-    assert switch(NUMBER) == "passed"              # production, no marker: every install so far
+    assert switch(production) == "passed"              # no marker: every install so far
     for action in ("switch", "boot", "test"):
-        assert "not marked as a lab machine" in switch(9, action) and "phylactery-sb-rekey" in switch(9, action)
-    box.generation(9, lab="1")                     # what nixos-rebuild leaves after that refusal
-    assert "--delete-generations 9" in switch(NUMBER, "boot")
-    (box.profiles / "system-9-link").unlink()
+        assert "not marked as a lab machine" in switch(lab, action) and "phylactery-sb-rekey" in switch(lab, action)
+    assert box.nixos_rebuild(lab) and box.current() == 5
+    why = box.nixos_rebuild(production, "boot")        # this one would sign what stayed in the profile
+    box.sh(re.search(r"nix-env .*", why)[0])
+    assert box.nixos_rebuild(production) is None and box.starts(box.current())
     (box.root / "lab").touch()
-    assert switch(9) == "passed"
-    assert "NIXOS_NO_CHECK=1 nixos-rebuild boot" in switch(NUMBER) and "phylactery-sb-rekey" in switch(NUMBER)
+    assert switch(lab) == "passed"
+    assert "NIXOS_NO_CHECK=1 nixos-rebuild boot" in switch(production) and "phylactery-sb-rekey" in switch(production)
     # The way out, with the production generation the running one; a lab machine keeps its marker.
     assert box.main() == (0, "")
     box.firmware(box.sets / "new", sb=1)
     assert box.main() == (0, "") and not (box.root / "lab").exists()
-    assert switch(NUMBER) == "passed"
+    assert switch(production) == "passed"
 
 
 def test_a_lab_machine_stays_one(box):
-    box.generation(NUMBER, lab="1")
     (box.root / "lab").touch()
+    assert box.nixos_rebuild(box.built("lab", LAB)) is None
+    box.boot(box.built("lab", LAB))
     assert box.main() == (0, "")
     box.firmware(box.sets / "new", sb=1)
     assert box.main() == (0, "") and (box.root / "lab").exists()

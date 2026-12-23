@@ -1,7 +1,7 @@
 # The Secure Boot keys are replaced by a tool, with one step at the firmware screen
 
 2026-12-22, ticket #17 (from the security review the user asked for on 2026-11-14; the user on
-2026-12-22, on #27, #13, #12 and #17: "Fix all four").
+2026-12-22, on #27, #13, #12 and #17: "Fix all four"). Changed on 2026-12-23 after a review of the tool; what moved is marked with that date.
 
 ## The finding
 
@@ -20,8 +20,10 @@ disks: those from before the volumes were checked, and lab images with an open s
   The new signature is the first one: a firmware that reads only one refuses the image before the step,
   and the step is the way on. The other way round it would refuse after it, with no way on but
   switching Secure Boot off.
-- The current generation only, and only when it runs and checks its volumes. The others leave the profile as
+- The generation that runs only, when it checks its volumes. The others leave the profile as
   well: lanzaboote signs every generation it finds there at each switch.
+  2026-12-23: a switch that is refused stays in the profile as its current generation, since nixos-rebuild changes the profile before the
+  check. So `--undo` goes by the system of this boot and takes the profile back to it; before, it signed the current generation, and refused.
 - The old private keys are kept until the firmware holds the new ones only and every volume is bound. A firmware that
   still has the old key beside the new one is a failure, not an end.
 - The order is such that each interruption leaves a machine that starts. The two key sets
