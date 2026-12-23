@@ -28,7 +28,9 @@ systemctl reboot --firmware-setup
 
 In the firmware setup, under Secure Boot, delete the keys. The entry is called "Reset to Setup
 Mode", "Clear Secure Boot keys", "Delete all Secure Boot variables" or "Delete PK". Not "Restore
-factory keys". Leave Secure Boot itself on. Save and exit. Microsoft's keys go in again with the new ones when
+factory keys". If there is a "Factory Key Provision" or "Provision Factory Default Keys", disable it
+first: at the next start it would put in the maker's keys, and the machine would not start.
+Secure Boot itself has to be on. Save and exit. Microsoft's keys go in again with the new ones when
 the configuration has them (`secure-boot.enrollMicrosoftKeys`).
 
 ```bash
@@ -102,6 +104,7 @@ No state needs more than the recovery passphrase and the firmware setup.
 | in the first run | starts unattended, as before; the older generations may be gone | `phylactery-sb-rekey` |
 | after the first run, before the firmware setup | starts unattended; `nixos-rebuild switch` and `boot` refuse | the firmware setup, or back: `phylactery-sb-rekey --undo` |
 | a switch was refused | as before; the refused system is the profile's current generation and not on the ESP | the same: `--undo` takes the profile back; before a first run the tool names the `nix-env` command that does |
+| the machine does not start after the firmware setup ("Security Violation") | the firmware holds the maker's keys, put in by "Factory Key Provision" or by "Restore factory keys" | in the firmware setup: disable "Factory Key Provision", delete the keys again |
 | the firmware is in setup mode, the new keys did not go in | asks at every start; Secure Boot is off | `journalctl -b -u secureboot-enroll`, `systemctl restart secureboot-enroll`, reboot |
 | the new keys are in, the second run is still to come | asks at every start; `nixos-rebuild` works again | `phylactery-sb-rekey` |
 | the same, and a disk is dead | asks at every start | replace the disk, or take it out of the configuration and switch ([add-mirror-disk.md](add-mirror-disk.md)); then `phylactery-sb-rekey` |

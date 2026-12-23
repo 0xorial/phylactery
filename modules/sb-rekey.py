@@ -67,7 +67,9 @@ FIRMWARE_STEP = """\
      systemctl reboot --firmware-setup
      In the firmware setup, under Secure Boot: delete the keys. The entry is called "Reset to
      Setup Mode", "Clear Secure Boot keys", "Delete all Secure Boot variables" or "Delete PK".
-     Not "Restore factory keys". Leave Secure Boot itself on. Save and exit."""
+     Not "Restore factory keys". If there is a "Factory Key Provision" or "Provision Factory
+     Default Keys", disable it first: at the next start it would put in the maker's keys, and the
+     machine would not start. Secure Boot itself has to be on. Save and exit."""
 
 
 class Failure(Exception):

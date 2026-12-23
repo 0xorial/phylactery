@@ -307,11 +307,11 @@ def test_the_whole_procedure(box, finished, capsys):
     rc, why = box.main(answer="y")
     assert (rc, why) == (1, "no yes: nothing was changed.")
     out = capsys.readouterr().out
-    assert "no way back to them: 2, 3;" in out and "nixos-generation-2-" in out and "Reset to\n     Setup Mode" in out
+    assert "no way back to them: 2, 3;" in out and "nixos-generation-2-" in out and "Reset to\n     Setup Mode" in out and "Factory Key Provision" in out
     assert box.everything() == before
 
     assert box.main() == (0, "")
-    assert "Leave Secure Boot itself on" in capsys.readouterr().out
+    assert "Secure Boot itself has to be on" in capsys.readouterr().out
     for image in box.images():
         assert signed_by(box.esp / "EFI/Linux" / image, box.sets / "old") and signed_by(box.esp / "EFI/Linux" / image, box.sets / "new")
     assert box.starts(), "the firmware still holds the old keys: the box has to start"
@@ -351,6 +351,8 @@ def test_the_old_key_left_in_the_firmware_is_not_the_end(box, held, names):
         rc, why = box.main()
         assert rc == 1 and "THE OLD KEYS ARE NOT GONE" in why and "db" in why
     assert not (box.root / "tpm-enroll.calls").exists() and (box.pki / "rekey/keys/db/db.key").exists()
+    box.firmware(box.sets / "new", sb=1)
+    assert box.main() == (0, "")
 
 
 def test_the_new_keys_in_a_part_of_the_variables_are_not_the_end(box):
@@ -359,6 +361,8 @@ def test_the_new_keys_in_a_part_of_the_variables_are_not_the_end(box):
     rc, why = box.main()
     assert rc == 1 and "holds the new keys in db, and they belong into all three" in why
     assert not (box.root / "tpm-enroll.calls").exists() and (box.pki / "rekey/keys/db/db.key").exists()
+    box.firmware(box.sets / "new", sb=1)
+    assert box.main() == (0, "")
 
 
 def test_a_volume_that_is_not_in_the_configuration(box, capsys):
