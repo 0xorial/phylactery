@@ -46,27 +46,30 @@ let
   crypt = v: "${v}-crypt";
 
   # NixOS tries 60 times for a complete pool before it imports a degraded one, 200 s in
-  # this VM at every boot with a dead disk. The target tries `importTries` times: its
-  # zfs.nix is NixOS's with that number changed. A complete pool is there at the first try.
+  # this VM at every boot with a dead disk. The target tries `importTries` times: `seq 1 60`
+  # in the import script counts to that number. A complete pool is there at the first try.
   importTries = 5;
-  zfsModule =
+  shortImport =
     let
-      text = builtins.readFile "${pkgs.path}/nixos/modules/tasks/filesystems/zfs.nix";
       loop = "for _ in $(seq 1 60); do";
     in
-    if lib.hasInfix loop text
-    then builtins.toFile "zfs.nix" (builtins.replaceStrings [ loop ] [ "for _ in $(seq 1 ${toString importTries}); do" ] text)
+    if lib.hasInfix loop (builtins.readFile (pkgs.path + "/nixos/modules/tasks/filesystems/zfs.nix"))
+    then { script = lib.mkBefore ''
+      seq() { if [ "$*" = "1 60" ]; then command seq 1 ${toString importTries}; else command seq "$@"; fi; }
+    ''; }
     else throw "test/volume-swap.nix: nixpkgs' zfs.nix has no `${loop}` any more; look up how it waits for a degraded pool now";
 
-  target = import "${pkgs.path}/nixos/lib/eval-config.nix" {
+  # pkgs.path + "/...", not "${pkgs.path}/...": the second copies nixpkgs into the store first, and
+  # `nix flake check --no-build` (the GitHub run) reads files without copying: "path ... is not valid".
+  target = import (pkgs.path + "/nixos/lib/eval-config.nix") {
     system = null;
     modules = [
-      { disabledModules = [ "tasks/filesystems/zfs.nix" ]; }
-      zfsModule
+      { systemd.services."zfs-import-${l.pool}" = shortImport; }
+      (lib.optionalAttrs zfsRoot { boot.initrd.systemd.services.zfs-import-sys = shortImport; })
       lanzaboote.nixosModules.lanzaboote
       ../modules/tpm-unlock.nix
-      "${pkgs.path}/nixos/modules/testing/test-instrumentation.nix"
-      "${pkgs.path}/nixos/modules/profiles/qemu-guest.nix"
+      (pkgs.path + "/nixos/modules/testing/test-instrumentation.nix")
+      (pkgs.path + "/nixos/modules/profiles/qemu-guest.nix")
       {
         nixpkgs.pkgs = pkgs;
         networking = { hostName = "target"; hostId = "a1b2c3d4"; useDHCP = false; };
