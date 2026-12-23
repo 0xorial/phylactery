@@ -17,6 +17,8 @@
   const failedUnit = $derived(unlock.enroll_failure ? 'secureboot-enroll' : unlock.bind_failure ? 'tpm-auto-enroll' : null);
   const check = $derived(unlock.volume_check ? text('volume_check', unlock.volume_check.state) : null);
   const nextStart = $derived(unlock.next_start ? text('next_start', unlock.next_start.state) : null);
+  // Before Secure Boot is on, keys that are not in the firmware are what the stage is about.
+  const keysNext = $derived(unlock.secure_boot === 'enforcing' && unlock.secure_boot_keys ? text('secure_boot_keys', unlock.secure_boot_keys.state).next : null);
   const list = (n: number[]) => (n.length ? n.join(', ') : 'none');
   const unbound = $derived((unlock.devices ?? []).filter((d) => d.tpm_bound !== 'bound').map((d) => d.name).join(', '));
 </script>
@@ -54,6 +56,9 @@
         <td>{#if unlock.signed_images !== null}{unlock.signed_images}{:else}<span class="notread">not read</span>{/if}</td>
       </tr></tbody>
     </table>
+    {#if keysNext}
+      <Next text={keysNext} />
+    {/if}
     <table>
       <thead><tr><th>Volume</th><th>Device</th><th>TPM</th><th>Key slots</th></tr></thead>
       <tbody>

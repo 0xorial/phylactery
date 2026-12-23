@@ -30,6 +30,8 @@ disks: those from before the volumes were checked, and lab images with an open s
 - 2026-12-23: a switch passes when its images will start, and that is read from the firmware: its db holds the certificate that the switch signs
   with, or it is in setup mode. Before, every switch waited for the end of the second run, which needs every disk of the
   configuration; taking a dead one out of the configuration is a switch. The same test refuses a switch on a root that was rolled back to before the re-key.
+- 2026-12-23: the directory `/var/lib/sbctl/rekey` says that a re-key is under way, to the tool, the banner, `tpm-unlock-status` and the status document
+  alike. While it is there, they name `phylactery-sb-rekey` and no other step.
 - 2026-12-23: volumes outside `tpm-unlock.devices` that the TPM opens are named, not bound: what bound them, and to what, is not known here. One that nothing else
   opens stops the first run.
 - The order is such that each interruption leaves a machine that starts. The two key sets

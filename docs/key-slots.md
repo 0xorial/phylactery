@@ -213,7 +213,7 @@ next boot:
 | `first_boot_profile` | the `-firstboot` entry was used | boots 1 and 2: nothing. After a disk change: `tpm-enroll`, reboot. Else: reboot |
 | `not_recorded` | no volume list on the ESP | `tpm-enroll --force`, reboot |
 | `esp_not_mounted` | the initrd did not mount the ESP | `journalctl -b -g phylactery-esp` has the cause; reboot |
-| `list_not_used` | the list was refused; `reason` says why | `tpm-enroll --force`, reboot, if you know the reason: new Secure Boot keys, other volumes, kexec |
+| `list_not_used` | the list was refused; `reason` says why | new Secure Boot keys: `phylactery-sb-rekey` ([sb-rekey.md](sb-rekey.md)). Other volumes, kexec: `tpm-enroll --force`, reboot. Else: "When the machine asks for the passphrase" |
 | `disk_missing` | no disk for the volumes in `reason` | put it back and reboot, or replace it ([add-mirror-disk.md](add-mirror-disk.md)) |
 | `no_tpm` | the firmware lists no TPM | check the firmware setup |
 | `enrolled_since` | `tpm-enroll` ran after this boot | reboot |
@@ -221,9 +221,12 @@ next boot:
 | no file | the initrd is from before #12 | reboot into the present system |
 
 A boot can have checked its volumes, opened with the passphrase, and the next one asks
-again: after a new TPM, or new Secure Boot keys. The banner says `THE NEXT START WAITS FOR
-THE PASSPHRASE` and names the volumes, the page shows it under `Next start`. Run `tpm-enroll`,
-reboot.
+again: after a new TPM. The banner says `THE NEXT START WAITS FOR THE PASSPHRASE` and names
+the volumes, the page shows it under `Next start`. Run `tpm-enroll`, reboot.
+
+While the Secure Boot keys are being replaced, the banner, `tpm-unlock-status` and the page
+say that in place of every other state, and name `phylactery-sb-rekey`: it runs `tpm-enroll`
+itself, at the point where the firmware holds the new keys alone.
 
 **No recovery slot.** The TPM opens the volume only while the machine starts, so no
 slot can be added to it later: copy the data off, then create the volume again (a half

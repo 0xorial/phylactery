@@ -35,6 +35,9 @@ for (const file of readdirSync(fixturesDir).filter((f) => f.endsWith('.json')).s
   const shown = stage && html.includes('>Disk unlock<');
   const next = shown && texts.enums.stage[stage].next;
   if (next && !html.includes(next.replace(/&/g, '&amp;').replace(/</g, '&lt;'))) problems.push(`${file}: the next step of ${stage} is not on the page: ${next}`);
+  const { secure_boot, secure_boot_keys: keys } = fx.document.unlock;
+  const keysNext = shown && secure_boot === 'enforcing' && texts.enums.secure_boot_keys[keys.state].next;
+  if (keysNext && !html.includes(keysNext)) problems.push(`${file}: the next step of ${keys.state} is not on the page: ${keysNext}`);
   const unread = Object.values(fx.document).some((s) => s?.read?.ok === false) || stage === 'not_read';
   if (!unread && /class="word[^"]*">Not read</.test(html)) problems.push(`${file}: the page says "Not read", and every section was read`);
   entries.push({ id: fx.fixture.id, title: fx.fixture.title, note: `${fx.fixture.origin}: ${fx.fixture.source_note}; now = ${fx.fixture.now}`,

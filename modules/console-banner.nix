@@ -2,10 +2,13 @@
 # in tpm-unlock.nix). A standalone tool so test/console-banner-test.sh can drive
 # it with fake firmware variables and a stub cryptsetup (checks.console-banner).
 # Usage: phylactery-console-banner NAME=DEVICE...
-#   env: EFIVARS_DIR, ISSUE_FILE, KEY_FILE, CHECK_FILE, RECORD_FILE (defaults: the real paths), ESP
+#   env: EFIVARS_DIR, ISSUE_FILE, KEY_FILE, CHECK_FILE, RECORD_FILE, REKEY_DIR (defaults: the real paths), ESP
 # cryptsetup and phylactery-volume-list come from the caller's PATH (the unit's `path`),
 # not runtimeInputs, so the test's stubs are the ones found (phylactery-luks-slots does the same).
-{ pkgs, keyFile, recordFile, luksSlots ? import ./luks-slots.nix { inherit pkgs; }
+{ pkgs, keyFile, recordFile
+# There from the first run of phylactery-sb-rekey to the end of its second (sb-rekey.py, <pki>/rekey).
+, rekeyDir ? "/var/lib/sbctl/rekey"
+, luksSlots ? import ./luks-slots.nix { inherit pkgs; }
 , volumeCheck ? import ./volume-check.nix { inherit pkgs; } }:
 
 pkgs.writeShellApplication {
@@ -16,6 +19,7 @@ pkgs.writeShellApplication {
     keyfile="''${KEY_FILE:-${keyFile}}"
     checkfile="''${CHECK_FILE:-${volumeCheck.stateFile}}"
     recordfile="''${RECORD_FILE:-${recordFile}}"
+    rekeydir="''${REKEY_DIR:-${rekeyDir}}"
 
     # join_and a b c -> "a, b and c"
     join_and() {
@@ -122,6 +126,10 @@ pkgs.writeShellApplication {
     if [ "''${#gaps[@]}" -gt 0 ]; then
       stage="NOT READ: $(join_and "''${gaps[@]}") could not be read; the enrollment state is not known."
       next="NEXT: journalctl -b -u phylactery-console-status (the read error is there)."
+    elif [ -e "$rekeydir" ]; then
+      # Before every other state: the tool knows its own next step, tpm-enroll among them.
+      stage="SECURE BOOT KEYS ARE BEING REPLACED; this is not finished."
+      next="NEXT: phylactery-sb-rekey, which says what is left to do; docs/sb-rekey.md."
     elif [ "$sb" != 1 ]; then
       if [ "$setup" = 1 ]; then
         stage="BOOT 1 - PROBLEM: Secure Boot keys did NOT enroll (firmware still in setup mode)."

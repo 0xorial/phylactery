@@ -104,6 +104,9 @@ def render_sections(doc: dict, texts: dict, now: datetime) -> list[str]:
         k = u["secure_boot_keys"]
         L.append(f"  Secure Boot keys {'made ' + fmt_ts(k['created']) + ', ' if k['created'] else ''}{e['secure_boot_keys'][k['state']]['text']}; "
                  f"signed images on the ESP: {'not read' if u['signed_images'] is None else u['signed_images']}")
+        # Before Secure Boot is on, keys that are not in the firmware are what the stage is about.
+        if u["secure_boot"] == "enforcing" and e["secure_boot_keys"][k["state"]]["next"]:
+            L.append(f"    Next: {e['secure_boot_keys'][k['state']]['next']}")
         L.append(f"  Recovery passphrase {e['passphrase_record'][u['passphrase_record']]['text']}")
         c = u["volume_check"]
         ct = _t(texts, "volume_check", c["state"])

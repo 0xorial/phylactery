@@ -29,6 +29,7 @@
       "secured": { "glyph": "ok", "text": "Secure Boot enforcing, every volume opens with the TPM or the recovery passphrase and no other key, no first-boot key file on the ESP.", "next": null },
       "passphrase_not_recorded": { "glyph": "bad", "text": "No record that the recovery passphrase was never on the ESP: an install from before #13 left it there, readable by whoever holds the disk.", "next": "In the installed system: replace the passphrase, docs/key-slots.md, \"An install made before the two keys were separated\". Its step 3 writes the record." },
       "next_start_passphrase": { "glyph": "bad", "text": "The TPM does not open every volume at the next start: the TPM, the Secure Boot keys or the volumes are not those of the last tpm-enroll. That start waits for the recovery passphrase.", "next": "tpm-enroll, with the recovery passphrase, then reboot. Details: docs/key-slots.md, \"When the machine asks for the passphrase\"." },
+      "keys_being_replaced": { "glyph": "warn", "text": "The Secure Boot keys are being replaced; this is not finished.", "next": "phylactery-sb-rekey, which says what is left to do. Details: docs/sb-rekey.md." },
       "slots_secured": { "glyph": "none", "word": "Slots right", "text": "Every volume holds the recovery slot and the TPM's and no other, no first-boot key file on the ESP. The stick reads neither Secure Boot nor whether the last boot checked its volumes.", "next": "Those are in the line above the installed system's login prompt." },
       "enrollment_not_finished": { "glyph": "warn", "text": "The enrollment is not finished: a volume has no TPM slot, or the first-boot key is on the ESP. The stick does not read Secure Boot.", "next": "Start the installed system: the line above its login prompt names the next step." },
       "boot1_keys_enrolled": { "glyph": "warn", "text": "Boot 1 done: Secure Boot keys written to firmware, not enforcing yet.", "next": "Reboot once. If this line comes back after the reboot, enable Secure Boot in the firmware." },
@@ -70,7 +71,8 @@
     },
     "secure_boot_keys": {
       "enrolled": { "glyph": null, "text": "in the firmware", "next": null },
-      "not_enrolled": { "glyph": null, "text": "not in the firmware", "next": null },
+      "not_enrolled": { "glyph": null, "text": "not in the firmware", "next": "The firmware holds other keys than the disk: after a rollback or a restore of the root, for one. nixos-rebuild switch and boot refuse, because their images would not start. What to do: docs/sb-rekey.md, section The keys on the disk are not the firmware's." },
+      "being_replaced": { "glyph": null, "text": "being replaced, phylactery-sb-rekey is not finished", "next": null },
       "not_read": { "glyph": null, "text": "firmware not read", "next": null }
     },
     "profile": {

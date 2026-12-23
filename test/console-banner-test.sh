@@ -6,8 +6,9 @@
 # #22 item 4); a volume with a third key slot, or without a recovery slot, being
 # shown as SECURED (#13), or an install whose recovery passphrase may lie on the ESP
 # (#13); a TPM slot bound to PCR 7 alone, or a boot that did not check its volumes,
-# being shown as SECURED (#12); the one passing where the other does not; and the
-# regular stages changing.
+# being shown as SECURED (#12); a re-key that is not finished being shown as SECURED, or
+# its steps with the text of another state (#17); the one passing where the other does
+# not; and the regular stages changing.
 # Usage: console-banner-test.sh PHYLACTERY-CONSOLE-BANNER PHYLACTERY-UNLOCK-STATUS
 set -euo pipefail
 banner="$1" status="$2"
@@ -58,6 +59,7 @@ key="$work/no-key"
 check="$work/check"
 printf 'state=checked\nreason=\n' > "$check"
 record="$work/record"; : > "$record"
+rekey="$work/rekey"   # the tool's directory: there while the Secure Boot keys are being replaced
 setup=0   # SetupMode: a value, dir or absent
 cases=0
 # efivar NAME VALUE(1|0|dir|absent)
@@ -76,7 +78,7 @@ run() {
   rm -rf "$work/efi"; mkdir -p "$work/efi"
   efivar SecureBoot "$sb"; efivar SetupMode "$setup"
   current="$name"
-  export EFIVARS_DIR="$work/efi" ISSUE_FILE="$work/issue" KEY_FILE="$key" CHECK_FILE="$check" RECORD_FILE="$record"
+  export EFIVARS_DIR="$work/efi" ISSUE_FILE="$work/issue" KEY_FILE="$key" CHECK_FILE="$check" RECORD_FILE="$record" REKEY_DIR="$rekey"
   PATH="$work/bin:$PATH" "$banner" "$@" 2>"$work/stderr"
   rc=0; PATH="$work/bin:$PATH" "$status" "$@" >"$work/status" 2>&1 || rc=$?
   # Whatever the case: SECURED on the screen and a passed unit go together, but for the
@@ -240,6 +242,32 @@ expect "VOLUMES NOT CHECKED in this boot: the initrd left no record."
 expect "NEXT: reboot into the present system"
 fails_with "the initrd did not check the volumes of this boot: no record"
 printf 'state=checked\nreason=\n' > "$check"
+
+# Every state between the first run of phylactery-sb-rekey and the end of the second one.
+mkdir "$rekey"
+while IFS='|' read -r name sb mode state device; do
+  printf 'state=%s\nreason=\n' "$state" > "$check"; setup="$mode"
+  run "re-key: $name" "$sb" -- "sys1=$device"
+  expect "SECURE BOOT KEYS ARE BEING REPLACED"
+  expect "NEXT: phylactery-sb-rekey"
+  fails_with "the Secure Boot keys are being replaced: phylactery-sb-rekey"
+  if grep -E "(Run|run|NEXT:) tpm-enroll|secureboot-enroll|setup mode" "$work/issue" "$work/status"; then wrong "names another step than the tool"; fi
+done <<'STATES'
+first run done|1|0|checked|/dev/x-bound
+in setup mode|0|1|list_not_used|/dev/x-bound
+new keys in, not enforcing|0|0|list_not_used|/dev/x-bound
+first start with the new keys|1|0|list_not_used|/dev/x-misfit-bound
+the list refused|1|0|list_not_used|/dev/x-nolist-bound
+bound, the old keys not deleted|1|0|enrolled_since|/dev/x-bound
+bound and rebooted, the old keys not deleted|1|0|checked|/dev/x-bound
+an old TPM slot left|1|0|checked|/dev/x-twotpm
+STATES
+run "re-key: a header not read" 1 -- sys1=/dev/x-broken
+expect "NOT READ: the LUKS header of sys1"
+rmdir "$rekey"
+run "re-key finished" 1 -- sys1=/dev/x-bound
+expect "SECURED: "
+passes
 
 key="$work/key"; : > "$key"
 run "bound, key file still there" 1 -- sys1=/dev/x-extra

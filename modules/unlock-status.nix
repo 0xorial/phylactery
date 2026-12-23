@@ -3,10 +3,12 @@
 # that test/console-banner-test.sh drives it and the banner with the same fake firmware
 # variables and stub cryptsetup (checks.console-banner).
 # Usage: phylactery-unlock-status NAME=DEVICE...
-#   env: EFIVARS_DIR, KEY_FILE, CHECK_FILE, RECORD_FILE (defaults: the real paths), ESP
+#   env: EFIVARS_DIR, KEY_FILE, CHECK_FILE, RECORD_FILE, REKEY_DIR (defaults: the real paths), ESP
 # cryptsetup and phylactery-volume-list come from the caller's PATH (the unit's `path`),
 # so the test's stubs are the ones found.
-{ pkgs, keyFile, recordFile, luksSlots ? import ./luks-slots.nix { inherit pkgs; }
+{ pkgs, keyFile, recordFile
+, rekeyDir ? "/var/lib/sbctl/rekey"   # as in console-banner.nix
+, luksSlots ? import ./luks-slots.nix { inherit pkgs; }
 , volumeCheck ? import ./volume-check.nix { inherit pkgs; } }:
 
 pkgs.writeShellApplication {
@@ -18,10 +20,14 @@ pkgs.writeShellApplication {
     recordfile="''${RECORD_FILE:-${recordFile}}"
     read_at="$(date -u '+%Y-%m-%d %H:%M UTC')"
     missing=() unbound=()
+    # While the Secure Boot keys are being replaced every step is that tool's, tpm-enroll too.
+    rekeydir="''${REKEY_DIR:-${rekeyDir}}"
+    enroll="tpm-enroll, then reboot" enforce="put the firmware in setup mode so keys can enroll, then reboot"
+    if [ -e "$rekeydir" ]; then enroll="phylactery-sb-rekey" enforce="phylactery-sb-rekey says what is next"; fi
 
     case "$(efivar SecureBoot)" in
       1) ;;
-      0) missing+=("Secure Boot is NOT enforcing (put the firmware in setup mode so keys can enroll, then reboot).") ;;
+      0) missing+=("Secure Boot is NOT enforcing ($enforce).") ;;
       absent) missing+=("Secure Boot was not read: the firmware variable SecureBoot is not there (BIOS boot, or efivarfs not mounted).") ;;
       *) missing+=("Secure Boot was not read: reading the firmware variable SecureBoot failed (error above).") ;;
     esac
@@ -40,7 +46,7 @@ pkgs.writeShellApplication {
         recovery_and_tpm) ;;
         no_tpm) unbound+=("$name"); missing+=("$name ($dev) is NOT bound to the TPM.") ;;
         no_recovery) missing+=("$name ($dev) has NO RECOVERY SLOT: only the TPM opens it (slot $tpm), and only while the machine starts, so none can be added now. Copy its data off, then re-create it: docs/key-slots.md.") ;;
-        not_in_order) missing+=("$name ($dev): its TPM slot is bound to the Secure Boot state alone, so a swapped volume gets its key. $run tpm-enroll, then reboot.") ;;
+        not_in_order) missing+=("$name ($dev): its TPM slot is bound to the Secure Boot state alone, so a swapped volume gets its key. $run $enroll.") ;;
         extra_slot) missing+=("$name ($dev) has an EXTRA KEY SLOT besides recovery and TPM (TPM slots $tpm, other slots $other): docs/key-slots.md.") ;;
         *) missing+=("$name ($dev): phylactery-luks-slots gave an unknown class '$class'.") ;;
       esac
@@ -50,10 +56,10 @@ pkgs.writeShellApplication {
     # boot check the volumes?
     if [ "''${#missing[@]}" = 0 ]; then
       if ! fits=$(phylactery-volume-list slots "$@"); then
-        missing+=("the TPM slots were not compared with the volume list (error above). Run tpm-enroll, then reboot.")
+        missing+=("the TPM slots were not compared with the volume list (error above). Run $enroll.")
       else
         while read -r name state; do
-          [ "$state" = fits ] || missing+=("$name: its TPM slot does not open in the next boot ($state), which then asks for the passphrase. Run tpm-enroll, then reboot.")
+          [ "$state" = fits ] || missing+=("$name: its TPM slot does not open in the next boot ($state), which then asks for the passphrase. Run $enroll.")
         done <<<"$fits"
       fi
       state="no record" reason=""
@@ -73,6 +79,8 @@ pkgs.writeShellApplication {
     # do not show that, so what counts is the record of whoever made the passphrase. After
     # the comparison above, which runs only while nothing else is missing.
     [ -e "$recordfile" ] || missing+=("no record that the recovery passphrase was never on the ESP ($recordfile): an install from before #13 left it there, readable by whoever holds the disk. Replace it: docs/key-slots.md, \"An install made before the two keys were separated\".")
+
+    [ ! -e "$rekeydir" ] || missing+=("the Secure Boot keys are being replaced: phylactery-sb-rekey says what is left to do (docs/sb-rekey.md).")
 
     if [ "''${#missing[@]}" = 0 ]; then
       echo "LUKS secured, read at $read_at: Secure Boot enforcing, every volume holds the recovery slot and the TPM slot and no other, the TPM slots fit the signed volume list, no first-boot key file on the ESP."

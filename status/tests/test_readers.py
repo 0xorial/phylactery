@@ -283,6 +283,39 @@ def test_secure_boot_keys_and_signed_images(tmp_path):
     assert read(cfg=terra_cfg()) == ("not_read", None, 2, ["find the Secure Boot keys"])   # probe.json of an older install
 
 
+@pytest.mark.parametrize("efi,db,stage", [
+    ({"SecureBoot": 1, "SetupMode": 0}, CERT, "keys_being_replaced"),            # bound again, and the tool did not finish
+    ({"SecureBoot": 1, "SetupMode": 0}, b"another one", "keys_being_replaced"),  # after the first run
+    ({"SecureBoot": 0, "SetupMode": 1}, None, "keys_being_replaced"),
+    (None, None, "slots_secured"),                                               # the stick has its own stages
+])
+def test_a_re_key_that_is_not_finished(tmp_path, efi, db, stage):
+    """Wrong change: `secured` while phylactery-sb-rekey has a step to go; then nobody runs it."""
+    volume = json.dumps(luks2([1, 2], [[2]]))
+    runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": volume,
+                          "openssl x509 -noout -startdate": "notBefore=Dec  2 08:09:10 2026 GMT\n",
+                          "phylactery-volume-list slots": "\n".join(f"{n} fits" for n in terra_cfg().unlock_order)})
+    cert, run = tmp_path / "var/lib/sbctl/keys/db/db.pem", tmp_path / "run/phylactery"
+    for d in (cert.parent, run, tmp_path / "boot/EFI/Linux", tmp_path / "etc/phylactery"):
+        d.mkdir(parents=True)
+    cert.write_text(PEM)
+    (run / "volume-check").write_text("state=checked\nreason=\n")
+    (tmp_path / "etc/phylactery/recovery-passphrase-never-on-esp").write_text("")
+    firmware = efivars(tmp_path, **efi) if efi else None
+    if db:
+        (firmware / DB_VAR).write_bytes(b"\x27\0\0\0 list " + db)
+
+    def read():
+        s, errors = read_unlock(terra_cfg(secure_boot_cert="/var/lib/sbctl/keys/db/db.pem"), runner, LiveJournal(runner), efivars=firmware,
+                                key_file=tmp_path / "boot/LUKSKEY.BIN", profile_root=tmp_path if efi else None, record_root=tmp_path)
+        assert not errors
+        return s["stage"], s["secure_boot_keys"]["state"]
+    without = read()
+    assert "being_replaced" not in without and (without[0] == "secured") == (efi is not None and efi["SecureBoot"] == 1)
+    (tmp_path / "var/lib/sbctl/rekey").mkdir()
+    assert read() == (stage, "being_replaced")
+
+
 def luks2(slots, tpm_tokens=(), pcrs=(7, 12, 13, 15), **more):
     """LUKS2 metadata as `cryptsetup luksDump --dump-json-metadata` prints it, cut to what is read."""
     return {"keyslots": {str(n): {"type": "luks2"} for n in slots},

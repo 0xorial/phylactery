@@ -166,7 +166,9 @@ def read_next_start(cfg: ProbeConfig, runner: Runner) -> tuple[dict, str | None]
 
 def read_secure_boot_keys(cert: Path, efivars: Path | None, runner: Runner) -> tuple[dict, tuple[str, str] | None]:
     """When the present Secure Boot keys were made (the certificate's notBefore) and whether the
-    firmware's db holds them; with it (operation, why) when one of the two was not read."""
+    firmware's db holds them; with it (operation, why) when one of the two was not read.
+    being_replaced: <pki>/rekey is there, which phylactery-sb-rekey makes in its first run and removes at
+    the end of its second; the banner and tpm-unlock-status look at the same directory."""
     c = runner(["openssl", "x509", "-noout", "-startdate", "-in", str(cert)], timeout=60)
     if not c.ok:
         return {"state": "not_read", "created": None}, (f"read {cert}", c.describe())
@@ -176,6 +178,8 @@ def read_secure_boot_keys(cert: Path, efivars: Path | None, runner: Runner) -> t
     except (OSError, ValueError) as e:
         return {"state": "not_read", "created": None}, (f"read {cert}", f"not understood: {e}")
     created = made.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if (cert.parent.parent.parent / "rekey").exists():
+        return {"state": "being_replaced", "created": created}, None
     if efivars is None:
         return {"state": "not_read", "created": created}, None
     try:
@@ -231,7 +235,8 @@ def check_stage(volume_check: str) -> str:
 
 
 def stage_of(secure_boot: str, esp_key: str, devices: list[dict], units: dict, volume_check: str = "checked",
-             passphrase_record: str = "recorded", on_stick: bool = False, next_start: str = "unattended") -> tuple[str, str | None, str | None]:
+             passphrase_record: str = "recorded", on_stick: bool = False, next_start: str = "unattended",
+             secure_boot_keys: str = "enrolled") -> tuple[str, str | None, str | None]:
     """Returns (stage, enroll_failure, bind_failure). `on_stick`: the firmware
     state and the volume check were skipped on purpose (the stick's own boot is not
     the installed system's), so the stage is judged by tokens, key and the installed
@@ -254,6 +259,9 @@ def stage_of(secure_boot: str, esp_key: str, devices: list[dict], units: dict, v
         if bind["result"] == "failed":
             return "enrollment_not_finished", None, "unit_failed"
         return "enrollment_not_finished", None, None
+    if secure_boot_keys == "being_replaced":
+        # Before every other state: the tool knows its own next step, tpm-enroll among them.
+        return "keys_being_replaced", None, None
     if secure_boot != "enforcing":
         if secure_boot == "off_setup_mode":
             return "boot1_enroll_failed", classify_enroll_failure(enroll["last_line"]), None
@@ -334,7 +342,7 @@ def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | Offline
     images, why_images = count_signed_images(key_file.parent) if key_file is not None else (None, None)
     errors += [{"section": "unlock", "operation": w[0], "message": w[1]} for w in (why, why_images) if w]
     stage, enroll_failure, bind_failure = stage_of(sb, esp_key, devices, units, check["state"], record,
-                                                   on_stick=efivars is None, next_start=next_start["state"])
+                                                   on_stick=efivars is None, next_start=next_start["state"], secure_boot_keys=keys["state"])
     section = {"read": {"ok": True}, "stage": stage, "secure_boot": sb, "esp_key": esp_key,
                "volume_check": check, "next_start": next_start, "passphrase_record": record,
                "secure_boot_keys": keys, "signed_images": images, "devices": devices, "units": units}
