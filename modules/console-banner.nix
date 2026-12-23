@@ -33,7 +33,7 @@ pkgs.writeShellApplication {
       printf '%s' "$out"
     }
 
-    sb=$(efivar SecureBoot); setup=$(efivar SetupMode)
+    sb=$(efivar SecureBoot); setup=$(setup_mode)
 
     # norecovery, extra: bound volumes whose slots are not exactly recovery + TPM.
     # unplaced: the TPM slot opens whatever was opened before it (#12).
@@ -94,14 +94,15 @@ pkgs.writeShellApplication {
       *) echo "$checkfile has an unknown state '$check'" >&2; check=not_read; checktext="" ;;
     esac
 
-    # What the stage rests on and was not read. SetupMode matters only while
-    # Secure Boot is not enforcing, the LUKS headers only once it is.
+    # What the stage rests on and was not read. The LUKS headers matter only while
+    # Secure Boot is enforcing.
     gaps=()
 
     # shut: volumes the TPM does not open at the next start, though each has its one slot
-    # (a new TPM, other Secure Boot keys). Compared only where no state below comes first.
+    # (a new TPM, other Secure Boot keys). Compared only where no state below comes first. While the
+    # keys are being replaced the list can be signed with a key that the firmware does not hold any more.
     shut=()
-    if [ "$sb" = 1 ] && [ "$keystate" = gone ] && [ $((''${#unread[@]} + ''${#unbound[@]} + ''${#norecovery[@]} + ''${#extra[@]} + ''${#unplaced[@]})) = 0 ]; then
+    if [ "$sb" = 1 ] && [ "$setup" = 0 ] && [ ! -e "$rekeydir" ] && [ "$keystate" = gone ] && [ $((''${#unread[@]} + ''${#unbound[@]} + ''${#norecovery[@]} + ''${#extra[@]} + ''${#unplaced[@]})) = 0 ]; then
       case "$check" in
         checked|enrolled_since|first_boot_profile)
           if fits=$(phylactery-volume-list slots "$@"); then
@@ -121,7 +122,7 @@ pkgs.writeShellApplication {
     fi
     [ "$sb" = 1 ] && [ "$check" = not_read ] && gaps+=("the volume check's record $checkfile")
     case "$sb" in not_read|absent) gaps+=("the firmware variable SecureBoot") ;; esac
-    [ "$sb" != 1 ] && case "$setup" in not_read|absent) gaps+=("the firmware variable SetupMode") ;; esac
+    case "$setup" in 0|1) ;; *) gaps+=("the firmware variable $setup") ;; esac
 
     if [ "''${#gaps[@]}" -gt 0 ]; then
       stage="NOT READ: $(join_and "''${gaps[@]}") could not be read; the enrollment state is not known."
@@ -129,7 +130,7 @@ pkgs.writeShellApplication {
     elif [ -e "$rekeydir" ]; then
       # Before every other state: the tool knows its own next step, tpm-enroll among them.
       stage="SECURE BOOT KEYS ARE BEING REPLACED; this is not finished."
-      next="NEXT: phylactery-sb-rekey, which says what is left to do; docs/sb-rekey.md."
+      next="NEXT: phylactery-sb-rekey, which goes on with it; docs/sb-rekey.md."
     elif [ "$sb" != 1 ]; then
       if [ "$setup" = 1 ]; then
         stage="BOOT 1 - PROBLEM: Secure Boot keys did NOT enroll (firmware still in setup mode)."
@@ -138,6 +139,10 @@ pkgs.writeShellApplication {
         stage="BOOT 1 done: Secure Boot keys enrolled, Secure Boot not enforcing yet."
         next="NEXT: reboot (Ctrl+Alt+Del). If this line comes back, enable Secure Boot in the firmware."
       fi
+    elif [ "$setup" = 1 ]; then
+      # After phylactery-sb-rekey --undo, when its first run had deleted the platform key.
+      stage="NO PLATFORM KEY in the firmware: the next start has Secure Boot off and waits for the recovery passphrase."
+      next="NEXT: systemctl restart secureboot-enroll, then reboot."
     elif [ "''${#unbound[@]}" -gt 0 ] || [ "$keystate" = present ]; then
       if [ "''${#unbound[@]}" -gt 0 ]; then
         stage="BOOT 2 - INCOMPLETE: Secure Boot enforcing, but TPM binding did not finish (unbound: ''${unbound[*]}; key file $keystate)."
@@ -179,7 +184,7 @@ pkgs.writeShellApplication {
     fi
 
     case "$sb" in
-      1) sbtext=enforcing ;;
+      1) sbtext=enforcing; [ "$setup" != 1 ] || sbtext="off from the next start on" ;;
       not_read|absent) sbtext="not read" ;;
       *) sbtext=OFF ;;
     esac

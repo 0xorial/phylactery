@@ -23,10 +23,17 @@ pkgs.writeShellApplication {
     # While the Secure Boot keys are being replaced every step is that tool's, tpm-enroll too.
     rekeydir="''${REKEY_DIR:-${rekeyDir}}"
     enroll="tpm-enroll, then reboot" enforce="put the firmware in setup mode so keys can enroll, then reboot"
-    if [ -e "$rekeydir" ]; then enroll="phylactery-sb-rekey" enforce="phylactery-sb-rekey says what is next"; fi
+    platform="systemctl restart secureboot-enroll, then reboot"
+    if [ -e "$rekeydir" ]; then enroll="phylactery-sb-rekey" enforce="phylactery-sb-rekey goes on with it" platform="$enforce"; fi
 
     case "$(efivar SecureBoot)" in
-      1) ;;
+      1)
+        setup=$(setup_mode)
+        case "$setup" in
+          0) ;;
+          1) missing+=("the firmware has no platform key: the next start has Secure Boot off and waits for the recovery passphrase ($platform).") ;;
+          *) missing+=("whether the firmware has a platform key was not read: no value from the firmware variable $setup (error above).") ;;
+        esac ;;
       0) missing+=("Secure Boot is NOT enforcing ($enforce).") ;;
       absent) missing+=("Secure Boot was not read: the firmware variable SecureBoot is not there (BIOS boot, or efivarfs not mounted).") ;;
       *) missing+=("Secure Boot was not read: reading the firmware variable SecureBoot failed (error above).") ;;
@@ -80,7 +87,7 @@ pkgs.writeShellApplication {
     # the comparison above, which runs only while nothing else is missing.
     [ -e "$recordfile" ] || missing+=("no record that the recovery passphrase was never on the ESP ($recordfile): an install from before #13 left it there, readable by whoever holds the disk. Replace it: docs/key-slots.md, \"An install made before the two keys were separated\".")
 
-    [ ! -e "$rekeydir" ] || missing+=("the Secure Boot keys are being replaced: phylactery-sb-rekey says what is left to do (docs/sb-rekey.md).")
+    [ ! -e "$rekeydir" ] || missing+=("the Secure Boot keys are being replaced: phylactery-sb-rekey, which goes on with it (docs/sb-rekey.md).")
 
     if [ "''${#missing[@]}" = 0 ]; then
       echo "LUKS secured, read at $read_at: Secure Boot enforcing, every volume holds the recovery slot and the TPM slot and no other, the TPM slots fit the signed volume list, no first-boot key file on the ESP."

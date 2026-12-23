@@ -69,7 +69,7 @@ machine then asks, and the passphrase goes to them. Type it when you know the ca
 | the disk with the ESP is dead (a root on two disks) | yes |
 | a new TPM or board | the TPM yes, a board no |
 | the TPM is switched off in the firmware setup | yes, a VM without one |
-| new Secure Boot keys ([sb-rekey.md](sb-rekey.md)): the first start with them asks, and one in setup mode when they went in through the firmware setup; `phylactery-sb-rekey` says in which to go on | yes |
+| new Secure Boot keys ([sb-rekey.md](sb-rekey.md)): the first start with them asks, and every one in setup mode; `phylactery-sb-rekey` says in which to go on | yes |
 | `tpm-unlock.order` or the set of volumes changed, and `tpm-enroll` did not run before the reboot | no |
 | the `-firstboot` entry was chosen | yes |
 | a generation whose volumes are not those of the list | no |
@@ -226,7 +226,13 @@ the volumes, the page shows it under `Next start`. Run `tpm-enroll`, reboot.
 
 While the Secure Boot keys are being replaced, the banner, `tpm-unlock-status` and the page
 say that in place of every other state, and name `phylactery-sb-rekey`: it runs `tpm-enroll`
-itself, at the point where the firmware holds the new keys alone.
+itself, at the point where the firmware holds the new keys alone. The slots are not compared
+until then: `Next start` on the page says so, and the tool says which start asks.
+
+`NO PLATFORM KEY` on the banner: a re-key was taken back with `--undo` after its first run had
+deleted the platform key. The next start has Secure Boot off and asks:
+`systemctl restart secureboot-enroll`, reboot. On a firmware that takes keys only at a start the restart
+does nothing, that start enrolls them, and one more reboot ends it.
 
 **No recovery slot.** The TPM opens the volume only while the machine starts, so no
 slot can be added to it later: copy the data off, then create the volume again (a half

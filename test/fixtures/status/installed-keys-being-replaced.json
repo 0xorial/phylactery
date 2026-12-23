@@ -46,7 +46,7 @@
         "reason": null
       },
       "next_start": {
-        "state": "unattended",
+        "state": "not_compared",
         "volumes": []
       },
       "devices": [

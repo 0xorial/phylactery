@@ -182,12 +182,16 @@ def record(root: Path):
 
 
 def efivars(root: Path, **values) -> Path:
-    """A directory of boolean firmware variables; None = a directory in its place, a read error."""
+    """A directory of firmware variables: a boolean, or the bytes of PK, which is there unless SetupMode is 1;
+    None = a directory in its place, a read error; "absent" = no file."""
     efi = root / "efivars"
     efi.mkdir()
-    for name, value in values.items():
+    for name, value in {"PK": "absent" if values.get("SetupMode") == 1 else b"list", **values}.items():
         p = efi / f"{name}-8be4df61-93ca-11d2-aa0d-00e098032b8c"
-        p.mkdir() if value is None else p.write_bytes(b"\x06\0\0\0" + bytes([value]))
+        if value is None:
+            p.mkdir()
+        elif value != "absent":
+            p.write_bytes(b"\x06\0\0\0" + (value if isinstance(value, bytes) else bytes([value])))
     return efi
 
 
@@ -198,7 +202,7 @@ def test_without_the_record_an_install_is_not_secured(tmp_path, on_stick):
     runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]])), "phylactery-volume-list slots": "sys-crypt fits\n"})
     (tmp_path / "run/phylactery").mkdir(parents=True)
     (tmp_path / "run/phylactery/volume-check").write_text("state=checked\nreason=\n")
-    efi = None if on_stick else efivars(tmp_path, SecureBoot=1)
+    efi = None if on_stick else efivars(tmp_path, SecureBoot=1, SetupMode=0)
 
     def read():
         return read_unlock(terra_cfg(), runner, LiveJournal(runner), efivars=efi, key_file=HERE / "absent",
@@ -221,7 +225,15 @@ def test_the_other_slot_is_not_called_recovery_while_the_key_file_is_there(tmp_p
 
 @pytest.mark.parametrize("values,state,stage,variable", [
     ({"SecureBoot": 1, "SetupMode": 0}, "enforcing", "volumes_not_checked", None),
-    ({"SecureBoot": 1, "SetupMode": None}, "enforcing", "volumes_not_checked", None),   # not asked: the stage does not rest on it
+    # No platform key: phylactery-sb-rekey deleted it in this boot, and SecureBoot reads 1 until the next start.
+    ({"SecureBoot": 1, "SetupMode": 1}, "off_setup_mode", "boot1_enroll_failed", None),
+    ({"SecureBoot": 1, "SetupMode": 0, "PK": "absent"}, "off_setup_mode", "boot1_enroll_failed", None),   # SetupMode follows at the next start
+    ({"SecureBoot": 1, "SetupMode": 0, "PK": b""}, "off_setup_mode", "boot1_enroll_failed", None),
+    ({"SecureBoot": 1, "SetupMode": 1, "PK": b"list"}, "enforcing", "volumes_not_checked", None),         # so does this one
+    ({"SecureBoot": 0, "SetupMode": 1, "PK": b"list"}, "off_user_mode", "boot1_keys_enrolled", None),
+    ({"SecureBoot": 1, "SetupMode": None}, "not_read", "not_read", "SetupMode"),
+    ({"SecureBoot": 1}, "not_read", "not_read", "SetupMode"),
+    ({"SecureBoot": 1, "SetupMode": 0, "PK": None}, "not_read", "not_read", "PK"),
     ({"SecureBoot": 0, "SetupMode": 1}, "off_setup_mode", "boot1_enroll_failed", None),
     ({"SecureBoot": 0, "SetupMode": 0}, "off_user_mode", "boot1_keys_enrolled", None),
     ({"SecureBoot": 0, "SetupMode": None}, "not_read", "not_read", "SetupMode"),        # there, and reading it fails
@@ -285,7 +297,8 @@ def test_secure_boot_keys_and_signed_images(tmp_path):
 
 @pytest.mark.parametrize("efi,db,stage", [
     ({"SecureBoot": 1, "SetupMode": 0}, CERT, "keys_being_replaced"),            # bound again, and the tool did not finish
-    ({"SecureBoot": 1, "SetupMode": 0}, b"another one", "keys_being_replaced"),  # after the first run
+    ({"SecureBoot": 1, "SetupMode": 0}, b"another one", "keys_being_replaced"),  # after the first run: the list is signed with the old key
+    ({"SecureBoot": 1, "SetupMode": 1}, CERT, "keys_being_replaced"),            # the platform key deleted, the new keys not in
     ({"SecureBoot": 0, "SetupMode": 1}, None, "keys_being_replaced"),
     (None, None, "slots_secured"),                                               # the stick has its own stages
 ])
@@ -294,7 +307,8 @@ def test_a_re_key_that_is_not_finished(tmp_path, efi, db, stage):
     volume = json.dumps(luks2([1, 2], [[2]]))
     runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": volume,
                           "openssl x509 -noout -startdate": "notBefore=Dec  2 08:09:10 2026 GMT\n",
-                          "phylactery-volume-list slots": "\n".join(f"{n} fits" for n in terra_cfg().unlock_order)})
+                          "phylactery-volume-list slots": (1, "", "no certificate in the firmware's db signed it") if db == b"another one"
+                          else "\n".join(f"{n} fits" for n in terra_cfg().unlock_order)})
     cert, run = tmp_path / "var/lib/sbctl/keys/db/db.pem", tmp_path / "run/phylactery"
     for d in (cert.parent, run, tmp_path / "boot/EFI/Linux", tmp_path / "etc/phylactery"):
         d.mkdir(parents=True)
@@ -308,12 +322,12 @@ def test_a_re_key_that_is_not_finished(tmp_path, efi, db, stage):
     def read():
         s, errors = read_unlock(terra_cfg(secure_boot_cert="/var/lib/sbctl/keys/db/db.pem"), runner, LiveJournal(runner), efivars=firmware,
                                 key_file=tmp_path / "boot/LUKSKEY.BIN", profile_root=tmp_path if efi else None, record_root=tmp_path)
-        assert not errors
-        return s["stage"], s["secure_boot_keys"]["state"]
+        return s["stage"], s["secure_boot_keys"]["state"], s["next_start"]["state"], len(errors)
     without = read()
-    assert "being_replaced" not in without and (without[0] == "secured") == (efi is not None and efi["SecureBoot"] == 1)
+    assert without[1] != "being_replaced" and without[3] == (db == b"another one")
+    assert (without[0] == "secured") == (efi == {"SecureBoot": 1, "SetupMode": 0} and db == CERT)
     (tmp_path / "var/lib/sbctl/rekey").mkdir()
-    assert read() == (stage, "being_replaced")
+    assert read() == (stage, "being_replaced", "not_compared", 0)
 
 
 def luks2(slots, tpm_tokens=(), pcrs=(7, 12, 13, 15), **more):
@@ -383,9 +397,7 @@ def test_secured_needs_exactly_recovery_and_tpm_on_every_volume(slots, expected,
     ("", {"state": "not_read", "reason": None}, "not_read"),
 ])
 def test_only_a_boot_that_checked_its_volumes_is_secured(tmp_path, text, check, stage):
-    efi = tmp_path / "efivars"
-    efi.mkdir()
-    (efi / "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c").write_bytes(b"\x06\0\0\0\x01")
+    efi = efivars(tmp_path, SecureBoot=1, SetupMode=0)
     if text is not None:
         (tmp_path / "run/phylactery").mkdir(parents=True)
         (tmp_path / "run/phylactery/volume-check").write_text(text)
@@ -414,7 +426,7 @@ def test_secured_needs_slots_that_open_at_the_next_start(tmp_path, check, answer
     runner = fake_runner({"journalctl": "", "systemctl": "", "cryptsetup luksDump": json.dumps(luks2([1, 2], [[2]])),
                           "phylactery-volume-list slots sys-crypt=/dev/sys data1-crypt=/dev/data1": answer})
     cfg = terra_cfg(devices={"data1-crypt": "/dev/data1", "sys-crypt": "/dev/sys"}, unlock_order=["sys-crypt", "data1-crypt"])
-    section, errors = read_unlock(cfg, runner, LiveJournal(runner), efivars=efivars(tmp_path, SecureBoot=1), key_file=HERE / "absent",
+    section, errors = read_unlock(cfg, runner, LiveJournal(runner), efivars=efivars(tmp_path, SecureBoot=1, SetupMode=0), key_file=HERE / "absent",
                                   profile_root=tmp_path, record_root=tmp_path)
     if check == "list_not_used":   # there is no list to compare with; the check's stage says so
         next_start, stage = {"state": "not_compared", "volumes": []}, "volumes_not_checked"

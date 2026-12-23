@@ -61,6 +61,7 @@ printf 'state=checked\nreason=\n' > "$check"
 record="$work/record"; : > "$record"
 rekey="$work/rekey"   # the tool's directory: there while the Secure Boot keys are being replaced
 setup=0   # SetupMode: a value, dir or absent
+pk=""     # the platform key: there or none, empty, dir; "": there unless SetupMode is 1
 cases=0
 # efivar NAME VALUE(1|0|dir|absent)
 efivar() {
@@ -77,6 +78,12 @@ run() {
   cases=$((cases + 1))
   rm -rf "$work/efi"; mkdir -p "$work/efi"
   efivar SecureBoot "$sb"; efivar SetupMode "$setup"
+  case "${pk:-$setup}" in
+    1|none) ;;
+    empty) : > "$work/efi/PK-$g" ;;
+    dir) mkdir "$work/efi/PK-$g" ;;
+    *) printf '\x27\x00\x00\x00 list' > "$work/efi/PK-$g" ;;
+  esac
   current="$name"
   export EFIVARS_DIR="$work/efi" ISSUE_FILE="$work/issue" KEY_FILE="$key" CHECK_FILE="$check" RECORD_FILE="$record" REKEY_DIR="$rekey"
   PATH="$work/bin:$PATH" "$banner" "$@" 2>"$work/stderr"
@@ -133,7 +140,38 @@ expect "NOT READ: the firmware variable SetupMode could not be read"
 setup=1
 run "setup mode" 0 -- sys1=/dev/x-unbound
 expect "BOOT 1 - PROBLEM: Secure Boot keys did NOT enroll (firmware still in setup mode)."
-setup=0
+pk=there
+run "enrolled in this boot, SetupMode reads 1 until the next start" 0 -- sys1=/dev/x-unbound
+expect "BOOT 1 done: Secure Boot keys enrolled, Secure Boot not enforcing yet."
+
+# phylactery-sb-rekey --undo after its first run deleted the platform key: every slot fits this boot's PCR 7.
+while IFS='|' read -r name setup pk device; do
+  run "no platform key: $name" 1 -- "sys1=$device"
+  expect "NO PLATFORM KEY in the firmware: the next start has Secure Boot off and waits for the recovery passphrase."
+  expect "NEXT: systemctl restart secureboot-enroll, then reboot."
+  expect "Secure Boot: off from the next start on"
+  fails_with "the firmware has no platform key: the next start has Secure Boot off and waits for the recovery passphrase (systemctl restart secureboot-enroll, then reboot)."
+done <<'STATES'
+SetupMode reads 1 at once|1|none|/dev/x-bound
+SetupMode reads 0 until the next start|0|none|/dev/x-bound
+its variable left empty|0|empty|/dev/x-bound
+the volume list not usable|1|none|/dev/x-nolist-bound
+STATES
+setup=1; pk=there
+run "keys in again, SetupMode reads 1 until the next start" 1 -- sys1=/dev/x-bound
+expect "SECURED: "
+passes
+while IFS='|' read -r setup pk variable; do
+  run "$variable not read, setup=$setup" 1 -- sys1=/dev/x-bound
+  expect "NOT READ: the firmware variable $variable could not be read; the enrollment state is not known."
+  fails_with "whether the firmware has a platform key was not read: no value from the firmware variable $variable"
+done <<'STATES'
+dir|there|SetupMode
+absent|there|SetupMode
+absent|none|SetupMode
+0|dir|PK
+STATES
+setup=0; pk=""
 
 run "unbound" 1 -- sys1=/dev/x-bound data2=/dev/x-unbound
 expect "BOOT 2 - INCOMPLETE: Secure Boot enforcing, but TPM binding did not finish (unbound: data2; key file gone)."
@@ -245,23 +283,28 @@ printf 'state=checked\nreason=\n' > "$check"
 
 # Every state between the first run of phylactery-sb-rekey and the end of the second one.
 mkdir "$rekey"
-while IFS='|' read -r name sb mode state device; do
-  printf 'state=%s\nreason=\n' "$state" > "$check"; setup="$mode"
+while IFS='|' read -r name sb setup pk state device; do
+  printf 'state=%s\nreason=\n' "$state" > "$check"
   run "re-key: $name" "$sb" -- "sys1=$device"
   expect "SECURE BOOT KEYS ARE BEING REPLACED"
-  expect "NEXT: phylactery-sb-rekey"
+  expect "NEXT: phylactery-sb-rekey, which goes on with it"
   fails_with "the Secure Boot keys are being replaced: phylactery-sb-rekey"
   if grep -E "(Run|run|NEXT:) tpm-enroll|secureboot-enroll|setup mode" "$work/issue" "$work/status"; then wrong "names another step than the tool"; fi
 done <<'STATES'
-first run done|1|0|checked|/dev/x-bound
-in setup mode|0|1|list_not_used|/dev/x-bound
-new keys in, not enforcing|0|0|list_not_used|/dev/x-bound
-first start with the new keys|1|0|list_not_used|/dev/x-misfit-bound
-the list refused|1|0|list_not_used|/dev/x-nolist-bound
-bound, the old keys not deleted|1|0|enrolled_since|/dev/x-bound
-bound and rebooted, the old keys not deleted|1|0|checked|/dev/x-bound
-an old TPM slot left|1|0|checked|/dev/x-twotpm
+the firmware refused, the old keys in it|1|0|there|checked|/dev/x-bound
+platform key deleted, new keys not in|1|1|none|checked|/dev/x-bound
+the same, SetupMode reads 0 until the next start|1|0|none|checked|/dev/x-bound
+new keys in, before the reboot|1|0|there|checked|/dev/x-nolist-bound
+in setup mode|0|1|none|list_not_used|/dev/x-bound
+new keys in, not enforcing|0|0|there|list_not_used|/dev/x-bound
+the same, SetupMode reads 1 until the next start|0|1|there|list_not_used|/dev/x-bound
+first start with the new keys|1|0|there|list_not_used|/dev/x-misfit-bound
+the list refused|1|0|there|list_not_used|/dev/x-nolist-bound
+bound, the old keys not deleted|1|0|there|enrolled_since|/dev/x-bound
+bound and rebooted, the old keys not deleted|1|0|there|checked|/dev/x-bound
+an old TPM slot left|1|0|there|checked|/dev/x-twotpm
 STATES
+setup=0; pk=""
 run "re-key: a header not read" 1 -- sys1=/dev/x-broken
 expect "NOT READ: the LUKS header of sys1"
 rmdir "$rekey"

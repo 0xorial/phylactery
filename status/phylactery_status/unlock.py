@@ -51,15 +51,27 @@ def read_efivar_byte(name: str, efivars: Path = EFIVARS) -> tuple[int | None, st
 
 def secure_boot_state(efivars: Path = EFIVARS) -> tuple[str, dict | None]:
     """The enum value and, for not_read, the probe error with the variable that is
-    missing. SetupMode counts only while Secure Boot is off: it then decides the stage."""
+    missing. off_setup_mode: the firmware has no platform key, so Secure Boot is off, at the latest from the
+    next start on. SecureBoot goes on reading 1 until then, and SetupMode may go on reading 0, so neither
+    decides that (setup_mode in modules/sb-rekey.py)."""
+    values = []
     for name in ("SecureBoot", "SetupMode"):
         value, why = read_efivar_byte(name, efivars)
         if why:
             return "not_read", {"section": "unlock", "operation": f"read {efivars}/{name}-{EFI_GUID}",
-                                "message": why + ("" if name == "SecureBoot" else "; SecureBoot says off")}
-        if name == "SecureBoot" and value == 1:
-            return "enforcing", None
-    return ("off_setup_mode" if value == 1 else "off_user_mode"), None
+                                "message": why + (f"; SecureBoot reads {values[0]}" if values else "")}
+        values.append(value)
+    pk = efivars / f"PK-{EFI_GUID}"
+    try:
+        platform_key = len(pk.read_bytes()) > 4   # after the attributes
+    except FileNotFoundError:
+        platform_key = False
+    except OSError as e:
+        log.warning("efivar %s not read: %s", pk, e)
+        return "not_read", {"section": "unlock", "operation": f"read {pk}", "message": f"not read: {e}; SecureBoot reads {values[0]}"}
+    if not platform_key:
+        return "off_setup_mode", None
+    return ("enforcing" if values[0] == 1 else "off_user_mode"), None
 
 
 def read_passphrase_record(path: Path) -> tuple[str, str | None]:
@@ -326,21 +338,22 @@ def read_unlock(cfg: ProbeConfig, runner: Runner, journal: LiveJournal | Offline
         check, why = read_volume_check(profile_root / VOLUME_CHECK)
         if why:
             errors.append({"section": "unlock", "operation": f"read {profile_root / VOLUME_CHECK}", "message": why})
+    if cfg.secure_boot_cert is None:
+        keys, why_keys = {"state": "not_read", "created": None}, ("find the Secure Boot keys", "probe.json does not name their certificate: written before it did")
+    else:
+        keys, why_keys = read_secure_boot_keys(record_root / cfg.secure_boot_cert.lstrip("/"), efivars, runner)
     # Compared only where the answer decides the stage: before that there is no list yet, or
-    # none that this boot took. One run reads every header once and asks the TPM twice.
+    # none that this boot took; while the keys are being replaced it can be signed with a key that the
+    # firmware does not hold any more. One run reads every header once and asks the TPM twice.
     next_start: dict = {"state": "not_compared", "volumes": []}
     if (sb == "enforcing" and esp_key == "absent" and all(d["key_slots"] == "recovery_and_tpm" for d in devices)
-            and check["state"] in ("checked", "enrolled_since", "first_boot_profile")):
+            and keys["state"] != "being_replaced" and check["state"] in ("checked", "enrolled_since", "first_boot_profile")):
         next_start, why = read_next_start(cfg, runner)
         if why:
             errors.append({"section": "unlock", "operation": "compare the TPM slots with the volume list", "message": why})
-    if cfg.secure_boot_cert is None:
-        keys, why = {"state": "not_read", "created": None}, ("find the Secure Boot keys", "probe.json does not name their certificate: written before it did")
-    else:
-        keys, why = read_secure_boot_keys(record_root / cfg.secure_boot_cert.lstrip("/"), efivars, runner)
     # Without the ESP the error above says why.
     images, why_images = count_signed_images(key_file.parent) if key_file is not None else (None, None)
-    errors += [{"section": "unlock", "operation": w[0], "message": w[1]} for w in (why, why_images) if w]
+    errors += [{"section": "unlock", "operation": w[0], "message": w[1]} for w in (why_keys, why_images) if w]
     stage, enroll_failure, bind_failure = stage_of(sb, esp_key, devices, units, check["state"], record,
                                                    on_stick=efivars is None, next_start=next_start["state"], secure_boot_keys=keys["state"])
     section = {"read": {"ok": True}, "stage": stage, "secure_boot": sb, "esp_key": esp_key,
