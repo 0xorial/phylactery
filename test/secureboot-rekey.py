@@ -208,7 +208,7 @@ with subtest("run again, the firmware refuses the write: it is as before, and on
 
 with subtest("a switch in between is refused and stays in the profile; the way back; then all from the start"):
     rc, out = nixos_rebuild(SYSTEMS["third"])
-    t.assertEqual((rc != 0, "Run phylactery-sb-rekey" in out, current(), generations_on_esp()), (True, True, "3", {"2"}), out)
+    t.assertEqual((rc != 0, "Go on: phylactery-sb-rekey" in out, current(), generations_on_esp()), (True, True, "3", {"2"}), out)
     t.assertIn("phylactery-sb-rekey --undo", rekey(refused)[1])
     t.assertEqual(rekey("phylactery-sb-rekey --undo")[0], 0)
     t.assertEqual((current(), generations_on_esp(), machine.succeed(f"ls {PKI}").split()), ("2", {"2"}, ["GUID", "keys"]))
@@ -243,7 +243,7 @@ with subtest("at the firmware screen the platform key is deleted, KEK and db sta
     print(machine.succeed("journalctl -b -u secureboot-enroll -o cat --no-pager"))
     machine.succeed("systemctl is-active secureboot-enroll")
     machine.succeed(f"printf {RECOVERY} > /run/recovery")
-    t.assertIn("Reboot: that start asks", rekey()[1])
+    t.assertIn("Secure Boot is not on in this boot", rekey()[1])
 
 with subtest("the first start with the new keys asks; the second run binds the volumes and deletes the old keys"):
     text = power_on(answer=RECOVERY)

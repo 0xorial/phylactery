@@ -78,6 +78,12 @@ FIRMWARE_STEP = """\
      Not "Restore factory keys". If there is a "Factory Key Provision" or "Provision Factory
      Default Keys", disable it first: at the next start it would put in the maker's keys, and the
      machine would not start. Secure Boot itself has to be on. Save and exit."""
+# After "a reboot ...", when the platform key is gone: the way into the firmware setup is a start too.
+UNLESS_PROVISIONED = f"""\
+unless "Factory Key Provision" is switched on in the firmware setup: at any start from
+now on, the one into the setup included, it puts in the maker's keys, and the machine does not start with them. Then, in place
+of a plain reboot:
+{FIRMWARE_STEP}"""
 
 
 class Failure(Exception):
@@ -196,9 +202,11 @@ class Machine:
         return value == b"\1"
 
     def setup_mode(self):
-        """Does the firmware take keys, now or from the next start on? It does without a platform key. SecureBoot goes on reading 1
-        until that start (EDK2, UpdatePlatformMode), and SetupMode may go on reading 0."""
-        return self.boolean("SetupMode") or not certificates(self.variable("PK") or b"")
+        """Does the firmware take keys, now or from the next start on? It does without a platform key, and that alone decides:
+        until that start SecureBoot goes on reading 1 (EDK2, UpdatePlatformMode), and SetupMode may go on reading what it did,
+        0 after the key was deleted and 1 after a new one went in."""
+        self.boolean("SetupMode")   # raises when the variables cannot be read, which would look like a missing key
+        return not certificates(self.variable("PK") or b"")
 
     def db_holds(self, pem):
         return der(pem) in certificates(self.variable("db") or b"")
@@ -450,7 +458,8 @@ After this run:
   3. systemctl reboot. From here on the machine starts unattended.
 {apart}
 A firmware can refuse the new keys from the running system. Then this run ends with the step for the
-firmware setup; until somebody takes it the machine starts unattended as before.
+firmware setup; until somebody takes it the machine starts unattended as before. One that reads only the
+first signature of an image does not start until then ("Security Violation").
 Docs: docs/sb-rekey.md."""
 
 
@@ -504,16 +513,20 @@ def into_firmware(m):
     # Before the firmware is touched: nothing is bound to the TPM in this boot any more (go_on).
     put(m.boot_id, m.rekey / "boot")
     run(["sync", "-f", m.pki])
+    off = False
     if not m.setup_mode():
+        off = not m.boolean("SecureBoot")   # with a platform key: its owner switched it off, and new keys do not switch it on
         delete_platform_key(m)
     try:
         run(["systemctl", "restart", "secureboot-enroll"])
     except CommandFailed as e:
         print(e, file=sys.stderr)   # what it left in the firmware decides
     require_new_keys(m)
-    print("""
+    reboot = """systemctl reboot --firmware-setup         Secure Boot is switched off: switch it on there.
+                                            THE START AFTER IT""" if off else "systemctl reboot                          THIS START"
+    print(f"""
 The firmware holds the new keys and none of the old ones. Next:
-  systemctl reboot                          THIS START WAITS AT THE CONSOLE FOR THE RECOVERY PASSPHRASE
+  {reboot} WAITS AT THE CONSOLE FOR THE RECOVERY PASSPHRASE
   phylactery-sb-rekey                       after it: binds the volumes to the TPM, deletes the old keys""")
 
 
@@ -529,12 +542,15 @@ def delete_platform_key(m):
     if m.setup_mode():
         print(f"The platform key is deleted ({answer}). Writing the new keys.", flush=True)
         return
-    raise Failure(f"the firmware keeps its platform key ({answer}), so the new keys do not go in from here. The images are ready, and start with the "
-                  f"keys it has. Next:\n{FIRMWARE_STEP}\n"
+    db_old = "db" in m.enrolled(m.other)
+    raise Failure(f"the firmware keeps its platform key ({answer}), so the new keys do not go in from here. The images are ready, and start with " +
+                  ("the keys it has" if db_old else "Secure Boot off only: its db holds neither the old certificate nor the new one") +
+                  f". Next:\n{FIRMWARE_STEP}\n"
                   "     The start after it asks for the recovery passphrase; then phylactery-sb-rekey says what is next.\n"
                   "     The same step when a start ends in \"Security Violation\": that firmware looks at the first signature of an image only.\n"
-                  "Or phylactery-sb-rekey, which tries it from here again. Or back to the old keys: phylactery-sb-rekey --undo" +
-                  ("" if m.boolean("SecureBoot") else ", then switch Secure Boot on in the firmware setup") + ".")
+                  "Or phylactery-sb-rekey, which tries it from here again." +
+                  (" Or back to the old keys: phylactery-sb-rekey --undo" +
+                   ("" if m.boolean("SecureBoot") else ", then switch Secure Boot on in the firmware setup") + "." if db_old else ""))
 
 
 def require_new_keys(m):
@@ -546,8 +562,7 @@ def require_new_keys(m):
         raise Failure(f"the platform key is deleted, and the new keys are not in (in {', '.join(new) or 'none of PK, KEK and db'}). The last lines of "
                       f"secureboot-enroll, which writes them:\n{log}\n"
                       "The machine starts, with Secure Boot off, and asks for the recovery passphrase at every start until this is finished. "
-                      "When the cause is gone: phylactery-sb-rekey, which tries it again; a reboot does too. Before a reboot disable \"Factory Key Provision\" "
-                      "in the firmware setup, if it is there: it would put in the maker's keys, and the machine would not start.")
+                      f"When the cause is gone: phylactery-sb-rekey, which tries it again; a reboot does too, {UNLESS_PROVISIONED}")
     if old and new:
         raise Failure(f"THE OLD KEYS ARE NOT GONE: the firmware holds them in {', '.join(old)}, beside the new ones in {', '.join(new)}. "
                       "While db has the old key, every image signed with it still starts here. "
@@ -562,7 +577,11 @@ def go_on(m):
     if m.setup_mode() or (m.enrolled(m.other) and not m.enrolled(m.keys)):
         return into_firmware(m)
     require_new_keys(m)
-    if m.written_in_this_boot() or not m.boolean("SecureBoot"):
+    if not m.boolean("SecureBoot"):
+        raise Failure("the new keys are in the firmware, and Secure Boot is not on in this boot: they went in after it started, or it is switched off. "
+                      "Next: systemctl reboot --firmware-setup, and switch it on there if it is off. That start asks for the recovery passphrase. "
+                      "Then run this again.")
+    if m.written_in_this_boot():
         raise Failure("the new keys are in the firmware, and this boot started before that. Reboot: that start asks for the recovery "
                       "passphrase. Then run this again. If Secure Boot stays off, switch it on in the firmware setup.")
     require_esps(m)
@@ -628,7 +647,7 @@ def undo(m):
         # Secure Boot on or off: with the old certificate in db the old keys are what starts here once it is on.
         if "db" not in m.enrolled(m.other):
             raise Failure("the firmware does not hold the old keys any more, so an image signed with them alone would not start. "
-                          "Go on instead: phylactery-sb-rekey says what is next. Nothing was changed.")
+                          "Go on instead: phylactery-sb-rekey. Nothing was changed.")
         require_esps(m)
         run(m.way_back())
         run(["sync", "-f", m.profile.parent])
@@ -641,10 +660,15 @@ def undo(m):
     forget(m)
     print("Back to the old keys; the new ones are deleted. The generation that runs starts with the old keys. "
           "The generations that were deleted do not come back.")
-    if setup:
+    if setup and m.boolean("SetupMode"):
         print("The firmware is in setup mode. Next: systemctl restart secureboot-enroll, which puts the old keys in again, then reboot.")
+    elif setup:     # secureboot-enroll goes by SetupMode
+        print(f"""The platform key is deleted, and this firmware takes keys from the next start on. Next:
+  systemctl reboot                          THIS START WAITS AT THE CONSOLE FOR THE RECOVERY PASSPHRASE; secureboot-enroll puts the old keys in
+  systemctl reboot                          once more: from here on the machine starts unattended
+That is the way {UNLESS_PROVISIONED}""")
     elif not enforcing:
-        print("Secure Boot is off: switch it on in the firmware setup, systemctl reboot --firmware-setup.")
+        print("Secure Boot is not on in this boot: systemctl reboot --firmware-setup, and switch it on there if it is off.")
 
 
 def check_switch(m, system, action):
@@ -657,7 +681,9 @@ def check_switch(m, system, action):
     if signs and swapped and not m.setup_mode() and not m.db_holds(m.db_cert):
         raise Failure(f"new Secure Boot keys are on their way into this machine ({m.rekey}). An image signed now would carry the new "
                       "signature alone, and not start while the firmware does not hold the new keys. Nothing was signed or activated. "
-                      "Run phylactery-sb-rekey: it goes on, and says what is left to do and how to go back. Then switch again.")
+                      "Go on: phylactery-sb-rekey, which puts the new keys into the firmware if it takes them; the next start then waits at the console for "
+                      "the recovery passphrase, and there is no way back. Or back to the old keys, while the firmware's db holds them: phylactery-sb-rekey --undo. "
+                      "Then switch again.")
     # Not there: nixos-install in a chroot, or a BIOS machine.
     if signs and m.boolean("SecureBoot", absent=False) and not m.setup_mode() and not m.db_holds(m.db_cert):
         raise Failure(f"{other_keys(m)} Nothing was signed or activated.")
@@ -670,7 +696,7 @@ def check_switch(m, system, action):
     if m.marker.exists() and not lab:
         raise Failure(f"this machine is marked as a lab machine ({m.marker}): its keys have signed lab images, which open the initrd "
                       "shell, and those would go on starting beside a production system. Nothing was signed or activated. The way out " +
-                      ("begins with the end of the re-key that is under way: phylactery-sb-rekey says what is left to do. Then switch again." if swapped else
+                      ("begins with the end of the re-key that is under way: phylactery-sb-rekey goes on with it. Then switch again." if swapped else
                        "is new Secure Boot keys: NIXOS_NO_CHECK=1 nixos-rebuild boot with this configuration, reboot, then "
                        "phylactery-sb-rekey, which removes the marker at its end (docs/sb-rekey.md). Run it on the machine itself: "
                        "nixos-rebuild --target-host and scripts/deploy.sh do not pass NIXOS_NO_CHECK on."))

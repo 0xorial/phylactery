@@ -40,7 +40,8 @@ The second run is refused in the same boot: the TPM would bind the volumes to th
 ### When the firmware refuses
 
 The first run then ends with `the firmware keeps its platform key`, its answer, and the step below. Until somebody takes that step the machine starts
-unattended as before. Run again, the tool tries it from the running system once more. The way through the firmware setup has two starts that ask:
+unattended as before; a firmware that looks at the first of the two signatures only does not start it (the end of this section). Run again, the tool
+tries it from the running system once more. The way through the firmware setup has two starts that ask:
 
 ```bash
 systemctl reboot --firmware-setup
@@ -121,14 +122,15 @@ No state needs more than the recovery passphrase and the firmware setup.
 | the firmware refused the new keys | starts unattended; `nixos-rebuild switch` and `boot` refuse | the firmware setup, or `phylactery-sb-rekey` again, or back: `phylactery-sb-rekey --undo` |
 | a switch was refused | as before; the refused system is the profile's current generation and not on the ESP | the same: `--undo` takes the profile back; before a first run the tool names the `nix-env` command that does |
 | the machine does not start after the firmware setup, or after a power cut while the first run wrote to the firmware ("Security Violation") | the firmware holds the maker's keys, put in by "Factory Key Provision" or by "Restore factory keys" | in the firmware setup: disable "Factory Key Provision", delete the keys again |
-| the platform key is deleted, the new keys are not in | asks at every start; Secure Boot is off | `phylactery-sb-rekey`, which tries it again and shows the cause; each start tries it too |
-| the new keys are in, the second run is still to come | asks at every start; `nixos-rebuild` works | reboot, then `phylactery-sb-rekey` |
+| the platform key is deleted, the new keys are not in | asks at every start; Secure Boot is off | `phylactery-sb-rekey`, which tries it again and shows the cause; each start tries it too, unless "Factory Key Provision" is on: then the row above |
+| the new keys are in, the second run is still to come | asks at every start; `nixos-rebuild` works | `phylactery-sb-rekey`; it says when a reboot has to come first |
 | the same, and a disk is dead | asks at every start | replace the disk, or take it out of the configuration and switch ([add-mirror-disk.md](add-mirror-disk.md)); then `phylactery-sb-rekey` |
 | in the second run | asks, or starts unattended when `tpm-enroll` was through | `phylactery-sb-rekey` |
 
 `--undo` signs the generation that runs with the old keys alone, makes it the profile's current one again
 and deletes the new keys. It works while the firmware's db holds the old keys, with Secure Boot on or off: after the firmware
-refused the new ones. When Secure Boot is off, switch it on afterwards.
+refused the new ones, or when the platform key is deleted and none of the new keys is in. When Secure Boot is off, switch it on
+afterwards; when the platform key is deleted, the tool says how the old keys go in again. Interrupted: run it again.
 
 `THE OLD KEYS ARE NOT GONE`: the firmware holds old and new keys. The old images still start.
 Nothing was bound and the old private keys are kept: delete the keys in the firmware setup.
