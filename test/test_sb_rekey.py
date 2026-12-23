@@ -11,7 +11,8 @@ a finished re-key; the old keys deleted before the firmware has the new ones or 
 bound; the volumes bound in the boot that wrote the keys into the firmware, whose PCR 7 is not that of the next
 start; a firmware that refuses the new keys taken for one that has them; a switch let through while the images need both signatures, or with keys that the firmware does
 not hold; one refused that would start; no way back after a switch that was refused; a lab machine taken for
-a production one while a lab image with the new signature is there; a volume that only the TPM opens and nobody
+a production one while a lab image with the new signature is there; a way back that is cut and leaves a default entry
+that the firmware refuses; a volume that only the TPM opens and nobody
 named; an old TPM slot left in a header when the old keys go.
 With real firmware, a TPM and lanzaboote: test/secureboot-rekey.py.
 Usage: pytest test_sb_rekey.py; env SB_REKEY (the tool), EFI_BINARY (any PE image to sign)
@@ -133,7 +134,8 @@ STUBS = {
     "findmnt": '[ ! -e "$ROOT/no-esp" ]',
     # lzbt install --public-key P --private-key K TREE LINK...: the entries of these generations, and no
     # other file of lanzaboote's stays. An entry's name depends on the system and the key: one
-    # that is there is not signed again. The boot loader is replaced when this key did not sign it.
+    # that is there is not signed again. The boot loader is replaced when this key did not sign it, or
+    # when the system has another version (newer-loader).
     "lzbt": """
         cert="$2" key="$4" tree="$5" keep=" "; shift 5
         signed() { # NAME INIT: the image of NAME signed with this key; made once, signing takes time
@@ -158,8 +160,9 @@ STUBS = {
         done
         for f in "$tree"/EFI/Linux/nixos-*; do case "$keep" in *" $(basename "$f") "*) ;; *) unlink "$f" ;; esac; done
         for f in "$tree"/EFI/nixos/*; do [ "$(basename "$f")" = kernel.efi ] || unlink "$f"; done
+        loader=loader; [ ! -e "$ROOT/newer-loader" ] || loader=newer-loader
         for f in systemd/systemd-bootx64.efi BOOT/BOOTX64.EFI; do
-          [ -e "$tree/EFI/$f" ] && sbverify --cert "$cert" "$tree/EFI/$f" || signed "$f" loader
+          [ -e "$tree/EFI/$f" ] && sbverify --cert "$cert" "$tree/EFI/$f" && grep -aq "init=$loader " "$tree/EFI/$f" || signed "$f" "$loader"
         done""",
     "cryptsetup": """
         case "$1 $2" in
@@ -297,8 +300,11 @@ class Box:
         (self.root / "mutable").unlink(missing_ok=True)
 
     def start(self):
-        """Off and on. Does this start ask for the passphrase? Once it is up, secureboot-enroll runs."""
-        assert self.starts(self.current()), "it does not start"
+        """Off and on, into the default entry. Does this start ask for the passphrase? Once it is up, secureboot-enroll runs."""
+        n = self.default()
+        assert self.starts(n), f"the default entry, generation {n}, does not start"
+        entries = (self.esp / "EFI/Linux").glob(f"nixos-generation-{n}-*")      # cut while the images went, only the -firstboot one can be left
+        self.boot(tool.system_of(min(entries, key=lambda f: "specialisation" in f.name)))
         pk = (self.efi / f"PK-{GUID['PK']}").exists()
         for name, value in (("SecureBoot", pk), ("SetupMode", not pk)):
             (self.efi / f"{name}-{GUID['PK']}").write_bytes(b"\x06\0\0\0" + bytes([value]))
@@ -347,6 +353,10 @@ class Box:
 
     def images(self):
         return sorted(p.name for p in (self.esp / "EFI/Linux").iterdir())
+
+    def default(self):
+        """The entry that the boot loader takes: the highest generation on the ESP."""
+        return max(int(name.split("-")[2]) for name in self.images())
 
     def starts(self, number=NUMBER):
         """Would the firmware, as it is, start this box into this generation?"""
@@ -586,7 +596,7 @@ def cut_at(box, monkeypatch, n, call):
 
 
 def points(what, monkeypatch, make):
-    """Every place of `what` ("first", "second" or "undo") where the power can go."""
+    """Every place of `what` ("first", "second", "undo", or "undo in setup mode") where the power can go."""
     n = 0
     while True:
         n += 1
@@ -596,8 +606,14 @@ def points(what, monkeypatch, make):
         if what == "undo":
             box.refused_first_run()
             assert box.nixos_rebuild(box.built("g5")) and box.current() == 5
+        if what == "undo in setup mode":
+            (box.root / "keys-stop").write_text("0")
+            assert "the platform key is deleted, and the new keys are not in" in box.main()[1]
+            (box.root / "keys-stop").unlink()
+            (box.root / "newer-loader").touch()
+            assert box.nixos_rebuild(box.built("g5")) is None and box.default() == 5
         (box.root / "lab").touch()
-        if not cut_at(box, monkeypatch, n, lambda: box.main(*(["--undo"] if what == "undo" else []))):
+        if not cut_at(box, monkeypatch, n, lambda: box.main(*(["--undo"] if what.startswith("undo") else []))):
             break
         yield n, box
     assert n > 5, f"only {n} places"
@@ -637,6 +653,32 @@ def test_interrupted_at_every_step(tmp_path, key_sets, built, monkeypatch, what,
             box.main(answer="no")
         assert not list(box.pki.glob("rekey*")) and not (box.root / "lab").exists(), f"cut {n}"
         assert not signed_by(box.saved, box.pki / "keys") and box.starts() and len(box.images()) == 2
+
+
+@pytest.mark.parametrize("then", ["again", "reboot"])
+def test_the_way_back_interrupted_after_a_switch_in_setup_mode(tmp_path, key_sets, built, monkeypatch, then):
+    """The platform key is deleted, the new keys are not in, and a switch passed: its image and its boot loader have the new
+    signature alone. What goes into the firmware next is <pki>/keys, by a restart of the unit or by a start."""
+    def make(n):
+        (tmp_path / str(n)).mkdir()
+        return Box(tmp_path / str(n), key_sets, built, monkeypatch)
+    for n, box in points("undo in setup mode", monkeypatch, make):
+        (box.root / "lab").unlink()
+        if then == "reboot":
+            box.start()
+        else:
+            if (box.pki / "rekey").exists():
+                assert box.main("--undo") == (0, ""), f"cut {n}"
+            box.sh("systemctl restart secureboot-enroll")
+            assert box.holds() == {"old": ALL}, f"cut {n}"
+        assert list(box.holds().values()) == [ALL], f"cut {n}: {box.holds()}"
+        box.start()     # the first one that the firmware checks
+        if (box.pki / "rekey").exists():
+            if "old" in box.holds():
+                assert box.main("--undo") == (0, ""), f"cut {n}"
+            else:
+                box.to_the_end()
+        assert not box.start() and not list(box.pki.glob("rekey")), f"cut {n}"
 
 
 def test_refusals_change_nothing(box):

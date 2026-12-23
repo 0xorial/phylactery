@@ -116,6 +116,13 @@ def refused_by_the_firmware():
         args[2].write_text(args[2].read_text().replace("/rekey/keys", "/keys"))""")
 
 
+def delete_platform_key():
+    """By hand, with what the first run left: as at the firmware screen. The rest of this boot, SecureBoot reads 1."""
+    machine.succeed(f"printf 'keydir: {PKI}/rekey/keys\\nguid: {PKI}/GUID\\n' > /run/sbctl.conf && chattr -i /sys/firmware/efi/efivars/PK-*"
+                    " && sbctl --config /run/sbctl.conf reset 2>&1")
+    t.assertEqual([machine.succeed(f"od -An -tu1 -j4 /sys/firmware/efi/efivars/{name}-*").strip() for name in ("SecureBoot", "SetupMode")], ["1", "1"])
+
+
 def in_firmware(cert):
     """Which of PK, KEK and db have the bytes of this certificate."""
     machine.succeed(f"openssl x509 -in {cert} -outform DER -out /run/cert.der")
@@ -214,9 +221,23 @@ with subtest("a switch in between is refused and stays in the profile; the way b
     t.assertIn("the firmware keeps its platform key", rekey(refused_by_the_firmware())[1])
     t.assertEqual(machine.succeed(f"ls -d {PROFILE}-*-link").split(), [f"{PROFILE}-2-link"])
 
+with subtest("the platform key deleted, the new keys not in, and a switch, which passes: the way back, and what the banner says until the old keys are in"):
+    delete_platform_key()
+    t.assertEqual((nixos_rebuild(SYSTEMS["third"])[0], generations_on_esp()), (0, {"2", "3"}))
+    rc, out = rekey("phylactery-sb-rekey --undo")
+    t.assertEqual((rc, "systemctl restart secureboot-enroll" in out, current(), generations_on_esp()), (0, True, "2", {"2"}), out)
+    machine.execute("systemctl restart tpm-unlock-status; systemctl restart phylactery-console-status")
+    t.assertIn("NO PLATFORM KEY", machine.succeed("cat /etc/issue.d/phylactery.issue"))
+    machine.succeed("systemctl start phylactery-status")
+    t.assertEqual(machine.succeed("jq -r '.unlock | .stage, .secure_boot' /run/phylactery/status.json").split(), ["boot1_enroll_failed", "off_setup_mode"])
+    machine.succeed("systemctl restart secureboot-enroll")
+    t.assertNotIn(PROMPT, power_on())
+    t.assertEqual(booted(), SYSTEMS["second"])
+    machine.succeed(f"systemctl is-active tpm-unlock-status && printf {RECOVERY} > /run/recovery")
+    t.assertIn("the firmware keeps its platform key", rekey(refused_by_the_firmware())[1])
+
 with subtest("at the firmware screen the platform key is deleted, KEK and db stay; the start after it asks and enrolls"):
-    machine.succeed(f"printf 'keydir: {PKI}/rekey/keys\\nguid: {PKI}/GUID\\n' > /run/sbctl.conf && chattr -i /sys/firmware/efi/efivars/PK-*"
-                    " && sbctl --config /run/sbctl.conf reset 2>&1")
+    delete_platform_key()
     text = power_on(answer=RECOVERY)
     t.assertIn(PROMPT, text)
     print(machine.succeed("journalctl -b -u secureboot-enroll -o cat --no-pager"))

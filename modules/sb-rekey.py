@@ -40,8 +40,9 @@ Interrupted, or power lost:
              starts: bound in the boot of 6, the volumes would be shut at the next one. So 7 waits for another boot.
   in 7       as tpm-enroll says: the passphrase opens everything. Run it again.
   in 8       the leftover rekey.done is deleted by the next run.
-  in --undo  before its exchange of the sets: as after 5. After it, `keys` is the old set again and
-             every image has the old signature: run again, it only deletes the new set.
+  in --undo  before its exchange of the sets: as after 5, or as in 6 when the platform key is gone. A switch in
+             setup mode signs with the new key alone, so every image gets both signatures again first. After the
+             exchange `keys` is the old set and every image has the old signature: run again, it only deletes the new set.
 A switch that was refused stays in the system profile, as its current generation, without an image on
 the ESP: nixos-rebuild changes the profile before it asks here. So what is signed is the generation
 that runs (/run/booted-system), and the profile is taken back to it.
@@ -631,8 +632,11 @@ def undo(m):
         require_esps(m)
         run(m.way_back())
         run(["sync", "-f", m.profile.parent])
+        link = m.profile.parent / os.readlink(m.profile)
+        # Before the exchange, as in the first run: a switch in setup mode left an image, and maybe a boot loader, with the new signature alone.
+        write_esps(m, stage(m, link, m.other, also=m.keys))
         exchange(m)
-        write_esps(m, stage(m, m.profile.parent / os.readlink(m.profile), m.keys))
+        write_esps(m, stage(m, link, m.keys))
     # Not exchanged yet, or not any more: every image on the ESP has the old signature.
     forget(m)
     print("Back to the old keys; the new ones are deleted. The generation that runs starts with the old keys. "
