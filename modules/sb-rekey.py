@@ -27,7 +27,8 @@ Interrupted, or power lost:
              Files are replaced by a rename, and nothing is removed before all are there.
   after 5    the same: the firmware holds the old keys and the images their signature, PCR 7 has not
              changed, so the TPM still opens the volumes. No image may be signed in this state,
-             it would carry the new signature alone: `--check-switch` refuses.
+             it would carry the new signature alone: `--check-switch` refuses until the firmware
+             has the new keys or is in setup mode, where they go in.
   after the firmware screen  every start asks for the recovery passphrase until 6 is done.
   in 6       as tpm-enroll says: the passphrase opens everything. Run it again.
   in 7       the leftover rekey.done is deleted by the next run.
@@ -123,7 +124,7 @@ def certificates(data):
     while off < len(data):
         size, header, entry = (int.from_bytes(data[off + n:off + n + 4], "little") for n in (16, 20, 24))
         if size < 28 or entry < 17 or off + size > len(data):
-            raise Failure(f"a Secure Boot variable was not understood at byte {off}")
+            raise Failure(f"a Secure Boot variable was not understood at byte {off}. Nothing was changed.")
         if data[off:off + 16] == X509:
             for pos in range(off + 28 + header, off + size - entry + 1, entry):
                 found.add(data[pos + 16:pos + entry])
@@ -136,6 +137,7 @@ class Machine:
         self.pki, self.profile = Path(cfg["pki"]), Path(cfg["profile"])
         self.esps = [Path(e) for e in cfg["esps"]]
         self.install, self.volumes, self.db_key = cfg["install"], cfg["volumes"], cfg["db_key"]
+        self.db_cert = Path(cfg["db_cert"])
         self.marker = Path(cfg["marker"])   # on a machine whose keys signed a lab image
         self.efivars, self.run_dir = Path(cfg.get("efivars", "/sys/firmware/efi/efivars")), Path(cfg.get("run", "/run"))
         self.keys, self.rekey = self.pki / "keys", self.pki / "rekey"
@@ -147,26 +149,31 @@ class Machine:
             return None
         return fingerprint(self.keys) == (self.rekey / "new").read_text().strip()
 
-    def boolean(self, name):
-        path = self.efivars / f"{name}-{HIERARCHY['PK']}"
+    def variable(self, name):
+        """The value of a firmware variable; None: there is none of this name."""
+        path = self.efivars / f"{name}-{HIERARCHY.get(name, HIERARCHY['PK'])}"
         try:
-            return path.read_bytes()[4] == 1
-        except (OSError, IndexError) as e:
-            raise Failure(f"the firmware variable {path} was not read: {e!r}") from e
+            return path.read_bytes()[4:]   # after the attributes
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            raise Failure(f"the firmware variable {path} was not read: {e}. Nothing was changed.") from e
+
+    def boolean(self, name, absent=None):
+        value = self.variable(name)
+        if value is None and absent is not None:
+            return absent
+        if value is None or len(value) != 1:
+            raise Failure(f"the firmware variable {name} in {self.efivars} holds {value!r}, not one byte (None: it is not there; efivarfs is not "
+                          "mounted, or this is a BIOS boot). Nothing was changed.")
+        return value == b"\1"
+
+    def db_holds(self, pem):
+        return der(pem) in certificates(self.variable("db") or b"")
 
     def enrolled(self, keys):
         """Which of PK, KEK and db hold the certificate of this set."""
-        held = []
-        for name, guid in HIERARCHY.items():
-            try:
-                data = (self.efivars / f"{name}-{guid}").read_bytes()[4:]
-            except FileNotFoundError:
-                continue   # cleared
-            except OSError as e:
-                raise Failure(f"the firmware variable {name} was not read: {e}") from e
-            if der(keys / name / f"{name}.pem") in certificates(data):
-                held.append(name)
-        return held
+        return [name for name in HIERARCHY if der(keys / name / f"{name}.pem") in certificates(self.variable(name) or b"")]
 
     def links(self):
         """{number: link} of the system profile."""
@@ -214,6 +221,11 @@ def facts(system):
     return dict(line.split("=", 1) for line in text.splitlines())
 
 
+def is_lab(system):
+    """Does it, or a specialisation of it, open a shell in the initrd?"""
+    return any(facts(s).get("lab") == "1" for s in (Path(system), *Path(system).glob("specialisation/*")))
+
+
 def system_of(image):
     """The system that an image starts, from the command line in it; None for a file that is no image."""
     found = re.search(rb"init=(/[^\s\0]+)/init", image.read_bytes())
@@ -253,6 +265,13 @@ def current_generation(m):
     return number, links[number], sorted(set(links) - {number})
 
 
+def other_keys(m):
+    return (f"the firmware's db does not hold {m.db_cert}: an image signed with the keys on this disk does not start here. They are older than the "
+            "firmware's when the root was rolled back, or restored, to before a re-key. Two ways on, in docs/sb-rekey.md, \"The keys on the disk are "
+            f"not the firmware's\": {m.pki} from a copy made after the re-key; or this set into the firmware again, and then the re-key once "
+            "more, because what the first one had shut out starts again.")
+
+
 def require_start(m):
     if m.db_key != str(m.keys / "db/db.key"):
         raise Failure(f"lanzaboote signs with {m.db_key}, not with {m.keys}/db/db.key: this tool does not replace such a key")
@@ -260,8 +279,7 @@ def require_start(m):
         raise Failure("Secure Boot is not enforcing. Finish the enrollment first (docs/install-enrollment-flow.md). Nothing was changed.")
     old = m.keys
     if "db" not in m.enrolled(old):
-        raise Failure(f"the firmware's db does not hold the certificate of {old}/db/db.pem, so these are not the keys "
-                      "that start this machine. Nothing was changed.")
+        raise Failure(f"{other_keys(m)} Nothing was changed.")
     shut, why = m.slots()
     if shut:
         raise Failure(f"the TPM does not open {', '.join(shut)} at the next start{': ' + why if why else ''}. Bring that in order "
@@ -453,11 +471,15 @@ def go_on(m):
             raise Failure(f"after tpm-enroll the TPM still does not open {', '.join(shut)} at the next start{': ' + why if why else ''}. "
                           "The old keys are kept. Run phylactery-sb-rekey again.")
     # Before the old keys go: an interruption in between runs through here again.
-    lab = facts(m.run_dir / "booted-system").get("lab") == "1"
-    if m.marker.exists() and not lab:
-        remove(m.marker)
-        run(["sync", "-f", m.marker.parent])
-        print(f"No image of the lab configuration starts here any more: {m.marker} removed.")
+    if m.marker.exists():
+        if left := lab_left(m):
+            print(f"{m.marker} stays. Signed with the new keys, and of a lab configuration or of a system that is gone: {', '.join(left)}. "
+                  "For a production machine: with a production generation running, replace the keys once more, phylactery-sb-rekey: that shuts them "
+                  "out (docs/sb-rekey.md, \"Lab and production\").")
+        else:
+            remove(m.marker)
+            run(["sync", "-f", m.marker.parent])
+            print(f"No image of the lab configuration starts here any more: {m.marker} removed.")
     forget(m)
     print("""
 The firmware holds the new keys only, every volume is bound to the TPM under them, and the
@@ -465,6 +487,14 @@ old private keys are deleted. Next:
   systemctl reboot                          unattended; that boot checks the volumes
   systemctl status tpm-unlock-status        after it
   new LUKS header backups; destroy the old ones (docs/sb-rekey.md, "After it")""")
+
+
+def lab_left(m):
+    """The lab generations of the profile, and the images of others that are, or may be, a lab system's."""
+    numbers = [n for n, link in sorted(m.links().items()) if is_lab(link)]
+    return [f"generation {n}" for n in numbers] + [
+        str(f) for f in images(m) if not any(f.name.startswith(f"nixos-generation-{n}-") for n in numbers)
+        and facts(system_of(f) or "/").get("lab") != "0"]
 
 
 def forget(m):
@@ -501,33 +531,43 @@ def undo(m):
 
 
 def check_switch(m, system, action):
-    """NixOS runs this before a switch signs or activates anything; exit 1 stops it.
-    A lab image opens the initrd shell. Signed with the keys of a production machine it would open
-    that machine's disks, for as long as the keys are in its firmware."""
-    lab = facts(system).get("lab") == "1"
+    """NixOS runs this before a switch signs or activates anything; exit 1 stops it. What it refuses:
+      an image that the firmware would not start: signed with keys it does not hold;
+      a lab image. It opens the initrd shell: signed with the keys of a production machine it would open
+      that machine's disks, for as long as the keys are in its firmware."""
+    lab, swapped, signs = is_lab(system), m.swapped(), action in ("switch", "boot")
+    # First: every text below ends in a switch. In setup mode the new keys go in at the next start.
+    if signs and swapped and not m.boolean("SetupMode") and not m.db_holds(m.db_cert):
+        raise Failure(f"new Secure Boot keys are on their way into this machine ({m.rekey}). An image signed now would carry the new "
+                      "signature alone, and not start while the firmware does not hold the new keys. Nothing was signed or activated. "
+                      "Run phylactery-sb-rekey: it says what is left to do, and how to go back. Then switch again.")
+    # Not there: nixos-install in a chroot, or a BIOS machine.
+    if signs and m.boolean("SecureBoot", absent=False) and not m.db_holds(m.db_cert):
+        raise Failure(f"{other_keys(m)} Nothing was signed or activated.")
     if lab and not m.marker.exists():
-        raise Failure(f"this is a lab configuration (phylactery.lab: a root shell in the initrd), and this machine is not marked as a lab "
-                      f"machine ({m.marker} is missing). Signed with this machine's keys it would open its disks to anybody at the "
-                      "console. Nothing was signed or activated. Use the configuration without -lab. An installer run with "
-                      "PHYLACTERY_LAB=1 makes a lab machine. If a lab image was signed here before, replace the keys: phylactery-sb-rekey.")
+        raise Failure("this is a lab configuration, a root shell in the initrd (phylactery.lab, or boot.initrd.systemd.emergencyAccess = true, in it or "
+                      f"in a specialisation), and this machine is not marked as a lab machine ({m.marker} is missing). Signed with this machine's "
+                      "keys it would open its disks to anybody at the console. Nothing was signed or activated. Use a configuration without "
+                      "either. An installer run with PHYLACTERY_LAB=1 makes a lab machine. If a lab image was signed here before, replace "
+                      "the keys: phylactery-sb-rekey.")
     if m.marker.exists() and not lab:
         raise Failure(f"this machine is marked as a lab machine ({m.marker}): its keys have signed lab images, which open the initrd "
-                      "shell, and those would go on starting beside a production system. Nothing was signed or activated. The way out "
-                      "is new Secure Boot keys: NIXOS_NO_CHECK=1 nixos-rebuild boot with this configuration, reboot, then "
-                      "phylactery-sb-rekey, which removes the marker at its end (docs/sb-rekey.md).")
-    if action in ("switch", "boot") and not lab:
+                      "shell, and those would go on starting beside a production system. Nothing was signed or activated. The way out " +
+                      ("begins with the end of the re-key that is under way: phylactery-sb-rekey says what is left to do. Then switch again." if swapped else
+                       "is new Secure Boot keys: NIXOS_NO_CHECK=1 nixos-rebuild boot with this configuration, reboot, then "
+                       "phylactery-sb-rekey, which removes the marker at its end (docs/sb-rekey.md). Run it on the machine itself: "
+                       "nixos-rebuild --target-host and scripts/deploy.sh do not pass NIXOS_NO_CHECK on."))
+    if signs and not lab:
         # nixos-rebuild puts a system into the profile before it asks here, and leaves it there.
-        refused = {n: link for n, link in sorted(m.links().items()) if facts(link).get("lab") == "1"}
+        refused = {n: link for n, link in sorted(m.links().items()) if is_lab(link)}
         if refused:
             raise Failure(f"generation {', '.join(map(str, refused))} of the system profile is a lab configuration; this switch would sign it. "
                           "Nothing was signed or activated. Delete it, then switch again:\n     "
                           # nix-env does not delete the current one.
                           + (f"{' '.join(m.nix_env('--set', system))} && " if os.path.realpath(m.profile) in map(os.path.realpath, refused.values()) else "")
                           + " ".join(m.nix_env("--delete-generations", *refused)))
-    if action in ("switch", "boot") and m.swapped():
-        raise Failure(f"new Secure Boot keys are on their way into this machine ({m.rekey}). An image signed now would carry the new "
-                      "signature alone, and not start while the firmware holds the old keys. Nothing was signed or activated. "
-                      "Run phylactery-sb-rekey: it says what is left to do. Then switch again.")
+    if signs and swapped:
+        print("phylactery-sb-rekey: this switch signs with the new Secure Boot keys. The re-key is not finished: phylactery-sb-rekey has to run.", file=sys.stderr)
 
 
 def lock(path, why):

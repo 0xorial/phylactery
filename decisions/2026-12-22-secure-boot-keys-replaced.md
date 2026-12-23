@@ -26,9 +26,14 @@ disks: those from before the volumes were checked, and lab images with an open s
   check. So `--undo` goes by the system of this boot and takes the profile back to it; before, it signed the current generation, and refused.
 - The old private keys are kept until the firmware holds the new ones only and every volume is bound. A firmware that
   still has the old key beside the new one is a failure, not an end.
+- 2026-12-23: a switch passes when its images will start, and that is read from the firmware: its db holds the certificate that the switch signs
+  with, or it is in setup mode. Before, every switch waited for the end of the second run, which needs every disk of the
+  configuration; taking a dead one out of the configuration is a switch. The same test refuses a switch on a root that was rolled back to before the re-key.
 - The order is such that each interruption leaves a machine that starts. The two key sets
   change places in one rename.
-- Lab and production machines do not share keys: `/etc/phylactery/lab`, checked before each switch.
+- Lab and production machines do not share keys: `/etc/phylactery/lab`, checked before each switch. A lab system is one with the open shell, by
+  `phylactery.lab` or by NixOS's own option, also in a specialisation (2026-12-23). The marker goes at the end of a re-key
+  when no lab system is left in the profile or on the ESP: one that is has the new signature.
 
 ## Rejected
 

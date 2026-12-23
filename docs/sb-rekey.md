@@ -63,6 +63,29 @@ cryptsetup luksHeaderBackup <device> --header-backup-file <file>
 Keep them on another machine and destroy the old ones, also where a snapshot or a copy on the other host
 still holds them.
 
+A snapshot or a backup of the root from before the re-key has the old keys. After a rollback or a restore the
+next section applies.
+
+## The keys on the disk are not the firmware's
+
+The root was rolled back, or `/var/lib/sbctl` restored, to before the re-key: the old set is on the
+disk again, the firmware holds the new one. The machine starts as before, since its images have the new
+signature. A switch would sign all of them with the old key, and none would start: `nixos-rebuild switch` and
+`boot` refuse, and `phylactery-sb-rekey` does too. Either put `/var/lib/sbctl` back from a snapshot or a backup
+made after the re-key, or put the set of the disk into the firmware again:
+
+```bash
+systemctl reboot --firmware-setup      # delete the keys, as in the procedure
+                                       # this start asks; secureboot-enroll puts the set of the disk into the firmware
+nixos-rebuild boot --flake <the configuration>    # before the next reboot: signs the images with this set
+systemctl reboot                       # asks
+tpm-enroll --force                     # asks
+systemctl reboot                       # unattended
+phylactery-sb-rekey                    # the whole procedure once more
+```
+
+The last line belongs to it: with the old set back in the firmware every image that the re-key had shut out starts here again.
+
 ## Interrupted
 
 No state needs more than the recovery passphrase and the firmware setup.
@@ -74,7 +97,8 @@ No state needs more than the recovery passphrase and the firmware setup.
 | after the first run, before the firmware setup | starts unattended; `nixos-rebuild switch` and `boot` refuse | the firmware setup, or back: `phylactery-sb-rekey --undo` |
 | a switch was refused | as before; the refused system is the profile's current generation and not on the ESP | the same: `--undo` takes the profile back; before a first run the tool names the `nix-env` command that does |
 | the firmware is in setup mode, the new keys did not go in | asks at every start; Secure Boot is off | `journalctl -b -u secureboot-enroll`, `systemctl restart secureboot-enroll`, reboot |
-| the new keys are in, the second run is still to come | asks at every start | `phylactery-sb-rekey` |
+| the new keys are in, the second run is still to come | asks at every start; `nixos-rebuild` works again | `phylactery-sb-rekey` |
+| the same, and a disk is dead | asks at every start | replace the disk, or take it out of the configuration and switch ([add-mirror-disk.md](add-mirror-disk.md)); then `phylactery-sb-rekey` |
 | in the second run | asks, or starts unattended when `tpm-enroll` was through | `phylactery-sb-rekey` |
 
 `--undo` signs the generation that runs with the old keys alone, makes it the profile's current one again
@@ -86,7 +110,8 @@ Nothing was bound and the old private keys are kept: delete the keys in the firm
 
 ## Lab and production
 
-A lab configuration (`phylactery.lab`, the `<host>-<system>-lab` ones) has an open root shell in the initrd. Signed with
+A lab configuration has an open root shell in the initrd: `phylactery.lab` (the `<host>-<system>-lab` ones), or
+`boot.initrd.systemd.emergencyAccess = true`, also in a specialisation. Signed with
 the keys of a production machine, it opens that machine's disks. `/etc/phylactery/lab` marks a machine
 whose keys sign lab images; `PHYLACTERY_LAB=1 installer` writes it. Checked before a switch signs or activates anything:
 
@@ -98,7 +123,8 @@ whose keys sign lab images; `PHYLACTERY_LAB=1 installer` writes it. Checked befo
 A refused configuration stays in the system profile. A lab one there is refused at the next switch as
 well, with the command that deletes it.
 
-From lab to production, with new keys as the last step:
+From lab to production, with new keys as the last step. On the machine itself: `nixos-rebuild --target-host` and
+`scripts/deploy.sh` do not pass `NIXOS_NO_CHECK` on, and the switch is refused again.
 
 ```bash
 NIXOS_NO_CHECK=1 nixos-rebuild boot --flake <the production configuration>
@@ -106,4 +132,8 @@ systemctl reboot
 phylactery-sb-rekey                    # the procedure above; its second run removes the marker
 ```
 
-`NIXOS_NO_CHECK=1` leaves out NixOS's other checks before a switch too.
+`NIXOS_NO_CHECK=1` leaves out NixOS's other checks before a switch too, and with them the one that keeps an image off the
+ESP that would not start: not while a re-key is under way.
+
+The marker stays when the second run finds a lab generation in the profile or a lab image on the ESP: that one has the
+new signature. The run names them. With a production generation running, `phylactery-sb-rekey` from the start shuts them out.

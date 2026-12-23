@@ -278,9 +278,14 @@
           lvm = map (lib.hasInfix "activation/auto_activation_volume_list = []")
             [ c.boot.initrd.systemd.contents."/etc/lvm/lvm.conf".text c.environment.etc."lvm/lvm.conf".text ];
         };
+        # A shell in the initrd makes a lab system, whichever option opened it (modules/sb-rekey.py).
+        lab = c: lib.hasInfix "lab=1" c.system.systemBuilderCommands;
         want = root: { inherit root; failed = [ ]; lvm = [ true true ]; };
-        found = { own = facts own; terra = facts (eval "terra" { }); luna = facts (eval "luna" { }); };
-        expected = { own = want "sys/root"; terra = want "/dev/disk/by-vdev/sys-crypt"; luna = want "/dev/disk/by-vdev/sys-crypt"; };
+        luna = eval "luna" { };
+        found = { own = facts own; terra = facts (eval "terra" { }); luna = facts luna;
+          lab = map lab [ luna (eval "luna" { phylactery.lab = true; }) (eval "luna" { boot.initrd.systemd.emergencyAccess = lib.mkForce true; }) ]; };
+        expected = { own = want "sys/root"; terra = want "/dev/disk/by-vdev/sys-crypt"; luna = want "/dev/disk/by-vdev/sys-crypt";
+          lab = [ false true true ]; };
       in if found == expected then pkgs.writeText "phylactery-consumer-evaluation" (builtins.toJSON found)
         else throw "consumer-evaluation: found ${builtins.toJSON found}, expected ${builtins.toJSON expected}";
 

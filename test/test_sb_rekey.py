@@ -8,8 +8,9 @@ that moment refuses, or no key set in <pki>/keys; a run that does not finish wha
 began; anything changed after a refusal, a wrong passphrase or an answer that is not yes; an old
 image, generation or private key left at the end; the old key left in the firmware taken for
 a finished re-key; the old keys deleted before the firmware has the new ones or before the volumes are
-bound; a switch let through while the images need both signatures; no way back after a switch that was
-refused.
+bound; a switch let through while the images need both signatures, or with keys that the firmware does
+not hold; one refused that would start; no way back after a switch that was refused; a lab machine taken for
+a production one while a lab image with the new signature is there.
 With real firmware, a TPM and lanzaboote: test/secureboot-rekey.py.
 Usage: pytest test_sb_rekey.py; env SB_REKEY (the tool), EFI_BINARY (any PE image to sign)
 """
@@ -46,7 +47,7 @@ def key_set(where):
 @pytest.fixture(scope="session")
 def key_sets(tmp_path_factory):
     d = tmp_path_factory.mktemp("sets")
-    for name in ("old", "new"):
+    for name in ("old", "new", "third"):
         key_set(d / name)
     return d
 
@@ -84,8 +85,8 @@ def signed_by(image, keys):
 
 
 STUBS = {
-    # The new set comes ready-made: three RSA keys take seconds.
-    "sbctl": 'mkdir -p "$(dirname "$3")"; cp -r "$SETS/new" "$3"',
+    # The new sets come ready-made: three RSA keys take seconds.
+    "sbctl": 'mkdir -p "$(dirname "$3")"; s=new; [ "$(cat "$ROOT/pki/keys/db/db.pem")" != "$(cat "$SETS/new/db/db.pem")" ] || s=third; cp -r "$SETS/$s" "$3"',
     "findmnt": '[ ! -e "$ROOT/no-esp" ]',
     # lzbt install --public-key P --private-key K TREE LINK...: the entries of these generations, and no
     # other file of lanzaboote's stays. An entry's name depends on the system and the key: one
@@ -275,7 +276,7 @@ class Box:
         path = self.efi / f"db-{GUID['db']}"
         off = not (self.efi / f"SecureBoot-{GUID['PK']}").read_bytes()[4]
         db = tool.certificates(path.read_bytes()[4:]) if path.exists() else set()
-        ok = lambda f: off or any(signed_by(f, self.sets / s) for s in ("old", "new") if tool.der(self.sets / s / "db/db.pem") in db)  # noqa: E731
+        ok = lambda f: off or any(signed_by(f, self.sets / s) for s in ("old", "new", "third") if tool.der(self.sets / s / "db/db.pem") in db)  # noqa: E731
         return all(ok(self.esp / "EFI" / f) for f in ("BOOT/BOOTX64.EFI", "systemd/systemd-bootx64.efi")) \
             and any(ok(p) for p in (self.esp / "EFI/Linux").glob(f"nixos-generation-{number}-*.efi"))
 
@@ -468,7 +469,7 @@ def test_refusals_change_nothing(box):
     box.firmware(box.sets / "old", sb=0)
     refused("Secure Boot is not enforcing")
     box.firmware(box.sets / "new", sb=1)
-    refused("does not hold the certificate")
+    refused("rolled back, or restored, to before a re-key")
     box.firmware(box.sets / "old", sb=1)
     assert box.main() == (0, "")
     box.firmware(box.sets / "new", sb=1)
@@ -544,17 +545,62 @@ def test_the_way_back_in_setup_mode(box, capsys):
     assert box.starts()
 
 
-def test_a_switch_waits_for_the_end(box):
+def test_a_switch_waits_for_the_firmware(box, capsys):
+    """Refused while its image would not start, and no longer: a dead disk is taken out of the configuration by
+    a switch, and the second run needs every disk of the configuration."""
     assert box.nixos_rebuild(box.built("g5")) is None
+    assert box.main()[1].startswith("generation 5 is the current one") and box.main("--undo")[0] == 1
     box.boot(box.built("g5"))
     assert box.main() == (0, "")
-    for action in ("switch", "boot"):
-        assert "Run phylactery-sb-rekey" in box.nixos_rebuild(box.built("g6"), action)
+    for sb in (1, 0):   # 0: switched off, and the old keys are still in the firmware
+        box.firmware(box.sets / "old", sb=sb)
+        for action in ("switch", "boot"):
+            assert "Run phylactery-sb-rekey" in box.nixos_rebuild(box.built("g6"), action)
     assert box.main("--check-switch", str(box.built("g6")), "test") == (0, "")   # signs nothing
+    capsys.readouterr()
+    box.firmware(sb=0, setup=1)
+    assert box.nixos_rebuild(box.built("g6")) is None and "phylactery-sb-rekey has to run" in capsys.readouterr().err
     box.firmware(box.sets / "new", sb=1)
-    assert "Run phylactery-sb-rekey" in box.nixos_rebuild(box.built("g6"))
+    assert box.starts(6) and box.nixos_rebuild(box.built("g7")) is None and box.starts(7)
     assert box.main() == (0, "")
-    assert box.nixos_rebuild(box.built("g6")) is None and box.starts(6)
+    capsys.readouterr()
+    assert box.nixos_rebuild(box.built("g8")) is None and box.starts(8) and capsys.readouterr().err == ""
+
+
+def test_a_root_from_before_the_re_key(box, capsys):
+    """Rolled back, or restored: the old set is on the disk again, and the firmware holds the new one."""
+    def disk_has(name):
+        shutil.rmtree(box.pki / "keys")
+        shutil.copytree(box.sets / name, box.pki / "keys")
+    assert box.main() == (0, "")
+    box.firmware(box.sets / "new", sb=1)
+    assert box.main() == (0, "")
+    disk_has("old")
+    for action in ("switch", "boot"):
+        why = box.nixos_rebuild(box.built("g5"), action)
+        assert why and "does not hold" in why and "rolled back" in why and "NIXOS_NO_CHECK" not in why and box.starts()
+    assert box.main("--check-switch", str(box.built("g5")), "test") == (0, "")
+    rc, again = box.main()
+    assert rc == 1 and "rolled back" in again and "docs/sb-rekey.md" in again
+    # one way on: the newer set from a copy
+    disk_has("new")
+    assert box.nixos_rebuild(box.built("g5")) is None and box.starts(5)
+    # the other one: through the firmware screen with the old set, which starts the old images again
+    disk_has("old")
+    box.firmware(sb=0, setup=1)
+    box.firmware(box.pki / "keys", sb=0)        # secureboot-enroll
+    assert box.nixos_rebuild(box.built("g6")) is None
+    box.firmware(box.pki / "keys", sb=1)
+    assert box.starts(box.current()) and signed_by(box.saved, box.pki / "keys")
+
+
+def test_an_install_has_no_firmware_to_ask(box):
+    """nixos-install runs the check in a chroot; a BIOS machine has no such variables."""
+    box.firmware(box.sets / "new", sb=0)
+    assert box.nixos_rebuild(box.built("g5")) is None
+    for path in box.efi.iterdir():
+        path.unlink()
+    assert box.nixos_rebuild(box.built("g6")) is None
 
 
 def test_lab_and_production_do_not_share_keys(box):
@@ -569,6 +615,8 @@ def test_lab_and_production_do_not_share_keys(box):
     assert switch(production) == "passed"              # no marker: every install so far
     for action in ("switch", "boot", "test"):
         assert "not marked as a lab machine" in switch(lab, action) and "phylactery-sb-rekey" in switch(lab, action)
+    # A specialisation is an entry of its own.
+    assert "not marked as a lab machine" in switch(box.built("debug", firstboot=LAB))
     assert box.nixos_rebuild(lab) and box.current() == 5
     why = box.nixos_rebuild(production, "boot")        # this one would sign what stayed in the profile
     box.sh(re.search(r"nix-env .*", why)[0])
@@ -581,6 +629,39 @@ def test_lab_and_production_do_not_share_keys(box):
     box.firmware(box.sets / "new", sb=1)
     assert box.main() == (0, "") and not (box.root / "lab").exists()
     assert switch(production) == "passed"
+
+
+@pytest.mark.parametrize("left", ["in the profile", "on the ESP", "on the ESP, its system collected"])
+def test_from_lab_to_production_in_mid_re_key(box, capsys, left):
+    """The other order than the documented one: the production configuration comes when the lab one has been
+    signed with the new keys."""
+    lab, production = box.built("lab", LAB), box.built("g6")
+    (box.root / "lab").touch()
+    assert box.nixos_rebuild(lab) is None
+    box.boot(lab)
+    assert box.main() == (0, "")
+    for names, action in ((["old"], "switch"), (["old"], "test"), (["new"], "switch")):
+        box.firmware(*(box.sets / n for n in names), sb=1)
+        why = box.nixos_rebuild(production, action)
+        assert why and "phylactery-sb-rekey" in why and "NIXOS_NO_CHECK" not in why, why
+    box.nixos_rebuild(production, check=False)      # done all the same
+    box.boot(production)
+    if left != "in the profile":
+        box.sh(f"nix-env --profile {box.profiles}/system --delete-generations 5")
+    if "collected" in left:
+        for image in (box.esp / "EFI/Linux").glob("nixos-generation-5-*"):
+            image.write_bytes(image.read_bytes().replace(b"nixos-system-lab", b"nixos-system-gon"))
+    capsys.readouterr()
+    assert box.main() == (0, "")
+    said = capsys.readouterr().out
+    assert (box.root / "lab").exists() and ("generation 5" if left == "in the profile" else "nixos-generation-5-") in said and "once more" in said, said
+    # Once more, and the lab images are shut out.
+    lab_image = box.root / "lab.efi"
+    shutil.copy(next((box.esp / "EFI/Linux").glob("nixos-generation-5-*")), lab_image)
+    assert box.main() == (0, "") and not [i for i in box.images() if "generation-5" in i]
+    box.firmware(box.sets / "third", sb=1)
+    assert box.main() == (0, "") and not (box.root / "lab").exists() and not signed_by(lab_image, box.pki / "keys")
+    assert box.nixos_rebuild(box.built("g7")) is None and box.starts(box.current())
 
 
 def test_a_lab_machine_stays_one(box):
