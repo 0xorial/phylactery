@@ -82,6 +82,15 @@ def boot_target(patterns, answer=None, timeout=300):
     return read_console(patterns, answer, timeout)
 
 
+def console():
+    """What this boot has shown. The kernel writes to the console too, also into the middle of
+    a line that a program is writing: such a message goes before the line it broke."""
+    text, before = machine.get_console_log(), None
+    while text != before:
+        before, text = text, re.sub(r"(?m)^([^\n]+?)(\[ *\d+\.\d{6}\] (?![^\s\[]+\[\d+\]: )[^\n]*\n)", r"\2\1", text)
+    return text
+
+
 def read_console(patterns, answer=None, timeout=300):
     """Reads the console of this boot until one of `patterns`, or until the machine is
     off. `answer` is typed every 4 s once a prompt is up, and not into emergency mode: there
@@ -89,7 +98,7 @@ def read_console(patterns, answer=None, timeout=300):
     typed, end = time.monotonic(), time.monotonic() + timeout
     while time.monotonic() < end:
         gone = machine.process.poll() is not None   # switched off, or a panic
-        text = machine.get_console_log()
+        text = console()
         if gone or any(re.search(p, text) for p in patterns):
             return text
         if answer and prompt_is_up(text) and time.monotonic() - typed > 4:
@@ -99,7 +108,7 @@ def read_console(patterns, answer=None, timeout=300):
             except BrokenPipeError:
                 continue   # it went off since the check above; the next round returns
         time.sleep(0.5)
-    text = machine.get_console_log()
+    text = console()
     raise NoEnd(f"none of {patterns} within {timeout} s; the end of the console:\n{text[-4000:]}", text)
 
 
@@ -112,7 +121,7 @@ def prompt_waits():
     longer than systemd waits for a device."""
     read_console([PROMPT, LOCKED, STOP])
     time.sleep(LAYOUT["deviceTimeout"] + 20)
-    text = machine.get_console_log()
+    text = console()
     assert machine.process.poll() is None, "the machine went off at the passphrase prompt:\n" + text[-3000:]
     assert prompt_is_up(text) and STOP not in text, "the passphrase prompt is gone:\n" + text[-3000:]
 
@@ -168,7 +177,7 @@ def after_attack(text):
         while machine.process.poll() is None:
             assert time.monotonic() < end, "the machine is still on, 60 s after THE BOOT STOPS HERE"
             time.sleep(0.5)
-        text = machine.get_console_log()
+        text = console()
     if machine.process.poll() is None:
         machine.crash()
     else:

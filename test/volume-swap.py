@@ -325,7 +325,7 @@ def starts_with_passphrase(state):
 def _():
     label(GONE, "gone")
     starts_with_passphrase("disk_missing")
-    t.assertIn(f"NO DISK for: {GONE}-crypt, /dev/disk/by-partlabel/{GONE}", machine.get_console_log())
+    t.assertIn(f"NO DISK for: {GONE}-crypt, /dev/disk/by-partlabel/{GONE}", console())
     off()
     start_attacker_os()
     choose_firstboot_entry()
