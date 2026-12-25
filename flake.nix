@@ -84,6 +84,28 @@
       modules = [ (hostModule name) (siteModule name) revisionModule { phylactery.lab = lab; } ] ++ modules;
     };
 
+    # The part of this tree that the ISO carries (/etc/nixos-installer): ONLY the files the
+    # installer's `nix build .#nixosConfigurations.<host>` needs. With `./.` any change
+    # (scripts/, test/, docs/, README) rebuilt the ISO. The e2e installs a system built
+    # outside the guest and never evaluates this copy: the check installer-source does.
+    installerSource = lib.fileset.toSource {
+      root = ./.;
+      fileset = lib.fileset.unions [
+        ./flake.nix
+        ./flake.lock
+        ./modules
+        ./keys
+        ./bootstrap
+        # modules/status.nix builds its package from here; the page and the tests are not in it.
+        (lib.fileset.difference ./status (lib.fileset.unions [ ./status/web ./status/tests ]))
+        # hosts/ WITHOUT the per-host disks.json: the e2e bakes those (virtio-disk1/2) and
+        # they must NOT enter the ISO, or the ISO rebuilds per host and stops being shared.
+        # The installer writes disks.json at install time (non-hermetic), and the hermetic
+        # path uses the pre-built closure, so the ISO never needs it.
+        (lib.fileset.fileFilter (f: f.name != "disks.json") ./hosts)
+      ];
+    };
+
     # Host names
     hosts = [ "terra" "luna" ];
     
@@ -131,27 +153,7 @@
         modules = [
           ./bootstrap/iso.nix
           {
-            # Embed the flake source into the ISO — but ONLY the files the
-            # installer's `nix build .#nixosConfigurations.<host>` actually
-            # needs. Embedding `./.` made ANY repo change (scripts/, test/,
-            # docs/, README) rebuild the ISO; this allowlist scopes rebuilds
-            # to changes that genuinely alter the installed system.
-            environment.etc."nixos-installer".source = lib.fileset.toSource {
-              root = ./.;
-              fileset = lib.fileset.unions [
-                ./flake.nix
-                ./flake.lock
-                ./modules
-                ./keys
-                ./bootstrap
-                # hosts/ WITHOUT the per-host disks.json: the e2e bakes those
-                # (virtio-disk1/2) and they must NOT enter the ISO, or the ISO
-                # rebuilds per host and stops being shared. The installer writes
-                # disks.json at install time (non-hermetic), and the hermetic
-                # path uses the pre-built closure, so the ISO never needs it.
-                (lib.fileset.fileFilter (f: f.name != "disks.json") ./hosts)
-              ];
-            };
+            environment.etc."nixos-installer".source = installerSource;
           }
         ];
       }).config.system.build.isoImage;
@@ -308,6 +310,24 @@
         bash ${./test/config-volume-test.sh} ${./bootstrap/config-volume.sh}
         touch $out
       '';
+
+      # Evaluation only: both hosts from the files on the ISO and nothing else, as the
+      # installer does it. status/ was not among them, and the first install on hardware
+      # stopped after the disk was partitioned (#32).
+      installer-source = let
+        onIso = (import "${installerSource}/flake.nix").outputs (inputs // {
+          self = onIso // { outPath = installerSource; };
+        });
+        toplevel = name: (onIso.lib.mkHost {
+          inherit system name;
+          modules = [ {
+            phylactery.disks.disk1 = "virtio-test";
+            phylactery.wifi.enable = true;
+            users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA evaluation" ];
+          } ];
+        }).config.system.build.toplevel.drvPath;
+      in pkgs.writeText "phylactery-installer-source"
+        (lib.concatMapStrings (name: builtins.unsafeDiscardStringContext (toplevel name) + "\n") hosts);
 
       # Evaluation only. A consumer with a disk layout of its own, a ZFS root on two disks:
       # the host module leaves its root device alone, and no assertion fails. And LVM starts
