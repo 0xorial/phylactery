@@ -6,10 +6,8 @@
 { pkgs, lib, modulesPath, bareMetal ? false, ... }: 
 
 let
-  # Shared with installer.sh (which sources it) and run by the boot unit below.
-  # Bound here because a systemd unit's PATH does not include the system
-  # profile, so the unit must reference the store path, not `config-volume`.
-  configVolume = pkgs.writeShellScriptBin "config-volume" (builtins.readFile ./config-volume.sh);
+  # Shared with installer.sh (which sources it) and run by a boot unit (config-network.nix).
+  configVolume = import ./config-volume.nix pkgs;
 
   # What a disk holds, and the partitions beside it (#29). installer.sh calls it.
   partitions = pkgs.writeShellScriptBin "phylactery-partitions" ''
@@ -44,6 +42,7 @@ in
 {
   imports = [
     "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix"
+    ./config-network.nix   # static address and Wi-Fi from the config volume
   ];
 
   # Strip documentation
@@ -100,7 +99,6 @@ in
   # Network
   networking.useDHCP = lib.mkForce true;
   networking.networkmanager.enable = lib.mkForce false;
-  networking.wireless.enable = lib.mkForce false;
   
   # Packages
   environment.systemPackages = lib.mkForce (with pkgs; [ 
@@ -109,6 +107,7 @@ in
     coreutils util-linux parted e2fsprogs dosfstools cryptsetup lvm2 zfs openssl
     efibootmgr
     openssh   # ssh-keygen, to show the fingerprint of an admin.pub override
+    wpa_supplicant   # wpa_cli, to say why there is no Wi-Fi
     (writeShellScriptBin "installer" (builtins.readFile ./installer.sh))
     configVolume
     partitions
@@ -123,25 +122,6 @@ in
   # Flakes
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   
-  # Config volume: if removable media carries a phylactery.conf with `ip=`,
-  # bring that static address up so a headless install is reachable where
-  # there is no DHCP. No volume or no `ip=` is a no-op. Not ordered before
-  # sshd on purpose: sshd binds 0.0.0.0, so an address added afterwards is
-  # served just the same - and holding sshd behind the volume scan made the
-  # installer menu appear before sshd was listening (the e2e's shim injection
-  # then found nothing to connect to). See bootstrap/config-volume.sh.
-  systemd.services.phylactery-config-network = {
-    description = "Static network from the Phylactery config volume";
-    wantedBy = [ "multi-user.target" ];
-    after = [ "systemd-udevd.service" "local-fs.target" ];
-    path = with pkgs; [ bash util-linux iproute2 coreutils gnugrep gawk ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-    };
-    script = "exec ${configVolume}/bin/config-volume installer-network";
-  };
-
   # Auto-login root and run the operator console on the consoles a person or a
   # harness actually sits at. Each is a drop-in over the stock getty instance
   # (which would otherwise auto-login the unprivileged `nixos` user and show

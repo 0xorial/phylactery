@@ -16,6 +16,7 @@
     ./sb-rekey.nix
     ./tpm-unlock.nix
     ./status.nix
+    ./wifi.nix
   ];
   
   # Note: secure-boot.nix sets boot.loader.systemd-boot.enable = false

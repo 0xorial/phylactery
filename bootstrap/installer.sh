@@ -285,6 +285,8 @@ wait_for_network() {
     max=$((max - 1))
   done
   echo "Warning: no network after 30s, continuing anyway."
+  # The volume says it when its Wi-Fi settings cannot work (2); without Wi-Fi in it (1), nothing.
+  if cv_mount > /dev/null && cv_wifi; then cv_wifi_report; fi
 }
 
 show_disks() {
@@ -549,6 +551,7 @@ do_install() {
   # take effect without an ISO rebuild. Validated BEFORE any disk is touched:
   # a bad admin.pub would install a box nobody can log into.
   CV_USED=0
+  CV_WIFI_NAME=""
   if cv_dev="$(cv_mount)"; then
     echo_info "Config volume found on $cv_dev"
     if [ -f "$CV_MNT/admin.pub" ]; then
@@ -570,6 +573,14 @@ do_install() {
         LOCAL_CACHE="$cv_cache"
         echo_info "Local cache from the config volume: http://$LOCAL_CACHE"
       fi
+      wifi_rc=0
+      cv_wifi || wifi_rc=$?
+      case "$wifi_rc" in
+        0) echo_info "Wi-Fi from the config volume, for the installed system too: $CV_WIFI_NAME" ;;
+        1) ;;   # no Wi-Fi in the file
+        *) echo_err "The Wi-Fi settings on the config volume cannot work (above) - refusing to install with them. The disks were not touched."
+           exit 1 ;;
+      esac
       cv_write_site_nix "$host" "$FLAKE_DIR"
       echo_info "Site settings from the config volume (hosts/$host/site.nix):"
       sed 's/^/    /' "$FLAKE_DIR/hosts/$host/site.nix"
@@ -669,6 +680,10 @@ download-buffer-size = 67108864"
   [ "${CV_USED:-0}" = 1 ] && [ -f "$FLAKE_DIR/hosts/$host/site.nix" ] \
     && install -m644 "$FLAKE_DIR/hosts/$host/site.nix" /mnt/etc/phylactery/site.nix
   echo_info "Saved disks.json${CV_USED:+ and site.nix} to /etc/phylactery on the installed system."
+  if [ -n "$CV_WIFI_NAME" ]; then
+    cv_write_wifi_conf "/mnt/$CV_WIFI_CONF" || { echo_err "Writing /mnt/$CV_WIFI_CONF failed (above): the installed system would have no Wi-Fi."; exit 1; }
+    echo_info "Wrote the Wi-Fi $CV_WIFI_NAME to /$CV_WIFI_CONF on the installed system."
+  fi
 
   # Stage the first-boot key on the (unencrypted) ESP. The initrd reads it from
   # there to unlock unattended; after binding the TPM, tpm-auto-enroll removes its

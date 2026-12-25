@@ -130,6 +130,13 @@ partition with the same label works too. At its root:
 | `admin.pub` | Replaces `keys/admin.pub` - the SSH key(s) that can log into the installed box. Validated before any disk is touched. |
 | `phylactery.conf` | `ip=192.168.1.10/24`, `gateway=`, `dns=192.168.1.1 1.1.1.1`, `interface=` (optional) - static network for **both** the installer ISO (so it is reachable headless without DHCP) and the installed system. `enroll_microsoft_keys=yes` for firmware whose option ROMs need Microsoft's UEFI CA. `cache=<mac-ip>:15959` points the install at `./scripts/serve-cache.sh` running on the Mac - on real hardware the default guess (the gateway) is the router, not the Mac. |
 
+**Wi-Fi:** `wifi_name=` and `wifi_password=` in `phylactery.conf` join a WPA2 or WPA3 network,
+for the installer and for the installed system (a cable, where there is one, is used first).
+The value is the rest of the line, a `#` in it included. The password is in plain text on the
+stick; on the installed system it is in `/etc/phylactery/wifi.conf`, for root only, and not in
+the nix store. The machine's Wi-Fi card needs an image built with `FIRMWARE=1`. Without a
+connection the installer says why: no card, name not in range, password refused.
+
 The label is preferred; any filesystem carrying either file works. Values are
 whitelisted, nothing is sourced. The generated `hosts/<host>/site.nix` and
 `disks.json` are saved to `/etc/phylactery/` on the installed system - copy them

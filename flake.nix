@@ -303,6 +303,12 @@
         touch $out
       '';
 
+      # bootstrap/config-volume.sh: the Wi-Fi keys of phylactery.conf (#31).
+      config-volume = pkgs.runCommand "phylactery-config-volume-test" { } ''
+        bash ${./test/config-volume-test.sh} ${./bootstrap/config-volume.sh}
+        touch $out
+      '';
+
       # Evaluation only. A consumer with a disk layout of its own, a ZFS root on two disks:
       # the host module leaves its root device alone, and no assertion fails. And LVM starts
       # no volume group by itself, in the initrd and in the running system.
@@ -335,8 +341,10 @@
         want = root: { inherit root; failed = [ ]; lvm = [ true true ]; };
         luna = eval "luna" { };
         found = { own = facts own; terra = facts (eval "terra" { }); luna = facts luna;
+          wifi = facts (eval "luna" { phylactery.wifi.enable = true; });
           lab = map lab [ luna (eval "luna" { phylactery.lab = true; }) (eval "luna" { boot.initrd.systemd.emergencyAccess = lib.mkForce true; }) ]; };
         expected = { own = want "sys/root"; terra = want "/dev/disk/by-vdev/sys-crypt"; luna = want "/dev/disk/by-vdev/sys-crypt";
+          wifi = want "/dev/disk/by-vdev/sys-crypt";
           lab = [ false true true ]; };
       in if found == expected then pkgs.writeText "phylactery-consumer-evaluation" (builtins.toJSON found)
         else throw "consumer-evaluation: found ${builtins.toJSON found}, expected ${builtins.toJSON expected}";
@@ -464,6 +472,8 @@
       # Volumes swapped on the disk of a signed system (#12), per disk layout.
       // lib.listToAttrs (map (layout: lib.nameValuePair "volume-swap-${layout}"
         (import ./test/volume-swap.nix { inherit pkgs lanzaboote layout; })) [ "luna" "terra" "mirror" ])
+      # The installer on a simulated Wi-Fi (#31).
+      // { wifi = import ./test/wifi.nix { inherit pkgs; }; }
       # The Secure Boot keys replaced (#17).
       // { secureboot-rekey = import ./test/secureboot-rekey.nix { inherit pkgs lanzaboote; }; });
 

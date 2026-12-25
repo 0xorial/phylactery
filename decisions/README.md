@@ -12,6 +12,7 @@ was chosen, what was rejected, the ticket. A superseded decision says
 ## Install
 
 - [2026-12-25 an install goes beside partitions that hold data](2026-12-25-install-beside-data.md) — the installer makes the partitions in the free space, disko never gets the disk; only partitions with phylactery's UUID mark are replaced; #29
+- [2026-12-25 Wi-Fi from the config volume, the password not in the nix store](2026-12-25-wifi-from-the-config-volume.md) — two keys in `phylactery.conf` for the installer and the installed system, a file for root on the machine; #31
 
 ## Disk unlock
 
