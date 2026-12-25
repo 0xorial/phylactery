@@ -184,7 +184,7 @@ def _clear() -> None:
 def op_install(state: StickState) -> None:
     if state.install_found:
         targets = [d["dev"] for d in state.disks if any(LABEL_RE.match(l) for l in d["partlabels"])]
-        print(f"These disks carry a Phylactery install: {', '.join(targets)}. The installer wipes the disks you choose in it.")
+        print(f"These disks carry a Phylactery install: {', '.join(targets)}. The installer asks what to do with each disk you choose in it.")
         typed = input("Type one of those disk names to continue, or Enter to go back: ").strip()
         if typed not in targets:
             print("Not continuing.")

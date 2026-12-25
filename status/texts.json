@@ -182,7 +182,7 @@
     },
     "op": {
       "unlock": { "glyph": null, "text": "Unlock with the recovery passphrase (opens every volume read-only; proves the passphrase)", "next": null },
-      "install": { "glyph": null, "text": "Install the system (opens the installer; wipes the disks you choose, after confirmation)", "next": null },
+      "install": { "glyph": null, "text": "Install the system (opens the installer; erases a disk, or installs beside what it holds, after confirmation)", "next": null },
       "verify_backups": { "glyph": null, "text": "Verify backups (restore the latest snapshot into RAM, compare every file's checksum with the source)", "next": null },
       "shell": { "glyph": null, "text": "Shell (root; type phylactery to come back)", "next": null },
       "reboot": { "glyph": null, "text": "Reboot", "next": null }

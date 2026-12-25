@@ -46,6 +46,13 @@ boot and the TPM-unlock boot - the concrete proof of whether PCR7 is stable or
 "churns". Firmware is overridable (E2E_CODE/E2E_VARS) so the harness can run
 UTM's own edk2 build instead of AAVMF and reproduce UTM's exact behavior.
 
+E2E_BESIDE=1 (#29): the disks are not empty. disk1 has an ext4 partition at its start, whose journal
+is not replayed (so that a read-only mount writes to it) and whose type is that of /home, disk2 a LUKS volume of somebody else in its middle; the installer is told to install beside
+them. The first install is made to fail (its nix-env is killed) and the installer started
+again, which has to let go of what the first one left open and replace its partitions. After
+the install, and again after the TPM-only boot, every byte and the table entry of the two
+partitions is compared with what was written before. Needs sfdisk, cryptsetup and e2fsprogs here.
+
 Run inside the Lima/devcontainer VM via scripts/installer-e2e.sh (which provides
 qemu, swtpm, OVMFFull, sshpass and pexpect). Phase gating: set
 E2E_STOP_AFTER=install|firstboot|sb-enroll|tpm-bind|lifecycle to stop early
@@ -61,6 +68,7 @@ dev VM); the ISO and firmware are copied into it. scripts/vmhost-e2e.sh is the w
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -130,6 +138,8 @@ CODE_USED = STATE / "code.fd" if REMOTE else CODE
 DISK = STATE / "disk1.qcow2"
 DISK2 = STATE / "disk2.qcow2"  # terra is a 2-disk ZFS mirror
 TWO_DISKS = HOST == "terra"
+BESIDE = os.environ.get("E2E_BESIDE", "0") == "1"
+FOREIGN: dict[str, tuple[str, str, str]] = {}  # name -> (disk serial, sha256, sfdisk's entry)
 
 # Which host configuration the test installs. The `-lab` variant matches
 # production except that the initrd emergency shell is open, so a failed unlock
@@ -674,6 +684,8 @@ def serve_local_cache():
     disks = {"disk1": "virtio-disk1"}
     if TWO_DISKS:
         disks["disk2"] = "virtio-disk2"
+    if BESIDE:
+        disks["beside"] = list(disks)
     (REPO / "hosts" / HOST / "disks.json").write_text(
         json.dumps(disks, indent=2) + "\n")
     # With prefetch (scripts/e2e-prefetch.sh) done, both steps are fast no-ops;
@@ -709,6 +721,56 @@ def serve_local_cache():
         stdout=subprocess.DEVNULL, stderr=open(CACHE_LOG, "w"))
 
 
+def foreign_content(kind: str) -> bytes:
+    """The first 128 MiB of a partition of somebody else."""
+    image = STATE / "foreign-content"
+    run(["truncate", "-s", "128M", str(image)])
+    if kind == "luks":
+        run(["cryptsetup", "luksFormat", "-q", "--type", "luks2", "--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000", str(image), "-"],
+            input=b"somebody else's")
+    else:
+        run(["mkfs.ext4", "-q", str(image)])
+        # A transaction in the journal that is not in the file system: jo, jw, jc open it, write and close.
+        run(["debugfs", "-w", "-f", "-", str(image)], input=b"jo\njw -b 5000 /dev/zero\njc\n", stdout=subprocess.DEVNULL)
+        if b"needs_recovery" not in run(["dumpe2fs", "-h", str(image)], capture_output=True).stdout:
+            raise RuntimeError("the ext4 of the test has no journal to replay, so it would not show a mount")
+    content = image.read_bytes()
+    image.unlink()
+    return content
+
+
+def disk_with_data(disk: Path, serial: str, size: str, name: str, entry: str, kind: str) -> None:
+    """A disk with one partition of somebody else, which FOREIGN remembers."""
+    raw = disk.with_suffix(".raw")
+    run(["truncate", "-s", size, str(raw)])
+    run(["sfdisk", "-q", str(raw)], input=f"label: gpt\nname={name}, {entry}\n", text=True)
+    p = json.loads(run(["sfdisk", "--json", str(raw)], capture_output=True, text=True).stdout)["partitiontable"]["partitions"][0]
+    start, length, ends = p["start"] * 512, p["size"] * 512, 64 * 1024 * 1024
+    with open(raw, "r+b") as f:
+        f.seek(start)
+        f.write(foreign_content(kind))
+        f.seek(start + length - ends)
+        f.write(os.urandom(ends))
+        f.seek(start)
+        digest = hashlib.sha256()
+        for at in range(0, length, 1024 * 1024):
+            digest.update(f.read(min(1024 * 1024, length - at)))
+    line = next(ln for ln in run(["sfdisk", "--dump", str(raw)], capture_output=True, text=True).stdout.splitlines() if f'name="{name}"' in ln)
+    FOREIGN[name] = (serial, digest.hexdigest(), " ".join(line[line.index("start="):].split()))
+    run(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", str(raw), str(disk)])
+    raw.unlink()
+    log(f"{serial}: {name}: {FOREIGN[name][2]}, sha256 {digest.hexdigest()[:16]}...")
+
+
+def expect_foreign_untouched(ask, phase: str) -> None:
+    """Each partition of FOREIGN: every byte, and its entry in the partition table."""
+    for name, (serial, sha, entry) in FOREIGN.items():
+        out = " ".join(ask(f"sfdisk --dump /dev/disk/by-id/virtio-{serial} | grep {name}; sha256sum /dev/disk/by-partlabel/{name}").split())
+        if entry not in out or sha not in out:
+            raise RuntimeError(f"{phase}: the partition {name} of {serial} is not as it was. Before: {entry}, sha256 {sha}. Now: {out}")
+        log(f"{phase}: {name} on {serial} untouched: same bytes, same entry")
+
+
 def setup_state() -> None:
     # Fresh slate: stale TPM state or firmware vars would taint the lifecycle.
     if TPM_DIR.exists():
@@ -724,11 +786,18 @@ def setup_state() -> None:
     # luna's disko sizes sys=100G + ESP + store(rest); qcow2 is thin so the
     # large virtual size costs almost nothing until written.
     size = os.environ.get("E2E_DISK_SIZE", "128G")
-    run(["qemu-img", "create", "-f", "qcow2", str(DISK), size],
-        stdout=subprocess.DEVNULL)
-    if TWO_DISKS:  # terra: second disk for the ZFS mirror
-        run(["qemu-img", "create", "-f", "qcow2", str(DISK2), size],
+    if BESIDE:
+        # The type is that of /home, which systemd mounts by itself unless it is told not to (modules/tpm-unlock.nix).
+        disk_with_data(DISK, "disk1", size, "photos",
+                       'start=2048, size=512MiB, type=933AC7E1-2EB4-4F13-B844-0E14E2AEF915, attrs="LegacyBIOSBootable"', "ext4")
+        if TWO_DISKS:
+            disk_with_data(DISK2, "disk2", size, "vault", "start=20GiB, size=256MiB", "luks")
+    else:
+        run(["qemu-img", "create", "-f", "qcow2", str(DISK), size],
             stdout=subprocess.DEVNULL)
+        if TWO_DISKS:  # terra: second disk for the ZFS mirror
+            run(["qemu-img", "create", "-f", "qcow2", str(DISK2), size],
+                stdout=subprocess.DEVNULL)
     if not SSH_KEY.exists():
         run(["ssh-keygen", "-t", "ed25519", "-N", "", "-q", "-f", str(SSH_KEY)])
 
@@ -829,6 +898,75 @@ def wait_iso_ssh(timeout: int = 120) -> None:
     raise RuntimeError("ISO sshd did not come up")
 
 
+def choose_disk(child: pexpect.spawn, beside: str) -> None:
+    """The first disk offered; on one that holds something, the first choice, which is `beside`."""
+    child.expect(r"Select \(1-", timeout=60)
+    child.sendline("1")
+    if BESIDE:
+        child.expect(r"This disk \[1-3\]:", timeout=60)
+        if beside not in child.before:
+            raise RuntimeError(f"the disk's screen does not offer {beside!r}:\n{child.before}")
+        child.sendline("1")
+
+
+def answer_menu(child: pexpect.spawn, beside: str = "") -> None:
+    """The installer's menu, up to the start of the long part."""
+    child.sendline("2" if HOST == "luna" else "1")  # luna single disk
+    choose_disk(child, beside)
+    if HOST == "terra":
+        # terra is single-disk capable now; with a second disk present the
+        # installer asks before using it as the mirror. The e2e tests the mirror.
+        child.expect(r"Add a data mirror disk now\? \(yes/no\):", timeout=60)
+        child.sendline("yes")
+        choose_disk(child, beside)
+    child.expect(r"Continue\? \(yes/no\):", timeout=60)
+    said = child.before
+    if BESIDE == ("ERASED" in said) or any(f"not touched: 1 {name}" not in said for name in FOREIGN):
+        raise RuntimeError(f"what the installer says it will do is not what was chosen:\n{said}")
+    child.sendline("yes")
+
+    log("installer running disko + nixos-install (this pulls from caches)...")
+    if child.expect([r"Installing NixOS", r"The installer exited with code \d+"], timeout=int(os.environ.get("E2E_DISKO_TIMEOUT", "900"))):
+        raise RuntimeError(f"the installer stopped before the install:\n{child.before[-3000:]}")
+
+
+def expect_foreign_pool_refused() -> None:
+    """A ZFS pool of somebody else with the name of ours, on a third disk: disko would import it and
+    write to it, so the installer has to refuse. Asked of its tool, with a loop device as the disk."""
+    pool = "store" if HOST == "luna" else "tank"
+    plan = " ".join(f"{role}:beside:virtio-{role}" for role in (("disk1", "disk2") if TWO_DISKS else ("disk1",)))
+    out = ssh_iso(f"set -e; truncate -s 128M /tmp/pool; zpool create -R /run/foreign {pool} /tmp/pool; zpool export {pool}; "
+                  f"loop=$(losetup -f --show /tmp/pool); udevadm settle; rc=0; "
+                  f"phylactery-partitions check /etc/nixos-installer/hosts/{HOST}/partitions.json {plan} 2>&1 || rc=$?; "
+                  f"losetup -d $loop; rm /tmp/pool; udevadm settle; echo LOOP $loop CHECK $rc")
+    m = re.search(r"LOOP (\S+) CHECK (\d+)", out)
+    if not m or m[2] != "1" or f"ZFS pool {pool}: {m[1]}" not in out:
+        raise RuntimeError(f"a pool named {pool} on another disk was not refused:\n{out}")
+    log(f"a foreign pool named {pool} on another disk: refused")
+
+
+def fail_and_return(child: pexpect.spawn) -> None:
+    """Ends the running install with an error, with everything still open and mounted, and starts
+    the installer again from the console."""
+    log("killing nix-env: this install has to fail")
+    # [n]: the pattern must not match the shell that runs this line
+    out = ssh_iso("for i in $(seq 300); do pkill -f '[n]ix-env --store /mnt' && echo KILLED && break; sleep 0.1; done")
+    if "KILLED" not in out:
+        raise RuntimeError(f"no nix-env of nixos-install to kill within 30 s: {out[-300:]}")
+    child.expect(r"The install stopped before its end", timeout=120)
+    child.expect(r"Enter to return to the console\.", timeout=60)
+    if child.before.count("The others were not touched.") != len(FOREIGN) or "erased, and no usable system" in child.before:
+        raise RuntimeError(f"the failed install says something else about the disks:\n{child.before}")
+    print(ssh_iso("lsblk -o NAME,FSTYPE,PARTLABEL,MOUNTPOINTS; zpool list"))
+    child.sendline("")
+    screen = console_screen(child, timeout=120)
+    save_console("stick-after-failed-install", screen)
+    console_pick(child, screen, "install")
+    child.expect(r"These disks carry a Phylactery install: (\w+)", timeout=60)
+    child.sendline(child.match.group(1))
+    child.expect(r"Choice \[1-3\]:", timeout=300)
+
+
 def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
     """Drive the stick's console to the installer, then the real interactive
     menu; return the recovery passphrase."""
@@ -845,21 +983,12 @@ def drive_install(child: pexpect.spawn, cs_bin: str | None) -> str:
     if cs_bin:
         log(f"injecting test-only fast-KDF cryptsetup shim over {cs_bin}")
         inject_fast_kdf(cs_bin)
-    child.sendline("2" if HOST == "luna" else "1")  # luna single disk
-    child.expect(r"Select \(1-", timeout=60)
-    child.sendline("1")
-    if HOST == "terra":
-        # terra is single-disk capable now; with a second disk present the
-        # installer asks before using it as the mirror. The e2e tests the mirror.
-        child.expect(r"Add a data mirror disk now\? \(yes/no\):", timeout=60)
-        child.sendline("yes")
-        child.expect(r"Select \(1-", timeout=60)
-        child.sendline("1")
-    child.expect(r"Continue\? \(yes/no\):", timeout=60)
-    child.sendline("yes")
-
-    log("installer running disko + nixos-install (this pulls from caches)...")
-    child.expect(r"Installing NixOS", timeout=int(os.environ.get("E2E_DISKO_TIMEOUT", "900")))
+    if BESIDE:
+        expect_foreign_pool_refused()
+    answer_menu(child, "Install in the free space. Not touched: 1.")
+    if BESIDE:
+        fail_and_return(child)
+        answer_menu(child, "Replace phylactery's ")
     if cs_bin:
         # disko is done once the installer announces the install step; drop the
         # cryptsetup shim NOW, before the closure copy reads that store path.
@@ -1142,6 +1271,8 @@ def main() -> int:
             f"chmod 600 /mnt/root/.ssh/authorized_keys && echo KEY_INJECTED"
         ))
 
+        expect_foreign_untouched(ssh_iso, "install")
+
         # Confirm the *real* installer pointed BootNext at the disk. We do NOT fix
         # up boot entries OR export the pool here on purpose: making the installer
         # boot unattended into a cleanly-imported pool is exactly what this test
@@ -1310,6 +1441,7 @@ def main() -> int:
             raise RuntimeError("phase4: still booting the firstboot profile (override not cleared)")
         if "KEY_WIPED" not in r or "TPM2_BOUND" not in r:
             raise RuntimeError("phase4: unexpected state (key present or TPM token missing)")
+        expect_foreign_untouched(lambda cmd: ssh_installed(cmd, timeout=120).stdout, "phase4")
         record_pcr7("phase4")  # SB enforcing, unsealed via the TPM only
         doc = capture_status("phase4")
         if not doc or doc["unlock"].get("stage") != "secured":

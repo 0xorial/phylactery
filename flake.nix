@@ -56,6 +56,7 @@
             phylactery.disks = {
               disk1 = disks.disk1;
               disk2 = if (disks ? disk2) && disks.disk2 != "" then disks.disk2 else null;
+              beside = disks.beside or [ ];
             };
           })
           { phylactery.adminKeyFiles = lib.optional (builtins.pathExists adminKey) adminKey; }
@@ -248,6 +249,51 @@
         PYTHONDONTWRITEBYTECODE=1 pytest -q -p no:cacheprovider -n 4 --durations=3 test_sb_rekey.py
         touch $out
       '';
+
+      # bootstrap/partitions.py (#29): each state of a disk, and what stays as it was, on disk images.
+      partitions = pkgs.runCommand "phylactery-partitions-test" {
+        nativeBuildInputs = with pkgs; [ (python3.withPackages (p: [ p.pytest p.pytest-xdist ])) util-linux e2fsprogs cryptsetup ];
+      } ''
+        export PARTITIONS=${./bootstrap/partitions.py} HOSTS=${lib.fileset.toSource { root = ./hosts; fileset = lib.fileset.fileFilter (f: f.name == "partitions.json") ./hosts; }}
+        cp ${./test/test_partitions.py} test_partitions.py
+        PYTHONDONTWRITEBYTECODE=1 pytest -q -p no:cacheprovider -n 4 test_partitions.py
+        touch $out
+      '';
+
+      # What disko does to a disk of phylactery.disks.beside (#29): its script has neither the disk nor a
+      # command that writes a partition table, and the installed system is the one of a whole disk.
+      disk-layout = let
+        eval = name: disks: (lib.nixosSystem {
+          inherit system;
+          modules = [ (hostModule name) { phylactery.disks = { disk1 = "virtio-one"; } // disks;
+            users.users.root.openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA evaluation" ]; } ];
+        }).config.system.build;
+        script = name: disks: (eval name disks).diskoScript;
+        two = { disk2 = "virtio-two"; };
+        same = map (name: (eval name { }).toplevel.drvPath == (eval name { beside = [ "disk1" ]; }).toplevel.drvPath) [ "terra" "luna" ];
+      in assert lib.assertMsg (same == [ true true ]) "the installed system depends on phylactery.disks.beside: ${builtins.toJSON same}";
+        pkgs.runCommand "phylactery-disk-layout" { } ''
+          has() { grep -qE -- "$2" "$1" || { echo "$1 lacks: $2"; exit 1; }; }
+          has_not() { ! grep -nE -- "$2" "$1" || { echo "$1 has: $2"; exit 1; }; }
+          tables='^[^#]*(sgdisk|sfdisk|parted|wipefs) '
+          for s in ${script "terra" (two // { beside = [ "disk1" "disk2" ]; })} ${script "luna" { beside = [ "disk1" ]; }}; do
+            has_not $s 'virtio-|by-id'
+            has_not $s "$tables"
+            has $s 'luksFormat "/dev/disk/by-partlabel/sys"'
+            has $s '/dev/disk/by-partlabel/disk-disk1-ESP'
+            has $s '^ *for dev in *;'   # the disks that disko erases first: none
+          done
+          # one of the two stays
+          has_not ${script "terra" (two // { beside = [ "disk1" ]; })} virtio-one
+          has ${script "terra" (two // { beside = [ "disk1" ]; })} virtio-two
+          has ${script "terra" (two // { beside = [ "disk2" ]; })} virtio-one
+          has_not ${script "terra" (two // { beside = [ "disk2" ]; })} virtio-two
+          # a whole disk, and that the patterns find what they look for
+          has ${script "luna" { }} virtio-one
+          has ${script "luna" { }} "$tables"
+          has ${script "luna" { }} '^ *for dev in /dev/disk/by-id/virtio-one *;'
+          touch $out
+        '';
 
       # What the installer does between disko and the reboot, with stubs.
       installer-functions = pkgs.runCommand "phylactery-installer-functions" {

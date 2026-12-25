@@ -50,7 +50,7 @@ cv_mount() {
     return 0
   fi
   mkdir -p "$CV_MNT"
-  local dev candidates
+  local dev candidates opts
   local rc=0
   candidates="$(blkid -L "$CV_LABEL")" || rc=$?
   # blkid -L exits 2, silently, when no device carries the label (the common case).
@@ -62,7 +62,13 @@ cv_mount() {
   candidates="$candidates $(lsblk -rno PATH,FSTYPE 2>/dev/null | awk '$2 ~ /^(vfat|exfat|ext[234])$/ {print $1}')"
   for dev in $candidates; do
     [ -b "$dev" ] || continue
-    mount -o ro "$dev" "$CV_MNT" 2>/dev/null || continue
+    # It may be a partition of somebody else that an install leaves alone (#29), and a read-only
+    # mount writes to it: ext3 and ext4 replay their journal, unless told not to (mount(8), ro).
+    case "$(blkid -o value -s TYPE "$dev")" in
+      ext3|ext4) opts=ro,noload ;;
+      *) opts=ro ;;
+    esac
+    mount -o "$opts" "$dev" "$CV_MNT" 2>/dev/null || continue
     if [ -f "$CV_MNT/phylactery.conf" ] || [ -f "$CV_MNT/admin.pub" ]; then
       echo "$dev"
       return 0

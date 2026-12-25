@@ -11,6 +11,11 @@ let
   # profile, so the unit must reference the store path, not `config-volume`.
   configVolume = pkgs.writeShellScriptBin "config-volume" (builtins.readFile ./config-volume.sh);
 
+  # What a disk holds, and the partitions beside it (#29). installer.sh calls it.
+  partitions = pkgs.writeShellScriptBin "phylactery-partitions" ''
+    exec ${pkgs.python3}/bin/python3 ${./partitions.py} "$@"
+  '';
+
   # The login program of every console: the operator console
   # (status/phylactery_status/stick.py, ticket #11): scan, unlock read-only,
   # verify backups, Install (hands over to the installer). The e2e harness
@@ -106,6 +111,7 @@ in
     openssh   # ssh-keygen, to show the fingerprint of an admin.pub override
     (writeShellScriptBin "installer" (builtins.readFile ./installer.sh))
     configVolume
+    partitions
     statusPkg
   ]);
   environment.defaultPackages = lib.mkForce [];

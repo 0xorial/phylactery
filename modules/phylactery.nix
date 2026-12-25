@@ -29,6 +29,17 @@
           (docs/add-mirror-disk.md).
         '';
       };
+      beside = lib.mkOption {
+        type = lib.types.listOf (lib.types.enum [ "disk1" "disk2" ]);
+        default = [ ];
+        example = [ "disk1" ];
+        description = ''
+          The disks that hold partitions of something else, which stay: the installer
+          has made phylactery's partitions in the free space of these (#29), and
+          disko formats those one by one. Any other disk is erased as a whole. Only
+          the install reads this; the installed system is the same either way.
+        '';
+      };
     };
 
     lab = lib.mkOption {

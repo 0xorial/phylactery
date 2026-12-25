@@ -49,6 +49,11 @@ LAB_MARKER="/mnt/etc/phylactery/lab"   # modules/sb-rekey.nix reads it
 INSTALL_LOCK="${INSTALL_LOCK:-/run/lock/phylactery-installer.lock}"
 VOLUMES=()      # the volumes of this install by partition label, set by do_install
 LUKS_PARTS=()   # the same as the devices found, filled by add_recovery_slot
+# The partitions by name. Overridable for test/installer-test.sh.
+PARTLABEL_DIR="${PARTLABEL_DIR:-/dev/disk/by-partlabel}"
+
+# The partitions of a host: names, sizes and types. hosts/<host>/disko.nix reads the same file.
+layout() { echo "/etc/nixos-installer/hosts/$1/partitions.json"; }
 
 # Colors
 RED='\033[0;31m'
@@ -341,6 +346,35 @@ select_disk() {
   echo "${disks[$((selection-1))]}"
 }
 
+# pick_disk HOST ROLE PROMPT EXCLUDE: the disk in PICKED_DISK, and in PICKED_USE whether it is
+# erased as a whole or gets phylactery's partitions beside those it has (#29). An empty disk
+# is not asked about. ROLE is the disk's name in hosts/<host>/partitions.json.
+pick_disk() {
+  local uses answer
+  while :; do
+    PICKED_DISK=$(select_disk "$3" "$4") || return 1
+    [ -n "$PICKED_DISK" ] || return 1
+    echo "Selected: $PICKED_DISK"
+    uses=$(phylactery-partitions look "$(layout "$1")" "$2" "$PICKED_DISK") || {
+      echo_err "$PICKED_DISK was not read (error above). Choose another disk."; continue; }
+    read -ra uses <<< "$uses"
+    answer=1
+    if [ "${#uses[@]}" -gt 1 ]; then
+      while :; do
+        read -r -p "This disk [1-${#uses[@]}]: " answer || return 1
+        [[ "$answer" =~ ^[0-9]+$ ]] && [ "$answer" -ge 1 ] && [ "$answer" -le "${#uses[@]}" ] && break
+        echo_err "Invalid choice (must be 1-${#uses[@]})"
+      done
+    fi
+    PICKED_USE="${uses[$((answer-1))]}"
+    case "$PICKED_USE" in
+      whole|beside) return 0 ;;
+      other) echo "" ;;
+      *) echo_err "phylactery-partitions said '$PICKED_USE' about $PICKED_DISK, which this installer does not know."; return 1 ;;
+    esac
+  done
+}
+
 # Advisory only - the menu decides. With the aliases deduplicated the count is
 # real, but one disk is a valid terra now, so say what is there, not what to pick.
 detect_host() {
@@ -363,13 +397,20 @@ lock_install() {
 
 # EXIT trap from the moment the disks are erased until the passphrase is on the screen.
 install_not_finished() {
-  local rc=$?
+  local rc=$? plan disk
   echo ""
   echo_err "The install stopped before its end (exit $rc; the cause is above)."
-  echo "    $INSTALL_DISKS: erased, and no usable system on it. Its recovery"
-  echo "    passphrase was not shown and is gone with this run: a boot from the disk"
-  echo "    can ask for a passphrase that nobody has."
-  echo "    Run 'installer' again; it erases the disk again."
+  for plan in "${INSTALL_PLAN[@]}"; do
+    disk="${plan#*:*:}"
+    case "$plan" in
+      *:whole:*) echo "    $disk: erased, and no usable system on it." ;;
+      *:beside:*) echo "    $disk: no usable system in phylactery's partitions. The others were not touched." ;;
+    esac
+  done
+  echo "    The recovery passphrase was not shown and is gone with this run: a boot from"
+  echo "    the disk can ask for a passphrase that nobody has."
+  echo "    Run 'installer' again; it erases the disk again, or replaces phylactery's"
+  echo "    partitions where others are beside them."
 }
 
 # The first-boot key, a fresh one per install, readable by root only. It ends in a NUL
@@ -387,40 +428,59 @@ create_firstboot_key() {
   fi
 }
 
-# add_recovery_slot EXPECTED DISK...: give every LUKS partition of the chosen disks
-# (by-id names, empty ones skipped) a second key slot for the recovery passphrase, and
-# prove that it opens the volume before it is printed as the only way back in. Stops
-# unless there are EXPECTED volumes: isLuks exits 1 for a read error too, silently.
+# add_recovery_slot VOLUME...: give every volume of the layout (partition names) a second key
+# slot for the recovery passphrase, and prove that it opens the volume before it is printed as
+# the only way back in. By name and not over all partitions of the disk: beside phylactery's
+# there can be a LUKS partition of somebody else (#29). The names come from
+# hosts/<host>/partitions.json, and disko makes no partition that is not in it.
 # Runs between disko and nixos-install: a failure stops the install before the
 # long part. The passphrase goes through a pipe, never through an argument list.
 add_recovery_slot() {
-  local disk part parts rc expected="$1"; shift
+  local volume part rc
   LUKS_PARTS=()
-  for disk in "$@"; do
-    [ -n "$disk" ] || continue
-    parts=$(lsblk -nrpo NAME,TYPE "/dev/disk/by-id/$disk" | awk '$2 == "part" { print $1 }') \
-      || { echo_err "lsblk could not list the partitions of $disk"; return 1; }
-    for part in $parts; do
-      rc=0; cryptsetup isLuks "$part" || rc=$?
-      case "$rc" in
-        0) ;;
-        1) continue ;;   # not a LUKS partition (the ESP), or not readable: counted below
-        *) echo_err "cryptsetup isLuks $part failed with exit $rc"; return 1 ;;
-      esac
-      echo_info "Adding the recovery passphrase to $part..."
-      cryptsetup luksAddKey --batch-mode --key-file "$PASS_FILE" "$part" \
-        <(printf '%s' "$RECOVERY_PASSPHRASE") \
-        || { echo_err "cryptsetup luksAddKey on $part failed: no recovery slot, so the install stops here."; return 1; }
-      cryptsetup open --test-passphrase --key-file <(printf '%s' "$RECOVERY_PASSPHRASE") "$part" \
-        || { echo_err "The recovery passphrase just added does not open $part: the install stops here."; return 1; }
-      LUKS_PARTS+=("$part")
-    done
+  [ "$#" -gt 0 ] || { echo_err "No volume named to add the recovery passphrase to."; return 1; }
+  for volume in "$@"; do
+    part=$(readlink -e "$PARTLABEL_DIR/$volume") \
+      || { echo_err "No partition named $volume in $PARTLABEL_DIR: the install stops here."; return 1; }
+    rc=0; cryptsetup isLuks "$part" || rc=$?
+    # It exits with 1 for a read error too, and says nothing then.
+    [ "$rc" = 0 ] || { echo_err "$volume ($part) is not a LUKS volume, or was not readable (cryptsetup isLuks: exit $rc). It has no recovery slot, so the install stops here."; return 1; }
+    echo_info "Adding the recovery passphrase to $volume ($part)..."
+    cryptsetup luksAddKey --batch-mode --key-file "$PASS_FILE" "$part" \
+      <(printf '%s' "$RECOVERY_PASSPHRASE") \
+      || { echo_err "cryptsetup luksAddKey on $part failed: no recovery slot, so the install stops here."; return 1; }
+    cryptsetup open --test-passphrase --key-file <(printf '%s' "$RECOVERY_PASSPHRASE") "$part" \
+      || { echo_err "The recovery passphrase just added does not open $part: the install stops here."; return 1; }
+    LUKS_PARTS+=("$part")
   done
-  if [ "${#LUKS_PARTS[@]}" != "$expected" ]; then
-    echo_err "${#LUKS_PARTS[@]} LUKS partitions found on $*, expected $expected: ${LUKS_PARTS[*]:-none}. A volume has no recovery slot, so the install stops here."
-    return 1
-  fi
-  echo_info "Recovery passphrase added to $expected volumes and tested on each."
+  echo_info "Recovery passphrase added to $# volumes and tested on each."
+}
+
+# check_disko_script SCRIPT PLAN...: disko's script names the disks that are erased, and none of
+# those that hold something else. The script can come pre-built from outside this machine.
+check_disko_script() {
+  local script="$1" plan disk rc; shift
+  for plan in "$@"; do
+    disk="${plan#*:*:}"
+    rc=0; grep -qF -- "/dev/disk/by-id/$disk" "$script" || rc=$?
+    case "$plan:$rc" in
+      *:whole:*:0|*:beside:*:1) ;;
+      *:whole:*:1) echo_err "$script does not have the chosen disk $disk. Nothing was changed."; return 1 ;;
+      *:beside:*:0) echo_err "$script has the whole disk $disk, whose other partitions are to stay. Nothing was changed."; return 1 ;;
+      *) echo_err "Reading $script for $disk failed (grep: exit $rc). Nothing was changed."; return 1 ;;
+    esac
+  done
+}
+
+# partition_disks SCRIPT: the partitions on disks that hold something else, then disko.
+partition_disks() {
+  check_disko_script "$1" "${INSTALL_PLAN[@]}" || return
+  phylactery-partitions make "$INSTALL_LAYOUT" "${INSTALL_PLAN[@]}" || {
+    echo_err "The install stops here, before a disk was erased or a partition formatted. 'installer' can be run again."
+    return 1; }
+  trap install_not_finished EXIT
+  bash "$1" || return
+  add_recovery_slot "${VOLUMES[@]}"
 }
 
 # Marks the new system as a lab machine when it is one ($1 = 1). Lab and production systems never
@@ -444,10 +504,11 @@ stage_firstboot_key() {
   done
 }
 
+# do_install HOST PLAN...: PLAN is ROLE:USE:DISK (bootstrap/partitions.py), disk1 first.
 do_install() {
-  local host="$1"
-  local disk1="$2"
-  local disk2="${3:-}"
+  local host="$1" plan; shift
+  INSTALL_PLAN=("$@")
+  INSTALL_LAYOUT=$(layout "$host")
 
   # Refuse before touching any disk if the firmware can't reach the secured
   # end-state (SB enforcing + TPM-bound), or could not start with this TPM. Runs ahead of
@@ -456,40 +517,21 @@ do_install() {
   require_usable_tpm
   lock_install
 
-  # The LUKS volumes of the layout, hosts/<host>/disko.nix.
-  case "$host" in
-    luna) VOLUMES=(sys store) ;;
-    terra) VOLUMES=(sys data1); [ -z "$disk2" ] || VOLUMES+=(data2) ;;
-    *) echo_err "No number of volumes known for host $host"; return 1 ;;
-  esac
-  INSTALL_DISKS="$disk1${disk2:+ and $disk2}"
+  VOLUMES=$(phylactery-partitions volumes "$INSTALL_LAYOUT" "${INSTALL_PLAN[@]}") || return
+  read -ra VOLUMES <<< "$VOLUMES"
 
   echo_info "Installing $host..."
-  echo "  Primary disk: $disk1"
-  [ -n "$disk2" ] && echo "  Secondary disk: $disk2"
+  for plan in "${INSTALL_PLAN[@]}"; do echo "  ${plan%%:*}: ${plan#*:*:}"; done
   echo ""
   
   # Write disk config
   rm -rf /tmp/config
   mkdir -p /tmp/config
-  # Key off whether a second disk was actually chosen, not off the host: terra
+  # It has disk2 only when a second disk was chosen, whatever the host: terra
   # installs on one disk too, and then `tank` is a single-device pool that
   # `zpool attach` can mirror later (docs/add-mirror-disk.md). hosts/terra/*.nix
   # read the same absence to drop the disk2 layout and its TPM enrollment.
-  if [ -n "$disk2" ]; then
-    cat > /tmp/config/disks.json << EOF
-{
-  "disk1": "$disk1",
-  "disk2": "$disk2"
-}
-EOF
-  else
-    cat > /tmp/config/disks.json << EOF
-{
-  "disk1": "$disk1"
-}
-EOF
-  fi
+  phylactery-partitions disks-json "${INSTALL_PLAN[@]}" > /tmp/config/disks.json || return
   
   create_firstboot_key
   
@@ -603,13 +645,7 @@ download-buffer-size = 67108864"
     LAB=$(sed -n 's/^lab=//p' <<<"$build")
     echo_info "Partitioning disks (pre-evaluated: $DISKO_SCRIPT)..."
     nix-store --realise "$DISKO_SCRIPT" >/dev/null
-    # The script was evaluated OUTSIDE this guest — refuse to run it against a
-    # different disk than the one actually selected in the menu.
-    grep -q "$disk1" "$DISKO_SCRIPT" || {
-      echo_warn "FATAL: pre-evaluated disko script does not target the chosen disk ($disk1)"; exit 1; }
-    trap install_not_finished EXIT
-    bash "$DISKO_SCRIPT"
-    add_recovery_slot "${#VOLUMES[@]}" "$disk1" "$disk2"
+    partition_disks "$DISKO_SCRIPT"
     mark_lab_machine "$LAB"
     echo_info "Installing NixOS (pre-built system: $SYSTEM_TOPLEVEL)..."
     nixos-install --system "$SYSTEM_TOPLEVEL" --no-root-passwd --no-channel-copy "${NIX_OPTS[@]}"
@@ -617,9 +653,7 @@ download-buffer-size = 67108864"
     # Run disko via flake's disko script
     echo_info "Partitioning disks..."
     DISKO_SCRIPT=$(nix build "$FLAKE_DIR#nixosConfigurations.$HOST_ATTR.config.system.build.diskoScript" --no-link --print-out-paths "${NIX_OPTS[@]}")
-    trap install_not_finished EXIT
-    bash "$DISKO_SCRIPT"
-    add_recovery_slot "${#VOLUMES[@]}" "$disk1" "$disk2"
+    partition_disks "$DISKO_SCRIPT"
 
     # Install NixOS (NIX_CONFIG ensures daemon uses local cache)
     mark_lab_machine "$LAB"
@@ -755,6 +789,15 @@ finalize_disk() {
   sync
 }
 
+# confirm_and_install HOST PLAN...: what happens to each disk, the question, the install.
+confirm_and_install() {
+  local host="$1" confirm; shift
+  echo ""
+  phylactery-partitions check "$(layout "$host")" "$@" || return 1
+  read -p "Continue? (yes/no): " confirm
+  [ "$confirm" = "yes" ] && do_install "$host" "$@"
+}
+
 main_menu() {
   echo ""
   wait_for_network
@@ -785,11 +828,10 @@ main_menu() {
   case "$choice" in
     1)
       echo ""
-      disk1=$(select_disk "Select PRIMARY disk (boot + sys + data):" "")
-      [ -z "$disk1" ] && return 1
-      echo "Selected: $disk1"
+      pick_disk terra disk1 "Select PRIMARY disk (boot + sys + data):" "" || return 1
+      disk1="$PICKED_DISK"
+      plans=("disk1:$PICKED_USE:$disk1")
       echo ""
-      disk2=""
       if [ "$(get_disks | grep -vFx "$disk1" | wc -l)" -eq 0 ]; then
         echo_warn "Only one disk present - installing terra without the data mirror."
         echo "    tank becomes a single-device pool. ZFS will still detect"
@@ -800,31 +842,18 @@ main_menu() {
         read -p "Add a data mirror disk now? (yes/no): " want_mirror
         case "$want_mirror" in y|Y|yes|YES) want_mirror=yes ;; esac
         if [ "$want_mirror" = "yes" ]; then
-          disk2=$(select_disk "Select SECONDARY disk (data mirror):" "$disk1")
-          [ -z "$disk2" ] && return 1
-          echo "Selected: $disk2"
+          pick_disk terra disk2 "Select SECONDARY disk (data mirror):" "$disk1" || return 1
+          plans+=("disk2:$PICKED_USE:$PICKED_DISK")
         else
           echo_warn "No mirror: tank becomes a single-device pool (docs/add-mirror-disk.md)."
         fi
       fi
-      echo ""
-      if [ -n "$disk2" ]; then
-        echo "WARNING: This will ERASE all data on BOTH disks!"
-      else
-        echo "WARNING: This will ERASE all data on $disk1!"
-      fi
-      read -p "Continue? (yes/no): " confirm
-      [ "$confirm" = "yes" ] && do_install "terra" "$disk1" "$disk2"
+      confirm_and_install terra "${plans[@]}"
       ;;
     2)
       echo ""
-      disk1=$(select_disk "Select disk (boot + sys + store):" "")
-      [ -z "$disk1" ] && return 1
-      echo "Selected: $disk1"
-      echo ""
-      echo "WARNING: This will ERASE all data on the disk!"
-      read -p "Continue? (yes/no): " confirm
-      [ "$confirm" = "yes" ] && do_install "luna" "$disk1"
+      pick_disk luna disk1 "Select disk (boot + sys + store):" "" || return 1
+      confirm_and_install luna "disk1:$PICKED_USE:$PICKED_DISK"
       ;;
     3)
       echo ""

@@ -1,0 +1,7 @@
+{
+  "disk1": [
+    { "name": "ESP", "label": "disk-disk1-ESP", "size": "512M", "type": "EF00" },
+    { "name": "sys", "label": "sys", "size": "100G", "type": "8300" },
+    { "name": "store", "label": "store", "size": "100%", "type": "8300", "pool": "store" }
+  ]
+}

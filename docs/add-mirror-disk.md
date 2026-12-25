@@ -27,6 +27,10 @@ least as large** as disk1's `data1`, or `zpool attach` refuses.
 
 ## 2. Partition it
 
+This erases the disk. On one that holds something else, leave out `--zap-all` and use
+the next free number (`sgdisk -n 0:0:0 -c 0:data2`, which takes the largest free block), and add
+`"beside": ["disk2"]` in step 5, so that disko's script does not have the disk.
+
 The partition label must be exactly `data2` — the generated crypttab and
 `tpm-unlock.devices` both find it as `/dev/disk/by-partlabel/data2`.
 

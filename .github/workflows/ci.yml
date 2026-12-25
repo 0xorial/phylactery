@@ -88,16 +88,20 @@ jobs:
         run: nix build --no-link --no-write-lock-file -L "path:.#checks.x86_64-linux.${{ matrix.test }}"
 
   installer-e2e:
-    name: installer e2e (${{ matrix.host }})
+    name: installer e2e (${{ matrix.host }}${{ matrix.beside == 1 && ', beside data' || '' }})
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         host: [luna, terra]
+        beside: [0]
+        include:
+          - { host: terra, beside: 1 } # both disks hold something that stays (#29)
     env:
       E2E_ARCH: x86_64-linux
       E2E_HOST: ${{ matrix.host }}
+      E2E_BESIDE: ${{ matrix.beside }}
       E2E_MEM_MB: 6144 # of the machine's 16 GB
       E2E_STATE: ${{ github.workspace }}-e2e-state
     steps:
@@ -118,7 +122,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: installer-e2e-${{ matrix.host }}
+          name: installer-e2e-${{ matrix.host }}-${{ matrix.beside }}
           path: |
             ${{ env.E2E_STATE }}/*.log
             ${{ env.E2E_STATE }}/*.txt

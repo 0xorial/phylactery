@@ -9,6 +9,8 @@
 
 let
   disks = config.phylactery.disks;
+  # Partition names, sizes and types: partitions.json, which the installer reads too.
+  diskOf = import ../../modules/disk-layout.nix { inherit lib disks; layout = lib.importJSON ./partitions.json; };
 
   # The installer's first-boot key: 32 bytes in /tmp/luks-password. It is
   # settings.keyFile and not passwordFile, because disko hands a passwordFile over
@@ -35,78 +37,44 @@ let
 in
 {
   disko.devices = {
-    disk = {
-      disk1 = {
-        type = "disk";
-        device = "/dev/disk/by-id/${disks.disk1}";
+    disk = diskOf "disk1" {
+      ESP = {
+        type = "filesystem";
+        format = "vfat";
+        mountpoint = "/boot";
+        mountOptions = [ "umask=0077" ];
+      };
+      sys = {
+        type = "luks";
+        name = "sys-crypt";
+        inherit (luks) settings initrdUnlock;
         content = {
-          type = "gpt";
-          partitions = {
-            ESP = {
-              size = "512M";
-              type = "EF00";
-              content = {
-                type = "filesystem";
-                format = "vfat";
-                mountpoint = "/boot";
-                mountOptions = [ "umask=0077" ];
-              };
-            };
-            sys = {
-              size = "50G";
-              label = "sys";
-              content = {
-                type = "luks";
-                name = "sys-crypt";
-                inherit (luks) settings initrdUnlock;
-                content = {
-                  type = "filesystem";
-                  format = "ext4";
-                  mountpoint = "/";
-                };
-              };
-            };
-            data1 = {
-              size = "100%";
-              label = "data1";
-              content = {
-                type = "luks";
-                name = "data1-crypt";
-                inherit (luks) settings initrdUnlock;
-                content = {
-                  type = "zfs";
-                  pool = "tank";
-                };
-              };
-            };
-          };
+          type = "filesystem";
+          format = "ext4";
+          mountpoint = "/";
         };
       };
-    } // lib.optionalAttrs hasDisk2 {
-      disk2 = {
-        type = "disk";
-        device = "/dev/disk/by-id/${disks.disk2}";
+      data1 = {
+        type = "luks";
+        name = "data1-crypt";
+        inherit (luks) settings initrdUnlock;
         content = {
-          type = "gpt";
-          partitions = {
-            data2 = {
-              size = "100%";
-              label = "data2";
-              content = {
-                type = "luks";
-                name = "data2-crypt";
-                inherit (luks) settings initrdUnlock;
-                content = {
-                  type = "zfs";
-                  pool = "tank";
-                };
-              };
-            };
-          };
+          type = "zfs";
+          pool = "tank";
         };
       };
-    };
-    
+    } // lib.optionalAttrs hasDisk2 (diskOf "disk2" {
+      data2 = {
+        type = "luks";
+        name = "data2-crypt";
+        inherit (luks) settings initrdUnlock;
+        content = {
+          type = "zfs";
+          pool = "tank";
+        };
+      };
+    });
+
     zpool = {
       tank = {
         type = "zpool";

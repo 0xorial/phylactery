@@ -33,7 +33,7 @@ if [[ ! -e /dev/kvm ]]; then
   echo "WARN: /dev/kvm missing — QEMU will use TCG (much slower)"
 fi
 
-echo "==> Running installer e2e (arch=$arch host=$host stop_after=${stop:-<full>} hermetic=$E2E_HERMETIC)"
+echo "==> Running installer e2e (arch=$arch host=$host beside=${E2E_BESIDE:-0} stop_after=${stop:-<full>} hermetic=$E2E_HERMETIC)"
 ovmf="$(nix --extra-experimental-features 'nix-command flakes' \
   build nixpkgs#OVMFFull.fd --no-link --print-out-paths "${offline[@]}")"
 export E2E_OVMF="$ovmf"
@@ -42,5 +42,5 @@ export E2E_ARCH="$arch"
 export E2E_HOST="$host"
 export E2E_STOP_AFTER="$stop"
 
-exec nix-shell -p qemu swtpm sshpass openssh 'python3.withPackages(ps:[ps.pexpect])' \
+exec nix-shell -p qemu swtpm sshpass openssh util-linux cryptsetup e2fsprogs 'python3.withPackages(ps:[ps.pexpect])' \
   --run 'python3 scripts/installer_e2e.py'

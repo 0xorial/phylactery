@@ -41,12 +41,15 @@ nix() { command nix --extra-experimental-features "nix-command flakes" "$@"; }
 # in-guest eval, so the disk identity must be decided here — with a placeholder
 # disks.json the baked disko script aborts on a nonexistent device.
 echo "==> [prefetch] baking e2e disk ids into hosts/$host/disks.json"
+# E2E_BESIDE=1: the disks hold partitions that stay (scripts/installer_e2e.py, #29).
 mkdir -p "hosts/$host"
 if [ "$host" = terra ]; then
-  printf '{\n  "disk1": "virtio-disk1",\n  "disk2": "virtio-disk2"\n}\n' > "hosts/$host/disks.json"
+  disks='"disk1": "virtio-disk1", "disk2": "virtio-disk2"' beside='"disk1", "disk2"'
 else
-  printf '{\n  "disk1": "virtio-disk1"\n}\n' > "hosts/$host/disks.json"
+  disks='"disk1": "virtio-disk1"' beside='"disk1"'
 fi
+[ "${E2E_BESIDE:-0}" != 1 ] || disks="$disks, \"beside\": [$beside]"
+printf '{ %s }\n' "$disks" > "hosts/$host/disks.json"
 
 echo "==> [prefetch] flake inputs"
 nix flake archive --no-write-lock-file >/dev/null
@@ -64,7 +67,7 @@ disko_script=$(echo "$outs" | sed -n 3p)
 
 echo "==> [prefetch] host-side firmware (OVMFFull) + harness shell env"
 ovmf=$(nix build nixpkgs#OVMFFull.fd --no-link --print-out-paths)
-nix-shell -p qemu swtpm sshpass openssh 'python3.withPackages(ps:[ps.pexpect])' \
+nix-shell -p qemu swtpm sshpass openssh util-linux cryptsetup e2fsprogs 'python3.withPackages(ps:[ps.pexpect])' \
   --run true
 
 echo "==> [prefetch] exporting guest closures -> $cache (uncompressed)"

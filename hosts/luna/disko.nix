@@ -8,6 +8,8 @@
 
 let
   disks = config.phylactery.disks;
+  # Partition names, sizes and types: partitions.json, which the installer reads too.
+  diskOf = import ../../modules/disk-layout.nix { inherit lib disks; layout = lib.importJSON ./partitions.json; };
 
   # The installer's first-boot key: 32 bytes in /tmp/luks-password. It is
   # settings.keyFile and not passwordFile, because disko hands a passwordFile over
@@ -24,55 +26,34 @@ let
 in
 {
   disko.devices = {
-    disk = {
-      disk1 = {
-        type = "disk";
-        device = "/dev/disk/by-id/${disks.disk1}";
+    disk = diskOf "disk1" {
+      ESP = {
+        type = "filesystem";
+        format = "vfat";
+        mountpoint = "/boot";
+        mountOptions = [ "umask=0077" ];
+      };
+      sys = {
+        type = "luks";
+        name = "sys-crypt";
+        inherit (luks) settings initrdUnlock;
         content = {
-          type = "gpt";
-          partitions = {
-            ESP = {
-              size = "512M";
-              type = "EF00";
-              content = {
-                type = "filesystem";
-                format = "vfat";
-                mountpoint = "/boot";
-                mountOptions = [ "umask=0077" ];
-              };
-            };
-            sys = {
-              size = "100G";
-              label = "sys";
-              content = {
-                type = "luks";
-                name = "sys-crypt";
-                inherit (luks) settings initrdUnlock;
-                content = {
-                  type = "filesystem";
-                  format = "ext4";
-                  mountpoint = "/";
-                };
-              };
-            };
-            store = {
-              size = "100%";
-              label = "store";
-              content = {
-                type = "luks";
-                name = "store-crypt";
-                inherit (luks) settings initrdUnlock;
-                content = {
-                  type = "zfs";
-                  pool = "store";
-                };
-              };
-            };
-          };
+          type = "filesystem";
+          format = "ext4";
+          mountpoint = "/";
+        };
+      };
+      store = {
+        type = "luks";
+        name = "store-crypt";
+        inherit (luks) settings initrdUnlock;
+        content = {
+          type = "zfs";
+          pool = "store";
         };
       };
     };
-    
+
     zpool = {
       store = {
         type = "zpool";

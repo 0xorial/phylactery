@@ -16,7 +16,7 @@ First time? Run through the install in a VM before touching real hardware ([Test
    ./scripts/build-iso.sh    # -> result.iso  (on Mac: needs Lima, see below)
    ```
 
-2. **Install terra** (1-2 disks) or **luna** (1 disk): boot `result.iso` on the target — UEFI, TPM, Secure Boot in **setup mode**. The operator console opens; choose **Install the system**, then pick the host and map disks. Save the recovery passphrase. Reboot when prompted, then twice more ([timeline](docs/install-enrollment-flow.md)).
+2. **Install terra** (1-2 disks) or **luna** (1 disk): boot `result.iso` on the target — UEFI, TPM, Secure Boot in **setup mode**. The operator console opens; choose **Install the system**, then pick the host and map disks. A disk that holds something is erased, or keeps its partitions and gets phylactery's in its free space ([which disks can](docs/install-beside-data.md)). Save the recovery passphrase. Reboot when prompted, then twice more ([timeline](docs/install-enrollment-flow.md)).
 
 | Boot | What happens |
 | ---- | ------------ |
@@ -69,8 +69,8 @@ number. **Unlock with the recovery passphrase** opens every volume read-only and
 imports the pools read-only; that is the recovery-passphrase check. **Verify
 backups** restores the latest snapshot of a dataset into a RAM pool and compares
 every file's checksum and every symbolic link with the source. **Install the system** opens the
-installer (a disk that carries an install is wiped only after you type its
-name). Nothing on the console writes to the disks except Install.
+installer (with an install on the machine, only after you type the name of
+its disk). Nothing on the console writes to the disks except Install.
 
 The stick also serves a read-only page on its address (`http://<stick ip>/`):
 the same state the console shows, for a laptop browser. Operations are not
