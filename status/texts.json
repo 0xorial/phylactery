@@ -149,6 +149,7 @@
     "age": {
       "within": { "glyph": "ok", "text": "within the expected interval", "next": null },
       "over": { "glyph": "warn", "text": "older than twice the expected interval", "next": null },
+      "ahead": { "glyph": "warn", "text": "later than this machine's clock", "next": "Its age cannot be told: this machine's clock is behind, or the clock that dated it was ahead. timedatectl shows this machine's." },
       "never": { "glyph": "bad", "text": "none yet", "next": null },
       "not_read": { "glyph": "none", "text": "not read", "next": null }
     },

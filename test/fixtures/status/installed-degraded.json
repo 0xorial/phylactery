@@ -21,7 +21,7 @@
         "label": "git-86c2b26",
         "commit": "86c2b26f1a9e",
         "profile": "default",
-        "built": "2026-10-19T14:56:00Z"
+        "built": "2026-10-12T14:56:00Z"
       }
     },
     "probe": {
@@ -157,7 +157,7 @@
         {
           "dataset": "tank/docker",
           "expected_every": "hourly",
-          "latest_at": "2026-11-03T12:00:03Z",
+          "latest_at": "2026-10-17T10:00:03Z",
           "age": "within",
           "count": 58
         }

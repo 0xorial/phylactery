@@ -128,7 +128,7 @@
         {
           "dataset": "tank/docker",
           "expected_every": "hourly",
-          "latest_at": "2026-11-03T12:00:03Z",
+          "latest_at": "2026-11-03T09:00:03Z",
           "age": "within",
           "count": 58
         }

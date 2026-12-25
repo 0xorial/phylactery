@@ -114,10 +114,18 @@ def _snapshots_of(dataset: str, runner: Runner, recursive: bool) -> tuple[list[t
     return snaps, None
 
 
+# A received snapshot has the date of another machine's clock, and one can be made while the
+# probe runs. So much later than `now` is no clock that is wrong.
+CLOCK_SKEW_S = 60
+
+
 def age_of(latest: datetime | None, interval_s: int, now: datetime) -> str:
     if latest is None:
         return "never"
-    return "within" if (now - latest).total_seconds() <= 2 * interval_s else "over"
+    age_s = (now - latest).total_seconds()
+    if age_s < -CLOCK_SKEW_S:
+        return "ahead"
+    return "within" if age_s <= 2 * interval_s else "over"
 
 
 def read_snapshots(cfg: ProbeConfig, runner: Runner, now: datetime) -> tuple[dict, list[dict]]:

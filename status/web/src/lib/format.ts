@@ -2,13 +2,21 @@ export function fmtTs(iso: string | null | undefined): string {
   return iso ? iso.replace('T', ' ').replace(/:\d\dZ$/, ' UTC') : '—';
 }
 
+// `now` is the browser's clock and the time another machine's: so much between them is no
+// clock that is wrong (the probe's CLOCK_SKEW_S, phylactery_status/zfs.py).
+const CLOCK_SKEW_S = 60;
+
 export function ago(iso: string | null | undefined, now: Date): string {
   if (!iso) return '';
-  const s = (now.getTime() - new Date(iso).getTime()) / 1000;
-  if (s < 90) return `${Math.round(s)} s ago`;
-  if (s < 5400) return `${Math.round(s / 60)} min ago`;
-  if (s < 172800) return `${(s / 3600).toFixed(1)} h ago`;
-  return `${(s / 86400).toFixed(1)} d ago`;
+  const s = ageSeconds(iso, now);
+  return s < -CLOCK_SKEW_S ? `${span(-s)} in the future` : `${span(Math.max(s, 0))} ago`;
+}
+
+function span(s: number): string {
+  if (s < 90) return `${Math.round(s)} s`;
+  if (s < 5400) return `${Math.round(s / 60)} min`;
+  if (s < 172800) return `${(s / 3600).toFixed(1)} h`;
+  return `${(s / 86400).toFixed(1)} d`;
 }
 
 export function ageSeconds(iso: string, now: Date): number {

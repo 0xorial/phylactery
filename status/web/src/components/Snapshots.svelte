@@ -1,13 +1,21 @@
 <script lang="ts">
   import type { Doc } from '../lib/view';
   import { ago, fmtTs } from '../lib/format';
-  import { text, worst } from '../lib/texts';
+  import { ageHeadline, text, worst } from '../lib/texts';
   import Next from './Next.svelte';
   import NotRead from './NotRead.svelte';
   import StateLine from './StateLine.svelte';
 
   let { snapshots, now }: { snapshots: Doc['snapshots']; now: Date } = $props();
-  const g = $derived(worst(snapshots.items.map((i) => text('age', i.age).glyph)));
+  const ages = $derived(snapshots.items.map((i) => i.age));
+  const g = $derived(worst(ages.map((a) => text('age', a).glyph)));
+  const headline = $derived(ageHeadline(ages, {
+    within: null,
+    over: 'A dataset is behind its interval.',
+    ahead: 'The latest snapshot of a dataset is later than this machine’s clock.',
+    never: 'A dataset has no snapshot.',
+    not_read: 'The snapshots of a dataset were not read.',
+  }) || 'Every dataset has a snapshot within its interval.');
 </script>
 
 {#if !snapshots.read.ok}
@@ -18,8 +26,9 @@
 {:else}
   <section class="card {g}">
     <h2>Snapshots <span class="n">sanoid</span></h2>
-    <StateLine glyph={g} text={g === 'ok' ? 'Every dataset has a snapshot within its interval.' : 'A dataset is behind its interval or has none.'} />
-    {#if g !== 'ok'}<Next text="sanoid runs from a timer; its journal:" commands="journalctl -u sanoid" />{/if}
+    <StateLine glyph={g} text={headline} />
+    {#if ages.includes('ahead')}<Next text={text('age', 'ahead').next} />{/if}
+    {#if ages.some((a) => a !== 'within' && a !== 'ahead')}<Next text="sanoid runs from a timer; its journal:" commands="journalctl -u sanoid" />{/if}
     <table>
       <thead><tr><th>Dataset</th><th>Expected</th><th>Latest</th><th>Age</th><th class="num">Kept</th></tr></thead>
       <tbody>

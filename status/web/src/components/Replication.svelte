@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Doc } from '../lib/view';
   import { ago, fmtTs } from '../lib/format';
-  import { text, worst } from '../lib/texts';
+  import { ageHeadline, text, worst } from '../lib/texts';
   import Next from './Next.svelte';
   import NotRead from './NotRead.svelte';
   import StateLine from './StateLine.svelte';
@@ -10,18 +10,29 @@
 
   const failed = $derived(replication.jobs.filter((j) => j.last_result === 'failed'));
   const never = $derived(replication.jobs.filter((j) => j.last_result === 'never'));
+  const ages = $derived([...replication.jobs, ...replication.received].map((i) => i.age));
   const g = $derived(worst([
     ...replication.jobs.map((j) => text('run_result', j.last_result).glyph),
-    ...replication.jobs.map((j) => text('age', j.age).glyph),
-    ...replication.received.map((r) => text('age', r.age).glyph),
+    ...ages.map((a) => text('age', a).glyph),
   ]));
   const headline = $derived(
     replication.role === 'sender'
       ? failed.length ? `Last run failed for ${failed.map((j) => j.dataset).join(', ')}.`
         : never.length ? 'No run yet.'
-        : g === 'ok' ? 'Every job ran within its interval and succeeded.' : 'A run is behind its interval.'
-      : g === 'ok' ? 'Every received dataset has a snapshot within its interval.'
-        : 'A received dataset is behind; the sender’s page has the run result.',
+        : ageHeadline(ages, {
+          within: null,
+          over: 'A run is behind its interval.',
+          ahead: 'The last run of a job is later than this machine’s clock.',
+          never: 'No run yet.',
+          not_read: 'The last run of a job was not read.',
+        }) || 'Every job ran within its interval and succeeded.'
+      : ageHeadline(ages, {
+        within: null,
+        over: 'A received dataset is behind; the sender’s page has the run result.',
+        ahead: 'The latest snapshot of a received dataset is later than this machine’s clock.',
+        never: 'A dataset has not been received yet; the sender’s page has the run result.',
+        not_read: 'The snapshots of a received dataset were not read.',
+      }) || 'Every received dataset has a snapshot within its interval.',
   );
   const sources = $derived(new Set(replication.jobs.map((j) => j.source).filter((s): s is NonNullable<typeof s> => s != null)));
 </script>
@@ -40,6 +51,7 @@
     {:else if never.length}
       <Next text="syncoid runs on its timer. Before the first run: this host’s syncoid key must be in the target’s keys/syncoid.pub (README, post-install 4)." />
     {/if}
+    {#if ages.includes('ahead')}<Next text={text('age', 'ahead').next} />{/if}
     {#if replication.jobs.length}
       <table>
         <thead><tr><th>Dataset</th><th>Expected</th><th>Last run</th><th>Result</th><th>Age</th></tr></thead>

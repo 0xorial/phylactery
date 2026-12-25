@@ -61,6 +61,7 @@ for (const [id, title, view] of [
 for (const e of entries) {
   if (!e.html.trim()) problems.push(`${e.id}: empty rendering`);
   if (/\[object Object\]|undefined|NaN/.test(e.html)) problems.push(`${e.id}: rendering contains an unrendered value`);
+  if (/-[\d.]+ (s|min|h|d) ago/.test(e.html)) problems.push(`${e.id}: rendering contains a negative age`);
 }
 if (problems.length) {
   console.error('gallery: ' + problems.length + ' problem(s):\n  ' + problems.join('\n  '));

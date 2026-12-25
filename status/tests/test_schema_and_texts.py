@@ -8,13 +8,18 @@ Wrong changes these catch, none of which another test catches:
   longer exists (dead text nobody reviews);
 - a menu offers an operation the enum does not know;
 - a schema enum value has no fixture, so no renderer ever drew it and nobody
-  reviewed its text in the gallery (the state walk the UI rule demands).
+  reviewed its text in the gallery (the state walk the UI rule demands);
+- a hand-written fixture states an age that its own dates do not have (#30).
 """
 import json
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
+
+from phylactery_status.config import INTERVALS_S
+from phylactery_status.document import from_iso
+from phylactery_status.zfs import age_of
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = json.loads((ROOT / "status/schema/status.schema.json").read_text())
@@ -95,6 +100,19 @@ def test_fixture_validates(path: Path):
     validator = Draft202012Validator(SCHEMA, format_checker=FormatChecker())
     errors = sorted(validator.iter_errors(fixture["document"]), key=lambda e: list(e.absolute_path))
     assert not errors, "\n".join(f"/{'/'.join(map(str, e.absolute_path))}: {e.message}" for e in errors)
+
+
+@pytest.mark.parametrize("path", FIXTURE_FILES, ids=lambda p: p.stem)
+def test_fixture_states_the_ages_its_dates_have(path: Path):
+    doc = json.loads(path.read_text())["document"]
+    now, replication = from_iso(doc["generated_at"]), doc["replication"]
+    items = doc["snapshots"].get("items", []) + replication.get("received", []) + replication.get("jobs", [])
+    for i in items:
+        at = i["last_run_at"] if "last_run_at" in i else i["latest_at"]
+        want = age_of(from_iso(at) if at else None, INTERVALS_S[i["expected_every"]], now)
+        assert i["age"] in (want, "not_read"), f"{i['dataset']}: {at}, {i['expected_every']}, probed {doc['generated_at']}"
+    built = (doc["host"]["generation"] or {}).get("built")   # null where the system does not record it
+    assert not built or from_iso(built) <= now, "the system is built after the probe"
 
 
 def _collect_enum_values(node, path: str, found: dict[str, set[str]]):

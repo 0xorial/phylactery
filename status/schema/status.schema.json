@@ -64,7 +64,7 @@
     "enum_vdev_kind": { "enum": ["disk", "mirror", "raidz", "other"] },
     "enum_vdev_state": { "enum": ["ONLINE", "DEGRADED", "FAULTED", "OFFLINE", "UNAVAIL", "REMOVED"] },
     "enum_scrub_state": { "enum": ["never", "in_progress", "completed", "canceled"] },
-    "enum_age": { "enum": ["within", "over", "never", "not_read"], "description": "latest against expected_every: within = not older than twice the interval; over = older; never = no snapshot or run yet" },
+    "enum_age": { "enum": ["within", "over", "ahead", "never", "not_read"], "description": "latest against expected_every: within = not older than twice the interval; over = older; ahead = later than the machine's clock at the probe, so the age is not known; never = no snapshot or run yet" },
     "enum_run_result": { "enum": ["success", "failed", "never", "not_read"] },
     "enum_replication_role": { "enum": ["sender", "receiver", "none"] },
     "enum_result_source": { "enum": ["journal", "installed_journal"], "description": "journal = this boot's journal; installed_journal = the installed system's journal read from its opened sys volume on the stick" },

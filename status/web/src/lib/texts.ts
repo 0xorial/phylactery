@@ -66,6 +66,11 @@ export const glyphs: Record<Glyph, string> = textsJson.glyphs;
 export const words: Record<Glyph, string> = textsJson.words;
 export const menus = textsJson.menus as Record<EnumVolumes, EnumOp[]>;
 
+/** A section's headline from its ages: one sentence for each state among them; '' when none has one. */
+export function ageHeadline(ages: EnumAge[], sentences: Record<EnumAge, string | null>): string {
+  return [...new Set(ages.map((a) => sentences[a]))].filter((s) => s !== null).join(' ');
+}
+
 /** The worst of several glyphs, for a section's headline. */
 export function worst(gs: (Glyph | null)[]): Glyph {
   if (gs.includes('bad')) return 'bad';

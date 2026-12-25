@@ -88,6 +88,14 @@ def test_age_boundary_is_twice_the_interval(hours_old, expected):
     assert age_of(latest, 3600, NOW) == expected
 
 
+@pytest.mark.parametrize("seconds_later,expected", [(1, "within"), (60, "within"), (61, "ahead"), (17 * 86400, "ahead")])
+def test_a_time_after_the_clock_is_not_fresh(seconds_later, expected):
+    """The machine's clock is behind, or the one that dated the snapshot was ahead: an old backup would pass
+    for a new one. Some seconds between two machines' clocks are no finding."""
+    latest = NOW + __import__("datetime").timedelta(seconds=seconds_later)
+    assert age_of(latest, 3600, NOW) == expected
+
+
 def test_age_never():
     assert age_of(None, 3600, NOW) == "never"
 

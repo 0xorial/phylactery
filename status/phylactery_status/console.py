@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from .document import from_iso
+from .zfs import CLOCK_SKEW_S
 
 
 def _t(texts: dict, enum: str, value: str) -> dict:
@@ -23,6 +24,11 @@ def _g(texts: dict, glyph: str | None) -> str:
     return texts["glyphs"][glyph] if glyph else " "
 
 
+def _worst(*glyphs: str | None) -> str:
+    """One glyph for a line that shows several states, in the page's order (texts.ts, worst)."""
+    return next((g for g in ("bad", "warn", "none") if g in glyphs), "ok")
+
+
 def fmt_ts(iso: str | None) -> str:
     return iso.replace("T", " ").replace("Z", " UTC") if iso else "—"
 
@@ -31,13 +37,19 @@ def ago(iso: str | None, now: datetime) -> str:
     if not iso:
         return ""
     s = (now - from_iso(iso)).total_seconds()
+    if s < -CLOCK_SKEW_S:
+        return f"{_span(-s)} in the future"
+    return f"{_span(max(s, 0))} ago"
+
+
+def _span(s: float) -> str:
     if s < 90:
-        return f"{round(s)} s ago"
+        return f"{round(s)} s"
     if s < 5400:
-        return f"{round(s / 60)} min ago"
+        return f"{round(s / 60)} min"
     if s < 172800:
-        return f"{s / 3600:.1f} h ago"
-    return f"{s / 86400:.1f} d ago"
+        return f"{s / 3600:.1f} h"
+    return f"{s / 86400:.1f} d"
 
 
 def gb(b: int | None) -> str:
@@ -144,6 +156,8 @@ def render_sections(doc: dict, texts: dict, now: datetime) -> list[str]:
         for it in s["items"]:
             at = _t(texts, "age", it["age"])
             L.append(f"Snapshots       {_g(texts, at['glyph'])} {it['dataset']}: latest {fmt_ts(it['latest_at'])} ({ago(it['latest_at'], now) or 'none'}), {it['expected_every']}, {it['count']} kept, {at['text']}")
+            if at["next"]:
+                L.append(f"  Next: {at['next']}")
     else:
         L.append(f"Snapshots       {texts['glyphs']['none']} not read: {s['read']['error']}")
     r = doc["replication"]
@@ -153,12 +167,16 @@ def render_sections(doc: dict, texts: dict, now: datetime) -> list[str]:
         for j in r["jobs"]:
             rt = _t(texts, "run_result", j["last_result"]); at = _t(texts, "age", j["age"])
             src = f", {e['result_source'][j['source']]['text']}" if j.get("source") else ""
-            L.append(f"Replication     {_g(texts, rt['glyph'])} {j['dataset']} -> {j['target']}: {rt['text']} {fmt_ts(j['last_run_at'])} ({ago(j['last_run_at'], now) or 'never'}), {at['text']}{src}")
+            L.append(f"Replication     {_g(texts, _worst(rt['glyph'], at['glyph']))} {j['dataset']} -> {j['target']}: {rt['text']} {fmt_ts(j['last_run_at'])} ({ago(j['last_run_at'], now) or 'never'}), {at['text']}{src}")
+            if at["next"]:
+                L.append(f"  Next: {at['next']}")
             for line in (j["error_tail"] or "").splitlines():
                 L.append(f"    {line}")
         for it in r["received"]:
             at = _t(texts, "age", it["age"])
             L.append(f"Replication     {_g(texts, at['glyph'])} received {it['dataset']} from {it['from']}: latest {fmt_ts(it['latest_at'])} ({ago(it['latest_at'], now) or 'none'}), {it['expected_every']}, {it['count']} kept, {at['text']}")
+            if at["next"]:
+                L.append(f"  Next: {at['next']}")
     else:
         L.append(f"Replication     {texts['glyphs']['none']} not read: {r['read']['error']}")
     sy = doc["system"]
