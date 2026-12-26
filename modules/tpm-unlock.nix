@@ -605,6 +605,15 @@ let
   vdevRules = lib.concatMapStrings (name: ''
     SUBSYSTEM=="block", KERNEL=="dm-*", ENV{DM_NAME}=="${name}", ENV{DM_UUID}=="CRYPT-LUKS*", SYMLINK+="disk/by-vdev/${name}"
   '') cfg.order;
+  # systemd 262 (99-systemd.rules) calls an opened LUKS volume without a known file system
+  # not ready, for the time mkfs runs on it. Here the volumes were formatted by the installer,
+  # and the wait for them has no limit (JobTimeoutSec below): a root whose file system is
+  # destroyed would never be mounted, never fail, and the console would stay silent. Ready
+  # once opened; the mount then fails and the emergency text names the cause. A file of its
+  # own, read after 99-systemd.rules: extraRules (99-local.rules) comes before it.
+  vdevReady = pkgs.writeTextDir "lib/udev/rules.d/99-zz-phylactery-vdev-ready.rules" (lib.concatMapStrings (name: ''
+    SUBSYSTEM=="block", KERNEL=="dm-*", ENV{DM_NAME}=="${name}", ENV{DM_UUID}=="CRYPT-LUKS*", ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}!="1", ENV{SYSTEMD_READY}="1"
+  '') cfg.order);
   # Pools the initrd imports itself (a ZFS root).
   initrdPools = lib.unique (map (fs: lib.head (lib.splitString "/" fs.device))
     (lib.filter (fs: fs.fsType == "zfs" && utils.fsNeededForBoot fs) config.system.build.fileSystems));
@@ -810,7 +819,9 @@ in
       # lib.mkForce: "config {}" and the list of its groups.
       environment.etc."lvm/lvm.conf".text = "activation/auto_activation_volume_list = []";
       services.udev.extraRules = vdevRules;
+      services.udev.packages = [ vdevReady ];
       boot.initrd.services.udev.rules = vdevRules;
+      boot.initrd.services.udev.packages = [ vdevReady ];
 
       # First-boot profile: the steady-state config PLUS the ESP key file and an
       # initrd ESP mount, used for the unattended boots before the TPM is bound, and
@@ -857,6 +868,10 @@ in
         description = "Bind LUKS keys to the TPM and retire the first-boot key";
         wantedBy = [ "multi-user.target" ];
         after = [ "local-fs.target" ];
+        # An ESP mounted with nofail is not part of local-fs.target: without this the key
+        # file is looked for in the empty directory below the mount. Wants, not Requires: when
+        # the ESP cannot be mounted, the tool still runs and names the volumes left unbound.
+        unitConfig.WantsMountsFor = dirOf cfg.firstBootKeyFile;
         serviceConfig = {
           Type = "oneshot";
           RemainAfterExit = true;

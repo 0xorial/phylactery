@@ -182,7 +182,9 @@ in
 
       def slot_of(dev, keyfile):
           out = machine.succeed(f"cryptsetup open --test-passphrase -v --key-file {keyfile} {dev} 2>&1")
-          return re.search(r"Key slot (\d+) unlocked", out)[1]
+          slot = re.search(r"Key slot (\d+) unlocked", out)
+          assert slot is not None, f"{keyfile} opened {dev}, and cryptsetup named no slot: {out}"
+          return slot[1]
 
       def change_passphrase(dev, old, new):
           machine.succeed(f"cryptsetup luksChangeKey --batch-mode {KDF} --key-file {old} {dev} {new}")

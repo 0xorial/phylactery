@@ -144,7 +144,7 @@ def _():
 def _():
     machine.succeed("sgdisk -n 0:0:+64M -t 0:8200 -c 0:evil-swap -n 0:0:+64M -t 0:8302 -c 0:evil-home /dev/vdb && partprobe /dev/vdb && udevadm settle")
     machine.succeed("mkswap /dev/disk/by-partlabel/evil-swap && mkfs.ext4 -q /dev/disk/by-partlabel/evil-home && mkdir -p /h"
-                    " && mount /dev/disk/by-partlabel/evil-home /h && echo FOREIGN > /h/marker && umount /h")
+                    " && mount -t ext4 /dev/disk/by-partlabel/evil-home /h && echo FOREIGN > /h/marker && umount /h")
     attack("gpt-auto", [], [r"DATA: REAL"])
     for name in ("evil-swap", "evil-home"):
         out = machine.succeed("lsblk -nro PARTN,PARTLABEL /dev/vdb")
