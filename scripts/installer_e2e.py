@@ -53,6 +53,11 @@ again, which has to let go of what the first one left open and replace its parti
 the install, and again after the TPM-only boot, every byte and the table entry of the two
 partitions is compared with what was written before. Needs sfdisk, cryptsetup and e2fsprogs here.
 
+E2E_UPGRADE_TO=<toplevel> (scripts/upgrade-e2e.sh, #18): the ISO and the installed system are of
+an older tree; once that box is secured it is switched to this system, which has to be in the
+local cache. Then: the switch itself, an unattended start of the new system, one of the old
+generation (the way back), one of the new again. Ends there, before the re-key and the stick.
+
 Run inside the Lima/devcontainer VM via scripts/installer-e2e.sh (which provides
 qemu, swtpm, OVMFFull, sshpass and pexpect). Phase gating: set
 E2E_STOP_AFTER=install|firstboot|sb-enroll|tpm-bind|lifecycle to stop early
@@ -91,6 +96,7 @@ FLAKE = f"path:{REPO}"
 # the live qmp.sock (a socket) makes `nix build` reject the source.
 STATE = Path(os.environ.get("E2E_STATE", f"{REPO}-e2e-state"))
 HOST = os.environ.get("E2E_HOST", "luna")  # single-disk = simplest real install
+UPGRADE_TO = os.environ.get("E2E_UPGRADE_TO", "")
 STOP_AFTER = os.environ.get("E2E_STOP_AFTER", "")  # "", install, firstboot, sb-enroll, tpm-bind, lifecycle
 SSH_PORT = int(os.environ.get("E2E_SSH_PORT", "2222"))  # host-side fwd to guest :22
 ARCH = os.environ.get("E2E_ARCH", "aarch64-linux")
@@ -535,6 +541,80 @@ def rekey_phase(child: pexpect.spawn, passphrase: str) -> None:
         raise RuntimeError(f"re-key: the status document says {doc and doc['unlock'].get('stage')!r}, expected 'secured'")
     ssh_checked("rm -r /boot/EFI/saved /root/saved", "re-key: removing the saved image")
     log(f"RE-KEY OK in {time.time() - began:.0f} s: the saved image is refused, the box is secured, unattended")
+
+
+UPGRADE_FILE = {"luna": "/root/upgrade-e2e", "terra": "/data/upgrade-e2e"}[HOST]
+
+
+def expect_generation(phase: str, version: str, failed_before: set[str]) -> None:
+    """This boot runs `version`, was checked by its initrd, is secured, and has no failed unit
+    that the old system did not have."""
+    r = ssh_checked("nixos-version; uname -r; cat /run/phylactery/volume-check; "
+                    "findmnt /firstboot-key > /run/fb 2>&1 && echo FIRSTBOOT_PROFILE || echo STEADY_PROFILE; "
+                    "zpool list -Ho name,health; "
+                    f"cat {UPGRADE_FILE}; systemctl start tpm-unlock-status && echo STATUS_SECURED || echo STATUS_FAILED", phase)
+    print(r)
+    for want in (version, "state=checked", "STEADY_PROFILE", "ONLINE", "written before the upgrade", "STATUS_SECURED"):
+        if want not in r:
+            raise RuntimeError(f"{phase}: {want!r} missing in:\n{r}")
+    new = failed_units() - failed_before
+    if new:
+        logs = ssh_installed("journalctl -b --no-pager -n 40 " + " ".join(f"-u {u}" for u in sorted(new)), timeout=60).stdout
+        raise RuntimeError(f"{phase}: units failed that did not before: {sorted(new)}\n{logs[-5000:]}")
+    doc = capture_status(phase)
+    if not doc or doc["unlock"].get("stage") != "secured":
+        raise RuntimeError(f"{phase}: the status document says {doc and doc['unlock'].get('stage')!r}, expected 'secured'")
+
+
+def failed_units() -> set[str]:
+    # is-system-running --wait: the boot's jobs are done. Its exit code tells `degraded`, which the list below names.
+    out = ssh_checked("timeout 180 systemctl is-system-running --wait; systemctl list-units --state=failed --plain --no-legend", "failed units", timeout=200)
+    return {line.split()[0] for line in out.splitlines()[1:] if line.strip()}
+
+
+def upgrade_phase(child: pexpect.spawn) -> None:
+    """What `nixos-rebuild switch` does with a system that is built: copy, profile, switch; `boot` where NixOS refuses the switch."""
+    began = time.time()
+    old = ssh_checked("/run/current-system/sw/bin/nixos-version", "upgrade: the old version").split()[0]
+    failed = failed_units()
+    log(f"upgrade: from {old}; failed units before: {sorted(failed) or 'none'}")
+    ssh_checked(f"echo written before the upgrade > {UPGRADE_FILE} && sync", "upgrade: the test file")
+    ssh_checked(f"nix --extra-experimental-features nix-command copy --no-check-sigs --from http://10.0.2.2:{CACHE_PORT} {UPGRADE_TO}",
+                "upgrade: copying the new system", timeout=1200)
+    new = ssh_checked(f"{UPGRADE_TO}/sw/bin/nixos-version", "upgrade: the new version").split()[0]
+    if new == old:
+        raise RuntimeError(f"upgrade: both systems are {old}; this run would prove nothing")
+    ssh_checked(f"nix-env -p /nix/var/nix/profiles/system --set {UPGRADE_TO}", "upgrade: the system profile")
+
+    def activate(action: str) -> subprocess.CompletedProcess:
+        # In a unit of its own, as nixos-rebuild does: a switch may restart what this ssh session hangs on.
+        r = ssh_installed("systemd-run --collect --no-ask-password --pipe --quiet --service-type=exec --unit=e2e-switch "
+                          f"--setenv=LOCALE_ARCHIVE {UPGRADE_TO}/bin/switch-to-configuration {action} 2>&1", timeout=900)
+        print(r.stdout[-8000:])
+        log(f"upgrade: {action} from {old} to {new} exited {r.returncode}")
+        return r
+
+    r = activate("switch")
+    if r.returncode != 0 and "Pre-switch check 'switchInhibitors' failed" in r.stdout:
+        # NixOS does not exchange some parts below a running system (26.05 -> 26.11: the D-Bus daemon).
+        # The operator is told to use `boot`; that is the way tested from here.
+        log("upgrade: NixOS refuses the live switch (above); going on with `boot`")
+        r = activate("boot")
+    if r.returncode != 0:
+        raise RuntimeError(f"upgrade: switch-to-configuration exited {r.returncode}: {r.stderr[-1500:]}")
+    late = failed_units() - failed
+    if late:
+        raise RuntimeError(f"upgrade: units failed before the reboot: {sorted(late)}")
+    reboot_and_expect_unattended(child, "upgrade, first start of the new system")
+    expect_generation("upgrade-new", new, failed)
+    record_pcr7("upgrade-new")
+    # The way back: the generation the installer made.
+    ssh_checked("bootctl set-oneshot \"$(basename $(ls /boot/EFI/Linux/nixos-generation-1-*.efi | grep -v -e -specialisation-))\"", "upgrade: choosing the old generation")
+    reboot_and_expect_unattended(child, "upgrade, back to the old generation")
+    expect_generation("upgrade-back", old, failed)
+    reboot_and_expect_unattended(child, "upgrade, the new system again")
+    expect_generation("upgrade-again", new, failed)
+    log(f"UPGRADE OK in {time.time() - began:.0f} s: {old} -> {new}, unattended; the old generation starts too")
 
 
 # --------------------------------------------------------------------------- #
@@ -1462,6 +1542,10 @@ def main() -> int:
         log("FULL LIFECYCLE OK: install -> unattended key unlock -> SB enroll "
             "-> TPM bind + first-boot slot removed + key wipe -> TPM-only unlock")
         if STOP_AFTER == "lifecycle":
+            return 0
+
+        if UPGRADE_TO:
+            upgrade_phase(child)
             return 0
 
         # ---- New Secure Boot keys ---- #
