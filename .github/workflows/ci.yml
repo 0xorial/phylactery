@@ -38,6 +38,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
       - run: ./scripts/ci-prep.sh
+      # --no-build evaluates without writing to the store, and the check installer-source imports
+      # the flake from the copy of the installer's files in the store: that copy has to be there.
+      - name: Copy the installer's files into the store
+        run: nix eval --raw --no-write-lock-file path:.#checks.${{ matrix.system }}.installer-source.drvPath
       - name: Evaluate every output
         run: nix flake check --no-build --no-write-lock-file path:.
       - name: Build the checks that need no VM

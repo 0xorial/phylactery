@@ -1042,7 +1042,8 @@ def fail_and_return(child: pexpect.spawn) -> None:
     screen = console_screen(child, timeout=120)
     save_console("stick-after-failed-install", screen)
     console_pick(child, screen, "install")
-    child.expect(r"These disks carry a Phylactery install: (\w+)", timeout=60)
+    # Up to the comma or the full stop: the name is on the console letter by letter, and `vd` is no disk.
+    child.expect(r"These disks carry a Phylactery install: (\w+)[,.]", timeout=60)
     child.sendline(child.match.group(1))
     child.expect(r"Choice \[1-3\]:", timeout=300)
 
