@@ -25,7 +25,7 @@ buildNpmPackage {
   };
   sourceRoot = "source/status/web";
 
-  npmDepsHash = "sha256-u7GhveM4aD/7Xaw5jxg3dyuKUlWRKgMFeFtK3P/B5zU=";
+  npmDepsHash = "sha256-a0iRznCZd5EXnr1N0vDZQ1EffJ/8K2MVRwRyFNWd5eI=";
 
   npmBuildScript = "build";
 

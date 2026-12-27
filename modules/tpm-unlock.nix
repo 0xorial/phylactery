@@ -709,7 +709,7 @@ in
           inherit device;
           # tries=0: ask again after a wrong passphrase, without a limit. The default of 3
           # is spent by the TPM, one prompt and that same answer once more.
-          crypttabExtraOpts = lib.mkDefault [ "tpm2-device=auto" "tpm2-measure-pcr=yes" "tpm2-measure-bank=sha256" "tries=0" ];
+          crypttabExtraOpts = lib.mkDefault [ "tpm2-device=auto" "tpm2-measure-pcr=yes" "tries=0" ];
           allowDiscards = true;
         }) cfg.devices;
       };
@@ -848,7 +848,7 @@ in
             # With a timeout the unlock only wants the ESP's mount. Without one it requires
             # it, and with the ESP's disk dead this entry opens nothing and asks nothing.
             keyFileTimeout = 10;
-            crypttabExtraOpts = [ "tpm2-measure-pcr=yes" "tpm2-measure-bank=sha256" "tries=0" ];
+            crypttabExtraOpts = [ "tpm2-measure-pcr=yes" "tries=0" ];
           }) cfg.devices;
         };
       };
